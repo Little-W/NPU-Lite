@@ -110,6 +110,8 @@ rtl/engines/complex/arithmetic/npu_complex_rope_pipeline.sv
 rtl/engines/complex/streams/npu_complex_rope_stream.sv
 rtl/engines/complex/streams/npu_complex_int8_lut_stream.sv
 rtl/engines/complex/streams/npu_complex_int8_argmax_stream.sv
+rtl/engines/complex/arithmetic/npu_complex_quant_pair_pkg.sv
+rtl/engines/complex/arithmetic/npu_complex_quant_pair_pipeline.sv
 rtl/engines/complex/streams/npu_complex_quant_stream.sv
 rtl/engines/complex/memory/npu_complex_l1_row_reader.sv
 rtl/engines/complex/arithmetic/npu_complex_scaled_i16_pkg.sv

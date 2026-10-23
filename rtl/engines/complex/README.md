@@ -53,3 +53,13 @@ FP32 MAC/SUM、FP16 wide SUM、RoPE、INT8 LUT 的 RAM 型请求标签/输出 FI
 这避免浅 LUTRAM 与同 slice 输出 FF 的短保持路径，不新增算术级数，也不改变
 score 顺序、RNE 或覆盖信用。实际器件映射和 hold 余量仍以布局布线报告为准，
 不能把功能等价或 `ram_style` 属性当作时序通过证据。
+
+整数后处理的 `streams/npu_complex_quant_stream.sv` 按整行加载、连续计算、按 beat
+写回，最大256项。两条Q31算术流水分离至 `arithmetic/npu_complex_quant_pair_pipeline.sv`，
+请求/响应及phase/element标签由对应package定义。QADD的两次输入缩放和输出缩放复用
+同一组算术，QMUL/REQUANT单通过；阶段与行内索引寄存，避免全局计数减法进入预取路径。
+输入、QADD中间值和输出bank使用标准1R1W BRAM；保持原Q31分步舍入、准入与错误排空。
+
+`complex-quant-row-stream` 用test-only的块式冻结参考作109组数值/故障对照；参考模块
+不进入综合源表。`complex-throughput` 同时检查完整Complex及计算窗口填充/排空，
+不将窗口95%以上等同于整任务或SoC利用率。

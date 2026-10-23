@@ -1235,3 +1235,70 @@ score tag精简提交为 `7c714dc`；与 `f3d2c5c` 的Matrix FINAL流水一起�
 最新生产Complex物理归档只包含RTL和Vivado源，约1MiB，身份为
 `.work/vu13p_goal_20261024/current_complex_physical/manifest.json`；所有编译/仿真在远端执行。
 旧仿真及私有validation物理任务继续保留，运行中的任务未被静默重启或覆盖。
+
+## 2026-10-24：Q31 整行流水、控制关键路径与正式回归
+
+基线58af639。保留两条 Q31 算术流水及六拍有效位，改为整行同步 RAM 缓存、连续缩放、
+输出 bank 按 beat 写回。算术/控制分离为 package、169行算术模块和443行控制/访存模块；
+行内索引及阶段独立登记。正式数值合同和描述符均未改变，CPU/CModel黄金算术不需修改。
+
+首轮整行 v2 虽通过完整Complex正常/反压以及109组旧新RTL对照，叶级setup却为
+−0.461ns。`synth_row/paths.rpt` 显示opcode→全局issue计数减法→phase选择→scaled提交
+比较→source_ready，20级、含4个CARRY8，数据路径5.243ns。该候选未合入。
+
+v3将mode、阶段/元素索引、输入beat计数寄存，以已提交的phase1 pair数决定QADD末段
+能否读取同步RAM，消除上述控制链，不增加算术延迟。远端完整Complex两种模式均通过，
+日志 `complex_quant_row_stream_v3_functional.log`，终止标志
+`COMPLEX_QUANT_ROW_STREAM_FUNCTIONAL_PASS`。正常完整任务周期：
+
+| 算子，256项 | 原块式/拍 | 整行流水/拍 | 周期减少 |
+| --- | ---: | ---: | ---: |
+| QADD INT8 | 943 | 506 | 46.34% |
+| QADD INT16 | 1615 | 602 | 62.72% |
+| QMUL INT8 | 559 | 250 | 55.28% |
+| QMUL INT16 | 975 | 346 | 64.51% |
+| REQUANT INT32→INT8 | 623 | 314 | 49.60% |
+| REQUANT INT16→INT16 | 911 | 282 | 69.05% |
+
+反压下上述INT16 QADD/QMUL及两种REQUANT分别632/375/338/302拍；其反压相位随
+全套测试推进，不能把不同任务相位的旧新结果当成严格同相位A/B。计算窗口含填充/
+排空：256项单通过128/134=95.522%，QADD384/390=98.462%；128项单通过64/70=
+91.429%，没有将短任务或整任务宣称为95%。
+
+`complex_quant_row_stream_v3_fuzz.log` 的109组对照通过，覆盖16/20/24/64/128/252/256项、
+INT8/INT16/INT32输入与合法INT8/INT16输出、同址REQUANT、随机输入和Q31参数极值、
+qparams故障、中/末输入故障、首/末输出故障及非法参数。正常逐字节等价；故障检查
+状态/首次故障地址、无提前DONE、全部已接受请求退休，并断言反压请求载荷保持。
+行级预取会改变读取失败之前是否已写出数据，因此故障进度按实际成功提交前缀报告，
+不把旧块式部分写回数量作为必须一致的数值输出。
+
+将旧参考明确放入test-only文件，加入 `make -C rtl/engines complex-quant-row-stream`。
+正式命名/文件表整理后的归档为 `.work/vu13p_goal_20261024/quant_row_production/`，
+`complex_quant_row_production_test.log` 同样109组通过并以
+`COMPLEX_QUANT_ROW_PRODUCTION_TEST_PASS`结束。测试旧参考不进入生产源表。
+全部构建/仿真在远端执行，32路构建、单线程单元仿真；源码/归档身份见对应manifest。
+
+同器件VU13P-2、5ns/.2ns uncertainty、2综合线程，v3叶级setup为+1.824ns，旧块式
++1.753ns；两者综合后hold均−.149ns，不能称为物理时序通过。通用完整Complex另以
+5ns/.2ns/1ns IO、真实寄存父上下文、SLR0执行布局布线，日志
+`complex_quant_row_production_impl.log`，监督PID3836722；完整setup/hold/routing仍待取得。
+原生产Complex、Matrix/Vector及私有validation物理任务未被终止或覆盖。
+
+### 真正ChatML问候及三轮测试
+
+原三轮任务 `soc_final_stream_prefill_chat_20261024_0629` 继续。另复用该已构建二进制启动
+`soc_final_stream_nihao_real_prefill_20261024`，监督PID3832886、
+实际模拟器PID3832951：输入“你好”，允许完整生成至EOS或64token，不是单token夹具。
+保留32K容量、DDR时序、200MHz/AXI256、2仿真线程；初始KV全零，完整真实ChatML
+前缀逐位置执行。没有使用固定前缀KV或host代算，冻结的frontend及binary哈希写入manifest。
+
+该问候任务暂用Q31改造前的final-stream二进制，用于尽早取得完整SoC回答对照；不冒充
+已经包含新Q31。首次启动因远端同步树不含.git而在 `git show` 处明确终止，尚未启动
+模拟器；改为上传冻结frontend源码后再启动，旧三轮进程完全未动。日志目录统一为
+`.work/logs/vu13p_timing_20261023/`，同前缀 `.stdout` 只显示解码后的UART对话，`.sim.log`
+保留原始UART和周期遥测。当前图仍为argmax诊断，manifest的release_acceptance=false；
+尚未取得完整UART回答，不能称长对话语义或10 token/s已验收。
+
+另核对CPU等待方式：软件IRQ等待实际执行WFI，但当前CPU的idu_decode把WFI作为NOP。
+因此等待NPU时仍会退休软件循环指令，不能把高CPU退休数解释为模型大量回落CPU。
+本轮未修改CPU设计，也未通过跳过CPU执行或预填KV加速RTL验收。

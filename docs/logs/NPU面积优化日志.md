@@ -4550,3 +4550,36 @@ IO预算及布局布线，因此不能证明完整Matrix/SoC时序通过，也�
 `.work/logs/vu13p_timing_20261023/matrix_final_rne_stream_synth.log`，
 `/tmp/npu_goal_20261024/matrix_final_stream/rne_synth_{0,1}/{utilization,timing}.rpt`。
 完整功能/周期结果放在 `Matrix与Complex吞吐剖析记录.md`，不在面积日志重复。
+
+## 2026-10-24：Q31 行级后处理及 Matrix FINAL 版本资源核验
+
+同一VU13P-2、5ns/.2ns uncertainty、2线程、clock-only OOC下，将块式Q31后处理
+改为行级同步BRAM缓存与寄存阶段/行内索引，算术lane和数值合同不变：
+
+| Q31 后处理叶级 | 块式参考 | 行级流水 |
+| --- | ---: | ---: |
+| LUT | 3045 | 2860 |
+| FF | 1913 | 1402 |
+| BRAM36等效 | 2 | 6 |
+| DSP | 10 | 10 |
+| LUT RAM | 0 | 0 |
+| 综合setup WNS/ns | +1.753 | +1.824 |
+| 综合hold WNS/ns | −0.149 | −0.149 |
+
+LUT减少185（6.08%）、FF减少511（26.71%），代价是4块BRAM36等效。两条Q31缩放及
+QMUL中心值乘法器保留，没有新增DSP。输入、scaled中间结果及输出bank均用标准同步
+RAM模块，未以大型LUT RAM换面积。不能将叶级差值直接视为完整Complex差值，hold及
+真实父上下文IO/布局布线仍须核验。首轮未登记阶段/索引的行级写法为3126 LUT、
+1352 FF、setup−.461ns，因时序回退判负；寄存控制后才作为当前正向实现。
+
+远端证据 `complex_quant_row_stream_synth.log`（失败控制写法）与
+`complex_quant_row_stream_v3_synth.log`（同约束块式/行式对照），原始报告位于
+`/tmp/npu_goal_20261024/quant_row_stream_v3/synth_{block,row}/`。
+吞吐、功能及故障测试放在 `Matrix与Complex吞吐剖析记录.md`，不以面积日志替代。
+
+此前已提交的Matrix FINAL列流水，全Matrix/Vector综合结果为56719 LUT、58168 FF、
+9 BRAM36等效、143 DSP，通用多位宽16物理PE、scalar关闭/vector开启。目标同为
+VU13P-2、5ns/.2ns uncertainty；setup+0.687ns/TNS0，综合hold−.171ns/26016端点。
+这是完整Matrix/Vector综合结果，不能替代布局布线通过，也没有与不同配置的旧面积
+比较后宣称面积下降。证据 `matrix_final_stream_v2_ooc_complete.log` 与
+`/tmp/npu_goal_20261024/matrix_final_stream_v2/ooc_complete_results/`。

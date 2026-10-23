@@ -92,6 +92,8 @@ set sources [list \
   $root/rtl/engines/complex/streams/npu_complex_rope_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_int8_lut_stream.sv \
   $root/rtl/engines/complex/streams/${argmax_name}.sv \
+  $root/rtl/engines/complex/arithmetic/npu_complex_quant_pair_pkg.sv \
+  $root/rtl/engines/complex/arithmetic/npu_complex_quant_pair_pipeline.sv \
   $root/rtl/engines/complex/streams/npu_complex_quant_stream.sv \
   $root/rtl/engines/complex/memory/npu_complex_l1_row_reader.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_scaled_i16_pkg.sv \

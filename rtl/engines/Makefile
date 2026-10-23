@@ -143,6 +143,8 @@ COMPLEX_SRCS := \
 	complex/streams/npu_complex_rope_stream.sv \
 	complex/streams/npu_complex_int8_lut_stream.sv \
 	complex/streams/npu_complex_int8_argmax_stream.sv \
+	complex/arithmetic/npu_complex_quant_pair_pkg.sv \
+	complex/arithmetic/npu_complex_quant_pair_pipeline.sv \
 	complex/streams/npu_complex_quant_stream.sv \
 	complex/memory/npu_complex_l1_row_reader.sv \
 	complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
@@ -182,7 +184,7 @@ COMPLEX_SRCS := \
 	outer-pe-packed outer-pe-w4a8-compact matrix-w4a8-lane-width matrix-width-contract matrix-quant-output-width matrix-segmented-adder vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-mac-stream \
-	complex-pv-value-store complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence complex-task-modes mixed-fma-word-pipeline dma-axis-rx-stream eth-udp-parser \
+	complex-pv-value-store complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-quant-row-stream complex-throughput complex-scalar-add-equivalence complex-task-modes mixed-fma-word-pipeline dma-axis-rx-stream eth-udp-parser \
 	mv-infra mv-bypass-cache matrix-direct-array-w4a8-profile \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
@@ -191,7 +193,7 @@ all: test
 test: dma matrix matrix-array-context matrix-direct-array matrix-cache-credit matrix-requant matrix-group-requant-scale matrix-group-requant-scale-align matrix-group-requant-exec matrix-group-requant-group-pipeline matrix-group-requant-accum-pipeline matrix-group-requant-scale-stream matrix-group-requant-long-group matrix-group-requant-supply-profile matrix-pe-seed-accum matrix-group-requant-desc outer-pe-packed matrix-w4a8-lane-width matrix-width-contract matrix-quant-output-width matrix-segmented-adder \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline mixed-fma-pipeline \
-	complex-fp32-mac-stream complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence eth-udp-parser mv-infra
+	complex-fp32-mac-stream complex-mixed-fma-stream complex-shared-fma-stream complex-quant-row-stream complex-throughput complex-scalar-add-equivalence eth-udp-parser mv-infra
 
 fp32-mul-pipeline:
 	mkdir -p $(OBJ_ROOT)
@@ -287,6 +289,19 @@ complex-scalar-add-equivalence:
 		$(PKG) complex/arithmetic/npu_mixed_fma_helpers_pkg.sv complex/arithmetic/npu_fp32_add_pipeline.sv complex/arithmetic/npu_mixed_fma_pipeline.sv \
 		tb/tb_npu_complex_scalar_add_equivalence.sv
 	$(OBJ_ROOT)/complex-scalar-add-equivalence/Vtb_npu_complex_scalar_add_equivalence
+
+complex-quant-row-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
+		--top-module tb_npu_complex_quant_row_stream \
+		--Mdir $(OBJ_ROOT)/complex-quant-row-stream \
+		$(PKG) ../common/npu_sync_sdp_ram.sv \
+		complex/arithmetic/npu_complex_quant_pair_pkg.sv \
+		complex/arithmetic/npu_complex_quant_pair_pipeline.sv \
+		complex/streams/npu_complex_quant_stream.sv \
+		tb/npu_quant_block_reference.sv tb/npu_quant_fault_memory_model.sv \
+		tb/tb_npu_complex_quant_row_stream.sv
+	$(OBJ_ROOT)/complex-quant-row-stream/Vtb_npu_complex_quant_row_stream
 
 complex-throughput:
 	mkdir -p $(OBJ_ROOT)
