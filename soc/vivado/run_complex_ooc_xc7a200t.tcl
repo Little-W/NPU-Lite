@@ -31,6 +31,13 @@ if {$implement} {
 }
 file mkdir $build_dir
 
+# 按实际引擎实例选择argmax接口，避免干净提交依赖工作区的未提交替代文件。
+set engine_file [open $root/rtl/engines/complex/npu_complex_engine.sv r]
+set engine_text [read $engine_file]
+close $engine_file
+set argmax_name [expr {[string first "npu_complex_integer_argmax_stream" $engine_text]>=0 ?
+  "npu_complex_integer_argmax_stream" : "npu_complex_int8_argmax_stream"}]
+
 set sources [list \
   $root/rtl/npu_rtl_pkg.sv \
   $root/rtl/engines/npu_engine_pkg.sv \
@@ -81,7 +88,7 @@ set sources [list \
   $root/rtl/engines/complex/arithmetic/npu_complex_rope_pipeline.sv \
   $root/rtl/engines/complex/streams/npu_complex_rope_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_int8_lut_stream.sv \
-  $root/rtl/engines/complex/streams/npu_complex_integer_argmax_stream.sv \
+  $root/rtl/engines/complex/streams/${argmax_name}.sv \
   $root/rtl/engines/complex/streams/npu_complex_quant_stream.sv \
   $root/rtl/engines/complex/memory/npu_complex_l1_row_reader.sv \
   $root/rtl/engines/complex/memory/npu_complex_pv_value_store.sv \
