@@ -465,3 +465,32 @@ COPY_1D 和连续内层的 COPY_ND 在满足描述符合同及原生对齐时进
 提交 `a9429cf` 的冻结 RTL 单独通过 256-bit SoC smoke：**305312** 周期、3 项实际原生宽 COPY、CPU 通用 DMA 和全部 256 个矩阵结果正确，日志为 `native_indexed_smoke_retry.log`。首次冻结输入遗漏了 SoC 测试平台 `.sv`，仅构建脚本报缺文件；随后从同一 Git 提交补入该文件并记录单独 SHA-256，再完成核验，没有改动正在综合的生产 RTL。新 256-bit OOC 已进入综合阶段，`native256_ooc.log` 尚无最终时序结果。
 
 此版本仍为一个 DMA 任务上下文：单项 DDR→DDR 可以读写同拍，程序读取和 DMA 写回也可重叠；两项相反方向 COPY 同时提交尚未实现。宽总线组件通过不代表跨 DMA 任务的并行调度已经完成。CModel 的原 64-bit 周期估算也尚未据新 RTL 校准，不用它报告新版本模型速度。
+
+### 2026-10-23：三宽 fetch 复核与整核 OOC 最终结果
+
+在远端重新执行本轮三宽构建所得的 `Vtb_program_sequencer`，64/128/256 bit 均通过
+1032 条指令、ID 回绕、错误/abort 排空，以及 32767/32768 上下文循环测试。日志位于远端
+`.work/logs/vu13p_timing_20261021/native_fetch_confirm_20261023_{64,128,256}.log`。
+复核使用已有构建，没有在本机编译或仿真；完整构建及 SoC 数值测试证据见前文。
+256-bit fetch 每拍接收两条 cmd128，减少的是读取物理拍数，不能据此宣称执行发射速率或
+整模型推理速度提高四倍。
+
+前文尚在运行的 256-bit 整核 OOC 现已结束，结果为 **FAIL**。冻结输入对应提交
+`a9429cf`，器件为 `xcvu13p-fhgb2104-2-i`，周期 5 ns，Vivado 两线程：
+
+| 阶段 | setup WNS | hold WHS |
+| --- | ---: | ---: |
+| 综合后 | −3.637 ns | −0.160 ns |
+| 布线后 | −6.164 ns | −1.530 ns |
+
+最终报告在远端 `/tmp/npu_axi_width_20261022/ooc256/summary.txt`，详细 setup/hold 路径分别为
+同目录的 `timing_paths_setup_post_route.rpt` 和 `timing_paths_hold_post_route.rpt`。
+最差 setup 路径为以太网 DMA 外部目的地址输入至 RX stream 的故障地址寄存器，数据路径
+11.610 ns 中布线占 11.513 ns；不能把它解释为宽 DMA 算术本身需要 11.610 ns。
+综合后还存在描述符快速选择条件进入兼容 DMA 接收控制的长路径，需要独立流水分段。
+保持现有时钟、输入输出延时与错误检查，不能用放宽约束代替修复。
+
+L1 为 512 个 RAMB36、零 L1 LUT RAM，L1 存储数组未转为 FF；整核合计 584 RAMB36、
+32 RAMB18，其他存储仍有 5471 个 LUT RAM primitive。该数量不是 L1 占用，也不是 LUT
+总数。功能已通过和 200 MHz 时序尚未通过是两项独立结论；当前不能宣称达到 200 MHz
+部署或 10 tokens/s。
