@@ -1011,3 +1011,43 @@ NaN/异号无穷、正负零、次正规数、上溢和消去，普通/反压均
 3602/3961/583拍；反压INIT仅3878→3876拍。不能将381拍隐藏等待下降宣称为
 端到端收益，当前瓶颈已转为V行取数与排空。新的32bit完成值寄存没有扩大算术
 精度或新增浮点单元，CPU/CModel数学参考不需改变；RTL吞吐变化仍需独立计时。
+
+### 有符号零与请求选择实验复核
+
+直接ADD另外补齐共享标量加法器的RNE零符号规则：`(+0)+(-0)`必须为`+0`，
+`(-0)+(-0)`才为`-0`。底层score加法器的零输入直通不能直接替代这项规则。
+`complex_ordered_add_zero_functional.log` 的1101项数学请求、两种零顺序与同号负零
+字面量、完整Complex正常/反压均通过，终止标志
+`COMPLEX_ORDERED_ADD_ZERO_FUNCTIONAL_PASS`。没有改变A8或weight scale策略。
+
+真实时钟/BRAM基线已完整布线，setup=-1.162ns、hold=-0.100ns，失败端点分别
+505/628，仍未通过。进一步打开该DCP分类得到：65项setup属于核验壳物理输出，
+394项核内、46项父寄存器到核边界。核内最差-0.206ns来自FP32 MAC的slot_issue
+到L1请求FIFO写标志；RoPE映射及RMS入口也存在setup违例，不能把总违例全归为
+核验壳IO。628项hold仍是已识别的DSP内部路径，保留寄存边界的独立版本继续
+布局布线，尚未得到最终结果。
+
+针对L1选择试验了one-hot掩码归并。完整正常/反压通过，但同约束叶级综合的
+LUT从513增加到766，FF均190，setup仅`+2.034→+2.052ns`。这不是正向面积优化，
+因此撤回主工作树的该修改；归档探针保留在 `l1_owner_mux/`，日志为
+`complex_onehot_request_mux_synth.log` 与 `complex_onehot_request_mux_functional.log`。
+不以“更底层”的写法直接推断资源一定更少。
+
+四路SoC对照已在远端后台实际启动：
+`soc_quad_pv_prefill_chat_20261024_045707`，实际模拟器PID3775594，04:59:40运行，
+32路-O3构建84.541s，仍是2线程仿真、200MHz、双侧256bit AXI、DDR时序、32K容量、
+真实prefill与零初始KV、三轮每轮341-token上限。该冻结二进制包含one-hot候选和
+有符号零补丁前的有序ADD；不是后续提交的逐文件完全相同版本，manifest与二进制
+摘要为准，不能将其计数贴成未来版本的实测。它使用已修复的UTF-8前端，旧长
+仿真均保留，未为了换前端或日志安静而重启。
+
+同目录的 `.stdout` 是终端文字，`.sim.log` 保存UART协议及硬件周期计数，
+`.build.log/.manifest.json` 保存构建与源码身份。仍为现有argmax诊断图，
+`release_acceptance=false`；尚未取得该SoC完整回答、三轮质量及10 token/s结果。
+
+另启动四路完整通用核的独立物理实验，实际Vivado PID3774514，日志
+`complex_quad_onehot_io_impl.log`。归档基线97f760c，SHA
+`abef6a19599f3127794388ab7388edcd56e27e95769da774f6f0114907cfde0f`，包含one-hot候选及
+**私有核验壳**的独立输出IOB寄存级，以核验物理输出延迟；没有改生产核流水或
+增加时序例外，仍是5ns、0.2ns uncertainty、1ns输出预算、SLR0。该实验不进入
+SoC源表，也不能用壳IO改善代替核内394项setup或全部hold的闭合。

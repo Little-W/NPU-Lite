@@ -39,12 +39,15 @@ module npu_complex_math_dispatch (
   assign result_o=mode_q==IDLE ? completed_result_q : mode_q==STREAM ? exp_result :
       mode_q==DIRECT_ADD ? sub_result : seq_result;
   wire response_fire=rsp_valid_o && rsp_ready_i;
+  // 与共享标量ADD一致：RNE下异号零相加为+0，两个-0才保留-0。
+  wire [31:0] add_rhs=(operand0_i[30:0]==0 && operand1_i[30:0]==0) ?
+      {operand0_i[31] && operand1_i[31],31'd0} : operand1_i;
 
   npu_fp32_add_pipeline #(.TAG_WIDTH(1)) u_score_difference (
     .clk_i,.reset_n,.clear_i(1'b0),
     .s_valid_i(req_valid_i && ((stream_request && pending_q<9'd255) || add_request)),
     .s_ready_o(sub_req_ready),.s_lhs_i(operand0_i),
-    .s_rhs_i({operand1_i[31]^!add_request,operand1_i[30:0]}),.s_tag_i(1'b0),
+    .s_rhs_i(add_request ? add_rhs : {~operand1_i[31],operand1_i[30:0]}),.s_tag_i(1'b0),
     .m_valid_o(sub_valid),.m_ready_i(sub_ready),.m_result_o(sub_result),.m_tag_o());
   // EXP只实例化一次。RECIPE中的多级复合函数同样使用此物理通路。
   npu_complex_exp_pipeline #(.TAG_WIDTH(1)) u_exp (

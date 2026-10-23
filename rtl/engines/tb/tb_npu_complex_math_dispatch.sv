@@ -84,6 +84,8 @@ module tb_npu_complex_math_dispatch;
     lhs[1031]=1;rhs[1031]=1;expected[1031]=2;
     lhs[1032]=32'h7f7fffff;rhs[1032]=32'h7f7fffff;expected[1032]=32'h7f800000;
     lhs[1033]=32'h3f800000;rhs[1033]=32'hbf800000;expected[1033]=0;
+    lhs[1034]=0;rhs[1034]=32'h80000000;expected[1034]=0;
+    lhs[1035]=32'h80000000;rhs[1035]=32'h80000000;expected[1035]=32'h80000000;
     req_valid_i=0;operation_i=MATH_SUB_EXP_STREAM;operand0_i=0;operand1_i=0;rsp_ready_i=0;
     repeat(4)@(negedge clk_i);reset_n=1;
     repeat(64)begin req_valid_i=1;do @(negedge clk_i);while(!req_ready_o);end
