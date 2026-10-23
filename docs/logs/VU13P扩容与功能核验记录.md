@@ -900,3 +900,43 @@ setup=-1.068 ns。模式识别现移入既有 `npu_complex_task_mode_registers` 
 
 显式路由独立转换器的输入 net 仍未改善虚拟接口 hold：最终 setup=+1.023 ns、
 hold=-0.909 ns，仍判失败。未将输入 hold 排除，也未修改时钟和 IO 预算。
+
+### 描述符 BRAM 输出登记：面积与流水回归
+
+根据完整布局中的 BRAM→descriptor 装配路径，通用 SDP RAM 新增默认关闭的
+`OUTPUT_REGISTER`；仅描述符 payload 缓存开启，回放有效位由一位改为两级。
+不复位 RAM 或数据寄存器，不新增任务上下文，也不改变 descriptor 内容及寻址 ABI。
+
+同源公共 RAM、VU13P-2、5 ns/0.2 ns uncertainty/1 ns IO 的独立综合对照为：
+
+| 指标 | 一拍读 | 两拍读输出 |
+| --- | ---: | ---: |
+| LUT | 3595 | 3111 |
+| FF | 4319 | 4339 |
+| BRAM tile | 33.5 | 30 |
+| 综合后 WNS/ns | +1.181 | +1.185 |
+
+数据来自远端 `/tmp/npu_goal_20261023/desc_{before,after}_output_register/`。
+新 payload 29 个 RAMB 原语中只有 3 个的 DOB_REG=1，其余仍是未启用该内部输出级的
+原语；不能把部分吸收描述为全部 DO_REG=1。此处总 LUT 减少 484、FF 增加 20、
+BRAM 减少 3.5 tile，仍不能替代新版本整核布线时序。
+
+`descriptor_output_register_abort_tests.log` 中，RAM 自动/BRAM、单级/双级输出四组合
+各 8000 次有效读通过；同址读写保留旧值，读空拍输出保持。2048/1728-bit 两种上下文
+的真实 loader→scheduler→Matrix/Complex dispatch 全部通过，并分别完成 5 次缓存
+回放，检测首字延迟=2、字间隔=1；首部、中部、尾部取消及随后重取/再次命中也通过。
+
+`probe_external_desc_loader.tcl` 不再在综合前静默使用旧 10 ns 时钟；默认读取统一 OOC
+配置，也可显式传周期，IO 约束在综合前应用。其 summary 标记 post_synth/diagnosis_only，
+不输出最终时序通过。分层时序脚本也已匹配 engine_cluster 之后的真实层级，分别记录
+源模块的 setup/hold 和寄存器间路径，保留跨模块/IO 检查；寄存器子集不等于整核通过。
+
+另一个保留的全核候选 `ooc256_l1_prefix_idle_hold_aware` 综合后 WNS=-0.402 ns、
+TNS=-7.783 ns、75 个失败端点，最差路径已转为 group-requant 的 tile_cols 到状态更新，
+22 级逻辑。该候选未包含本节 descriptor 读输出级及后续 L1 返回选择流水。其布局布线
+仍在进行，不能以其他输入快照的局部正 WNS 宣称它通过。
+
+本次提交另由暂存树 `0edf22a13f3dc7aa4ca5a056e7fbb53d09489454` 独立导出并在远端重编译；
+输入 tar SHA-256=`ef0afd04c1fbf50195178cbae1b888b69b632cf90a0540a3d56e4d34d2e6139c`。
+`indexed_descriptor_output_tests.log` 中四组 RAM 各 8000 次有效读、2048/1728-bit
+两类上下文的完整 descriptor→scheduler 集成，以及缓存首/中/尾取消恢复全部通过。

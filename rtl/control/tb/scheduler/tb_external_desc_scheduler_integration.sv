@@ -23,6 +23,7 @@ module tb_external_desc_scheduler_integration #(
   logic loaded_desc_valid;
   logic [2047:0] loaded_desc;
   logic loader_idle;
+  logic loader_abort=0;
 
   logic mif_req_valid;
   logic mif_req_ready;
@@ -330,7 +331,7 @@ module tb_external_desc_scheduler_integration #(
   npu_external_desc_loader #(
     .DESC_CACHE_ENTRIES(64), .DESC_CONTEXT_W(DESC_CONTEXT_W)
   ) loader (
-    .clk_i(clk), .reset_n(reset_n), .abort_i(1'b0),
+    .clk_i(clk), .reset_n(reset_n), .abort_i(loader_abort),
     .cmd_valid_i(raw_cmd_valid), .cmd_ready_o(raw_cmd_ready), .cmd_i(raw_cmd),
     .cmd_valid_o(loaded_cmd_valid), .cmd_ready_i(loaded_cmd_ready),
     .cmd_o(loaded_cmd), .desc_present_o(loaded_desc_present),
@@ -343,6 +344,27 @@ module tb_external_desc_scheduler_integration #(
     .mif_rsp_rdata_i(mif_rsp_rdata), .mif_rsp_status_i(mif_rsp_status),
     .idle_o(loader_idle)
   );
+
+  // 命中回放的首字为两拍读延迟，后续每拍一字；取消中的未完成回放不计入完成样本。
+  int replay_tick=0, replay_first=0, replay_last=0, replay_words=0, replay_count=0;
+  bit replay_active=0;
+  always @(posedge clk) begin
+    replay_tick++;
+    if(!reset_n || loader_abort) replay_active=0;
+    else begin
+      if(loader.cache_word_read && !replay_active) begin
+        replay_active=1; replay_first=replay_tick; replay_words=0;
+      end
+      if(replay_active && loader.descriptor_word_update && !loader.cache_word_write) begin
+        if(replay_words==0 && replay_tick-replay_first!=2)
+          $fatal(1,"descriptor cache first-word latency mismatch");
+        if(replay_words!=0 && replay_tick-replay_last!=1)
+          $fatal(1,"descriptor cache replay inserted a bubble");
+        replay_last=replay_tick; replay_words++;
+        if(replay_words==DESC_CONTEXT_W/64) begin replay_active=0; replay_count++; end
+      end
+    end
+  end
 
   /* Check the exact scheduler output against the Matrix engine's v2 decoder. */
   npu_matrix_group_requant_desc_decode group_requant_decode (
@@ -772,6 +794,30 @@ module tb_external_desc_scheduler_integration #(
       $fatal(1, "failed aliased miss corrupted old descriptor cache payload");
     complete_complex(12'h062);
 
+    // 取消首部/中部/尾部仍在 BRAM 两级流水中的回放，然后立即重取并验证再次命中。
+    // abort 允许上游撤回尚未准入的命令；不得把部分 descriptor 送到 scheduler。
+    for(int phase=0;phase<3;phase++) begin
+      complex_count_before=complex_seen_count_q;
+      @(negedge clk);
+      raw_cmd=external_command(6'd50,10'(12'h070+phase*3),descriptor_base[39:0]);
+      raw_cmd_valid=1;
+      wait(loader.cache_word_read);
+      repeat(phase==0 ? 1 : (phase==1 ? 8 : DESC_CONTEXT_W/64-1)) @(posedge clk);
+      @(negedge clk);loader_abort=1;raw_cmd_valid=0;
+      @(posedge clk);@(negedge clk);loader_abort=0;
+      if(!loader_idle || complex_seen_count_q!=complex_count_before)
+        $fatal(1,"cancelled cache replay escaped to dispatch phase=%0d",phase);
+      for(int retry=0;retry<2;retry++) begin
+        complex_seen_q=0;
+        submit(external_command(6'd50,10'(12'h071+phase*3+retry),descriptor_base[39:0]));
+        wait(complex_seen_q);
+        if(complex_seen_desc_q[DESC_CONTEXT_W-1:0]!==expected_cached[DESC_CONTEXT_W-1:0])
+          $fatal(1,"descriptor corrupted after cache replay abort phase=%0d retry=%0d",phase,retry);
+        complete_complex(12'(12'h071+phase*3+retry));
+      end
+    end
+    if(replay_count<3) $fatal(1,"descriptor replay coverage incomplete");
+    $display("DESCRIPTOR_CACHE_PIPELINE_PASS replays=%0d first_latency=2 word_interval=1 abort_phases=3",replay_count);
     $display("TB_EXTERNAL_DESC_SCHEDULER_INTEGRATION_PASS");
     $finish;
   end

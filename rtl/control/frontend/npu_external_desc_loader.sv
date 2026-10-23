@@ -90,7 +90,8 @@ module npu_external_desc_loader #(
   logic [5:0] descriptor_cache_opcode_read_q;
   logic [63:0] descriptor_cache_word;
   logic [5:0] cache_word_issue_q, cache_word_response_q;
-  logic cache_word_pending_q;
+  // 与 BRAM 同步读及输出寄存两级逐拍对齐；回放吞吐保持一字/拍。
+  logic [1:0] cache_word_pending_q;
   wire cache_word_read = state_q == LOAD_CACHE_READ &&
                          cache_word_issue_q < 6'(DESC_CONTEXT_BEATS);
   wire cache_word_write = state_q == LOAD_RESPONSE && response_fire &&
@@ -99,7 +100,7 @@ module npu_external_desc_loader #(
   // read register or whole-descriptor write mux is required. A failed miss
   // invalidates its set before any partial payload can overwrite an old tag.
   npu_sync_sdp_ram #(.WIDTH(64), .DEPTH(DESC_CACHE_ENTRIES*32),
-                    .BLOCK_RAM(1'b1)) u_descriptor_payload_ram (
+                    .BLOCK_RAM(1'b1), .OUTPUT_REGISTER(1'b1)) u_descriptor_payload_ram (
     .clk_i(clk_i), .write_valid_i(cache_word_write),
     .write_addr_i({command_address_q[8 +: DESC_CACHE_INDEX_W], beat_index_q[4:0]}),
     .write_data_i(mif_rsp_rdata_i), .read_valid_i(cache_word_read),
@@ -107,7 +108,7 @@ module npu_external_desc_loader #(
     .read_data_o(descriptor_cache_word)
   );
   wire descriptor_word_update = cache_word_write ||
-      (state_q == LOAD_CACHE_READ && cache_word_pending_q);
+      (state_q == LOAD_CACHE_READ && cache_word_pending_q[1]);
   wire [4:0] descriptor_word_index = state_q == LOAD_CACHE_READ
       ? cache_word_response_q[4:0] : beat_index_q[4:0];
   wire [63:0] descriptor_word_data = state_q == LOAD_CACHE_READ
@@ -490,7 +491,7 @@ module npu_external_desc_loader #(
       descriptor_cache_valid_q <= '0;
       cache_word_issue_q <= 6'd0;
       cache_word_response_q <= 6'd0;
-      cache_word_pending_q <= 1'b0;
+      cache_word_pending_q <= '0;
     end else begin
       if (abort_i) begin
         failed_q <= 1'b1;
@@ -589,7 +590,7 @@ module npu_external_desc_loader #(
                 descriptor_cache_opcode_read_q == command_opcode_q) begin
               cache_word_issue_q <= 6'd0;
               cache_word_response_q <= 6'd0;
-              cache_word_pending_q <= 1'b0;
+              cache_word_pending_q <= '0;
               failed_q <= 1'b0;
               state_q <= LOAD_CACHE_READ;
             end else begin
@@ -599,10 +600,10 @@ module npu_external_desc_loader #(
             end
           end
           LOAD_CACHE_READ: begin
-            cache_word_pending_q <= cache_word_read;
+            cache_word_pending_q <= {cache_word_pending_q[0], cache_word_read};
             if (cache_word_read)
               cache_word_issue_q <= cache_word_issue_q + 1'b1;
-            if (cache_word_pending_q) begin
+            if (cache_word_pending_q[1]) begin
               cache_word_response_q <= cache_word_response_q + 1'b1;
               if (cache_word_response_q == 6'(DESC_CONTEXT_BEATS-1))
                 state_q <= LOAD_OUTPUT;

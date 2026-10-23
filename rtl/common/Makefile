@@ -44,3 +44,13 @@ round-shift:
 		--top-module tb_npu_unsigned_round_shift --Mdir $(OBJ_ROOT)/round-shift \
 		npu_unsigned_round_shift.sv tb/tb_npu_unsigned_round_shift.sv
 	$(OBJ_ROOT)/round-shift/Vtb_npu_unsigned_round_shift
+
+BUILD_JOBS ?= 2
+test: ram-output-register
+.PHONY: ram-output-register
+ram-output-register:
+	mkdir -p $(OBJ_ROOT)/ram-output-register
+	$(VERILATOR) --binary --timing --assert -Wno-fatal --timescale 1ns/1ps \
+		-O3 -CFLAGS -O3 --threads 2 -j $(BUILD_JOBS) --top-module tb_npu_sync_sdp_ram --Mdir $(OBJ_ROOT)/ram-output-register \
+		npu_sync_sdp_ram.sv tb/tb_npu_sync_sdp_ram.sv
+	$(OBJ_ROOT)/ram-output-register/Vtb_npu_sync_sdp_ram

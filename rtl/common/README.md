@@ -17,7 +17,7 @@
 npu_sync_fifo #(.WIDTH(64), .DEPTH(8)) u_read_fifo (...);
 ```
 
-`npu_sync_sdp_ram` 的同址同时读写返回旧数据；调用者必须保证地址在范围内。FIFO 的满队列替换读取下一槽、写入刚弹出的槽，两者不同址，不依赖 RAM 的冲突转发。
+`npu_sync_sdp_ram` 的同址同时读写返回旧数据；调用者必须保证地址在范围内。 `OUTPUT_REGISTER=0` 默认保持一拍同步读；设为 `1` 增加第二级读输出寄存，首字两拍、连续读仍每拍一字。读空拍时输出保持，载荷和读输出不复位，调用方必须将有效位/请求 tag 同步延迟两拍。部分输出寄存可由综合器吸收进 BRAM，是否吸收须检查实际 RAMB 属性。FIFO 的满队列替换读取下一槽、写入刚弹出的槽，两者不同址，不依赖 RAM 的冲突转发。
 
 对容量较大的存储，调用者可通过 `BLOCK_RAM=1` 显式请求块 RAM 映射；默认值为 0，仍由综合器按容量和器件资源自动选择。该选项不改变同步读写时序，只约束物理资源类型。L1BUF 使用此模式，避免 bank 因综合启发式差异落入 LUTRAM；最终仍须检查 Vivado 原语计数，不能仅凭属性认定映射成功。
 
@@ -35,3 +35,5 @@ npu_sync_fifo #(.WIDTH(64), .DEPTH(8)) u_read_fifo (...);
 `shift>WIDTH` 将全部辅助输出置零；这是调用方合同，不是一般 shift-jam 的超范围 sticky 规则。
 模块不含寄存器，调用方负责放置流水边界。Complex RMSNorm→A8 的四条缩放 lane 使用此组件。
 运行 `make -C rtl/common round-shift` 检查边界、所有移位编码及随机数值。
+
+`make -C rtl/common ram-output-register BUILD_JOBS=32` 检查自动/BRAM 存储与一/两级读输出的四种组合，每种 8,000 次有效读，覆盖同址读写旧值、连续返回和空拍保持。
