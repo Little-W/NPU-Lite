@@ -407,6 +407,38 @@ module tb_npu_axi_slave_frontend;
     logic [2:0] rsp_rptr_before;
     integer command_index;
 
+    // 独立 64-bit 地址 oracle：覆盖最后一页的全部偏移、长度、size 和边界。
+    task automatic check_l1_burst_bounds;
+        longint unsigned address, last_address, byte_stride;
+        bit expected, actual;
+        integer cases = 0;
+        for (integer page = 0; page < 4; page++) begin
+            for (integer offset = 0; offset < 4096; offset++) begin
+                case (page)
+                    0: address = 64'h0ff000 + offset;
+                    1: address = 64'h100000 + offset;
+                    2: address = 64'h2ff000 + offset;
+                    3: address = 64'hfff000 + offset;
+                endcase
+                for (integer length = 1; length <= 256; length++) begin
+                    for (integer size = 0; size < 8; size++) begin
+                        byte_stride = 64'd1 << size;
+                        last_address = address + (length - 1) * byte_stride;
+                        expected = size <= 3 && address % byte_stride == 0 &&
+                            (length == 1 || size == 3) && address >= 64'h100000 &&
+                            last_address <= 64'h2fffff && address / 4096 == last_address / 4096;
+                        actual = dut.l1_burst_ok(24'(address), 9'(length), 3'(size), 2'b01, 1'b0);
+                        if (actual !== expected)
+                            $fatal(1,"L1 burst bounds addr=%h length=%0d size=%0d got=%b expected=%b",
+                                address,length,size,actual,expected);
+                        cases++;
+                    end
+                end
+            end
+        end
+        $display("AXI_L1_BURST_BOUNDS_PASS cases=%0d", cases);
+    endtask
+
     initial begin
         clk_i = 1'b0;
         reset_n = 1'b0;
@@ -449,6 +481,8 @@ module tb_npu_axi_slave_frontend;
         reset_n = 1'b1;
         repeat (2) @(posedge clk_i);
         check(s_axi_idle, "AXI frontend did not become idle after reset");
+
+        check_l1_burst_bounds();
 
         // A complete command burst must become visible atomically.
         axi_write_address(24'h020000, 8'd1, 3'd3, 2'b00, 8'h31);
