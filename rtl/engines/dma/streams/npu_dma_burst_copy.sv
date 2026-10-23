@@ -64,6 +64,8 @@ module npu_dma_burst_copy #(
   logic [DATA_W-1:0] read_data;
   logic [2:0] read_status;
   logic read_master_idle;
+  logic read_address_valid,read_address_ready;
+  logic [56:0] read_address_head;
   logic data_valid,data_ready,input_ready;
   logic [DATA_W-1:0] data_head;
   logic header_ready,header_valid;
@@ -101,7 +103,8 @@ module npu_dma_burst_copy #(
   wire overlap=src_l1_i==dst_l1_i && src_end>{1'b0,dst_addr_i} &&
     dst_end>{1'b0,src_addr_i};
   wire transfer_complete=read_returned_q==total_q && written_q==total_q &&
-    (dst_l1_q ? write_acks_q==total_q : aw_left_q==0 && pending_b_q==0) && read_master_idle;
+    (dst_l1_q ? write_acks_q==total_q : aw_left_q==0 && pending_b_q==0) &&
+    !read_address_valid && read_master_idle;
   logic [BYTES-1:0] tail_strobe;
   always_comb begin
     read_burst=read_left_q>32'(burst_limit_q) ? burst_limit_q : 9'(read_left_q);
@@ -162,11 +165,19 @@ module npu_dma_burst_copy #(
     .clk_i,.reset_n,.clear_i(accept),.s_valid_i(read_request_fire),
     .s_ready_o(read_length_ready),.s_data_i(read_burst),
     .m_valid_o(read_length_valid),.m_ready_i(read_finish),.m_data_o(read_length),.empty_after_o());
+  // 截断 burst 选择→MIF 地址权限比较→cursor 使能的反馈路径。队列接收时
+  // 同时保留长度标签和 outstanding 信用；两个寄存器项支持持续每拍准入。
+  // 地址及长度一起保存，cursor 前进后仍向 MIF 保持原请求，反压不能改写它。
+  npu_sync_fifo #(.WIDTH(57),.DEPTH(2),.CUT_READY(1),.REGISTER_STORAGE(1)) u_read_addresses(
+    .clk_i,.reset_n,.clear_i(accept),.s_valid_i(read_req_valid),.s_ready_o(read_req_ready),
+    .s_data_i({read_cursor_q,read_burst}),
+    .m_valid_o(read_address_valid),.m_ready_i(read_address_ready),
+    .m_data_o(read_address_head),.empty_after_o());
   npu_axi_mif_master #(.AXI_ADDR_W(AXI_ADDR_W),.AXI_ID_W(AXI_ID_W),
     .DATA_W(DATA_W),.READ_OUTSTANDING(READ_OUTSTANDING)) u_read_master(
-    .clk_i,.reset_n,.req_valid_i(read_req_valid),.req_ready_o(read_req_ready),
-    .req_write_i(1'b0),.req_addr_i(read_cursor_q),.req_wdata_i({DATA_W{1'b0}}),
-    .req_wstrb_i({BYTES{1'b0}}),.req_burst_len_i(8'(read_burst-1'b1)),
+    .clk_i,.reset_n,.req_valid_i(read_address_valid),.req_ready_o(read_address_ready),
+    .req_write_i(1'b0),.req_addr_i(read_address_head[56:9]),.req_wdata_i({DATA_W{1'b0}}),
+    .req_wstrb_i({BYTES{1'b0}}),.req_burst_len_i(8'(read_address_head[8:0]-1'b1)),
     .rsp_valid_o(read_valid),.rsp_ready_i(read_ready),.rsp_rdata_o(read_data),.rsp_status_o(read_status),
     .addr_base_i,.addr_limit_i,
     .m_axi_awid_o(),.m_axi_awaddr_o(),.m_axi_awlen_o(),.m_axi_awsize_o(),.m_axi_awburst_o(),

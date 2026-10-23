@@ -36,6 +36,22 @@ native-width-test:
 	done
 
 .PHONY: native-dma-test native-dma-dpi-test native-ddr-fabric-test
+.PHONY: native-dma-decode-test
+native-dma-decode-test:
+	mkdir -p $(OBJ_ROOT)
+	@set -e; for width in 64 128 256; do \
+		$(VERILATOR) --binary --compiler $(SIM_COMPILER) --timing --assert -Wno-fatal \
+			-O3 -CFLAGS "-O3 -std=c++20" -j $(BUILD_JOBS) --threads 2 \
+			-MAKEFLAGS "CXX=$(SIM_CXX) LINK=$(SIM_CXX)" \
+			--top-module tb_npu_dma_wide_decode -GDATA_W=$$width \
+			--Mdir $(OBJ_ROOT)/decode_$$width \
+			$(PROJECT_ROOT)/rtl/engines/npu_engine_pkg.sv \
+			$(PROJECT_ROOT)/rtl/engines/dma/descriptor/npu_dma_wide_decode.sv \
+			$(PROJECT_ROOT)/rtl/engines/tb/reference/npu_dma_wide_decode_reference.sv \
+			$(PROJECT_ROOT)/rtl/engines/tb/tb_npu_dma_wide_decode.sv; \
+		$(OBJ_ROOT)/decode_$$width/Vtb_npu_dma_wide_decode; \
+	done
+
 native-dma-test:
 	mkdir -p $(OBJ_ROOT)
 	@set -e; for width in 64 128 256; do \

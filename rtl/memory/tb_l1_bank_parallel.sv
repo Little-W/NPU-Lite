@@ -1,7 +1,8 @@
-module tb_l1_bank_parallel #(parameter int unsigned BANKS=4);
+module tb_l1_bank_parallel #(parameter int unsigned BANKS=4, CLIENTS=5);
   import npu_rtl_pkg::*;
-  localparam int C = 5;
-  localparam int BYTES = 4096;
+  localparam int C = CLIENTS;
+  // 每个客户端有独立的 512-byte 区域；覆盖原生 256-bit DMA 的全部 15 个客户端。
+  localparam int BYTES = ((C*512+4095)/4096)*4096;
   localparam int N = 128;
   logic clk;
   initial clk = 0;
@@ -92,7 +93,7 @@ module tb_l1_bank_parallel #(parameter int unsigned BANKS=4);
   endtask
 
   task automatic randomized;
-    int cycle;
+    int cycle,total_received;
     logic [C-1:0] accepted;
     logic [63:0] held [C];
     logic [2:0] held_status [C];
@@ -100,8 +101,8 @@ module tb_l1_bank_parallel #(parameter int unsigned BANKS=4);
     @(negedge clk);
     req_valid='0; rsp_ready='0; stalled='0; accepted='1;
     for(int c=0;c<C;c++) begin sent[c]=0;received[c]=0; end
-    cycle=0;
-    while(received[0]+received[1]+received[2]+received[3]+received[4]<C*N) begin
+    cycle=0;total_received=0;
+    while(total_received<C*N) begin
       for(int c=0;c<C;c++) begin
         if(accepted[c] || !req_valid[c]) begin
           req_valid[c]=sent[c]<N && ($urandom_range(0,3)!=0);
@@ -142,6 +143,7 @@ module tb_l1_bank_parallel #(parameter int unsigned BANKS=4);
               || rsp_rdata[c*64+:64]!==expected[c][received[c]])
             $fatal(1,"random response mismatch client=%0d response=%0d",c,received[c]);
           received[c]++;
+          total_received++;
         end
         stalled[c]=rsp_valid[c] && !rsp_ready[c];
         held[c]=rsp_rdata[c*64+:64]; held_status[c]=rsp_status[c*3+:3];

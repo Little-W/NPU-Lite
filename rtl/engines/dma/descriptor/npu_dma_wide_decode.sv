@@ -1,6 +1,6 @@
 // 通用连续行 COPY 的宽通路选择；不支持或非法的描述符交给原控制器校验。
 // 调用方在结果返回并完成任务握手前保持描述符；这里只登记选择所需的中间量，
-// 不复制整个 2048-bit 描述符。乘法、跨度加法、端地址和最终比较分别占一拍。
+// 不复制整个 2048-bit 描述符。先登记乘数，再依次计算乘积、跨度、端地址和比较。
 module npu_dma_wide_decode #(parameter int DATA_W=256,L1_BYTES=2*1024*1024)(
   input logic clk_i,reset_n,start_i,
   input logic [2047:0] desc_i,input logic [7:0] opcode_i,
@@ -23,15 +23,19 @@ module npu_dma_wide_decode #(parameter int DATA_W=256,L1_BYTES=2*1024*1024)(
   wire [33:0] row_size=34'(rank==1 ? shape0 : shape1)<<elem_shift;
   // 行数限定仅决定快速路径选择，不限制指令本身；更大张量仍可用通用路径。
   wire [31:0] count=rank==1 ? 32'd1 : shape0;
-  logic [3:0] valid_q;
+  logic [4:0] valid_q;
   logic format_q,range_q;
   logic [33:0] row_size_q;
+  // inline 描述符的 shape/stride 可能经过上游乘法生成。先截断组合路径，
+  // 不让调度器的描述符运算与本模块的跨度乘法串在同一拍。
+  logic [15:0] count_q;
+  logic [31:0] source_stride_q,destination_stride_q;
   logic [47:0] source_product_q,destination_product_q;
   logic [48:0] source_span_q,destination_span_q;
   logic [64:0] source_region_end_q,destination_region_end_q;
   logic [64:0] source_end_q,destination_end_q;
   logic format_eligible;
-  assign result_valid_o=valid_q[3];
+  assign result_valid_o=valid_q[4];
   assign src_l1_o=desc_i[16'h41*8+:8]==0;
   assign dst_l1_o=desc_i[16'h42*8+:8]==0;
   assign src_addr_o=source[47:0];assign dst_addr_o=destination[47:0];
@@ -58,8 +62,8 @@ module npu_dma_wide_decode #(parameter int DATA_W=256,L1_BYTES=2*1024*1024)(
   always_ff @(posedge clk_i or negedge reset_n) begin
     if(!reset_n) begin valid_q<=0;eligible_o<=0;end
     else begin
-      valid_q<={valid_q[2:0],start_i};
-      if(valid_q[2]) begin
+      valid_q<={valid_q[3:0],start_i};
+      if(valid_q[3]) begin
         eligible_o<=format_q && range_q &&
           !source_end_q[64] && !destination_end_q[64] &&
           (src_l1_o ? source_end_q<=65'(L1_BYTES) : source_end_q<=65'h1000000000000) &&
@@ -72,16 +76,20 @@ module npu_dma_wide_decode #(parameter int DATA_W=256,L1_BYTES=2*1024*1024)(
   always_ff @(posedge clk_i) begin
     if(start_i) begin
       format_q<=format_eligible;row_size_q<=row_size;
-      source_product_q<=48'(16'(count-1))*48'(ss0);
-      destination_product_q<=48'(16'(count-1))*48'(ds0);
+      count_q<=16'(count);
+      source_stride_q<=ss0;destination_stride_q<=ds0;
     end
     if(valid_q[0]) begin
+      source_product_q<=48'(16'(count_q-1'b1))*48'(source_stride_q);
+      destination_product_q<=48'(16'(count_q-1'b1))*48'(destination_stride_q);
+    end
+    if(valid_q[1]) begin
       source_span_q<={1'b0,source_product_q}+49'(row_size_q);
       destination_span_q<={1'b0,destination_product_q}+49'(row_size_q);
       source_region_end_q<={1'b0,source}+{1'b0,source_region};
       destination_region_end_q<={1'b0,destination}+{1'b0,destination_region};
     end
-    if(valid_q[1]) begin
+    if(valid_q[2]) begin
       source_end_q<={1'b0,source}+65'(source_span_q);
       destination_end_q<={1'b0,destination}+65'(destination_span_q);
       range_q<=64'(source_span_q)<=source_region && 64'(destination_span_q)<=destination_region &&

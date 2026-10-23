@@ -636,25 +636,23 @@ module npu_l1buf #(
         write_candidates = |write_tail ? write_tail : write_eligible;
         normal_bank_read[bank] = |read_candidates;
         normal_bank_write[bank] = |write_candidates;
-        for (int client = CLIENTS-1; client >= 0; client--) begin
-          if (read_candidates[client]) normal_read_client[bank] = CLIENT_W'(client);
-          if (write_candidates[client]) normal_write_client[bank] = CLIENT_W'(client);
-        end
+        // 最低有效候选成为 one-hot grant；编码为并行按位 OR，避免优先多路器链。
+        normal_read_grant[bank] = read_candidates & (~read_candidates + {{(CLIENTS-1){1'b0}},1'b1});
+        normal_write_grant[bank] = write_candidates & (~write_candidates + {{(CLIENTS-1){1'b0}},1'b1});
         for (int client = 0; client < CLIENTS; client++) begin
-          normal_read_grant[bank][client] = read_candidates[client];
-          normal_write_grant[bank][client] = write_candidates[client];
-          for (int earlier = 0; earlier < client; earlier++) begin
-            normal_read_grant[bank][client] &= !read_candidates[earlier];
-            normal_write_grant[bank][client] &= !write_candidates[earlier];
-          end
+          normal_read_client[bank] |= CLIENT_W'(client) & {CLIENT_W{normal_read_grant[bank][client]}};
+          normal_write_client[bank] |= CLIENT_W'(client) & {CLIENT_W{normal_write_grant[bank][client]}};
         end
       end
       // Different rows may use R and W together. Alternate conflicting
       // read/write grants so a continuously active writer cannot starve a reader.
-      for (int reader = 0; reader < CLIENTS; reader++)
-        for (int writer = 0; writer < CLIENTS; writer++)
-          normal_alias_conflict[bank] |= normal_read_grant[bank][reader]
-              && normal_write_grant[bank][writer] && request_same_row[reader][writer];
+      begin : alias_reduce
+        logic [CLIENTS-1:0] reader_conflicts;
+        for (int reader = 0; reader < CLIENTS; reader++)
+          reader_conflicts[reader] = normal_read_grant[bank][reader] &&
+              (|(normal_write_grant[bank] & request_same_row[reader]));
+        normal_alias_conflict[bank] = |reader_conflicts;
+      end
       if (normal_alias_conflict[bank]) begin
         if (conflict_write_q[bank]) begin
           normal_bank_read[bank] = 1'b0;

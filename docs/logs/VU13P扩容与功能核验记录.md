@@ -749,3 +749,42 @@ uncertainty、1 ns IO 预算和 Vivado 两线程，仅改变 L1 面板预约的�
 200 MHz。此对照也不包含后续 Complex 整拍 F2I 改动，不能当作最新全部工作区的结果。
 已从同一改动后 DCP 启动布局布线，保持约束并设置 SLR0 的物理区域及端口位置范围；任务
 记录为 `.work/logs/vu13p_timing_20261023/l1_decode_implementation_job.json`。
+
+### 仲裁归约与 DMA 请求反馈的第二批时序修改
+
+L1 将候选位图的优先编号选择改为最低有效位提取加并行编码，并将读写同 row 冲突改为
+两级位图归约。round-robin 起点、同址读写交替、普通请求队列及返回周期均保持不变。
+使用实际 256-bit 通路所需的 15 客户端、16 bank、2 MiB，在同一 VU13P-2、5 ns、
+0.2 ns uncertainty、1 ns IO 预算下做单模块综合对照：
+
+| L1 综合后指标 | 面板预解码版本 | 加入位图归约 |
+| --- | ---: | ---: |
+| LUT | 35145 | 32350 |
+| FF | 16901 | 16868 |
+| RAMB36 | 512 | 512 |
+| WNS/ns | -0.011 | +0.542 |
+
+报告为远端 `/tmp/npu_goal_20261023/l1_isolated_{panel_decode,priority_reduce}/`。
+此处为完整可变读写客户端的独立 L1 综合，不与整核中常量裁剪后的 L1 面积混用。
+两版本均通过 15 客户端的 1920 项随机事务，均为 386 周期；同 bank、异 bank、异 row
+读写与同 row 交替均通过，响应反压稳定、byte strobe、错误返回及 FIFO 尾部写 hazard
+检查保持有效。测试平台的客户端数现可设置，区域大小及退休计数相应扩展。
+
+DMA 描述符选择在跨度乘法前先登记 count/stride，隔开上游 inline 描述符运算，选择
+流水由四级变为五级；任务接收仍由选择完成握手驱动。三种宽度各 10000 组与原组合
+参考的选择结果一致，范围边界、零 stride、保留位及非法任务未放宽。复现源和新增复位
+排空检查移入正式测试目录，公开入口为 `make -C rtl/memory native-dma-decode-test`。
+
+原生 DMA 另以两项 57-bit 寄存 FIFO 保存读地址和长度，切断 burst 选择经 MIF 范围
+校验回到 cursor 使能的路径。FIFO 接收与长度标签、outstanding 信用同步，读写数据与
+B 确认仍独立推进。独立 256-bit DMA 综合对照的 WNS 由 -0.136 ns 到 +0.934 ns，
+LUT 为 2374/2405、FF 为 2284/2397、BRAM 均为 4；新增队列不使用 LUT RAM。
+报告为 `/tmp/npu_goal_20261023/dma_burst_{before_queue,read_queue}_ooc/`，不能替代
+整核布线后的 setup/hold 验证。
+
+`dma_read_queue.log` 的三宽搬运、三宽描述符/CPU64 宽互连、256-bit DPI 存储均通过。
+与新 L1 组合后，`l1_priority_dma_queue_integrated.log` 中相同三宽搬运及描述符测试也
+通过，4/8/16 bank 的 1000 项面板分别仍为 6570/4577/3119 周期。DDR→DDR 的读写同拍
+仍被实际观测到。当前全部修改与 Complex 整拍转换一起冻结后启动新的完整 OOC，任务记录
+为 `.work/logs/vu13p_timing_20261023/l1_priority_dma_queue_complex16_ooc_job.json`。
+时钟仍为 5 ns，最终结果未出，尚不能宣称整核 200 MHz 通过。
