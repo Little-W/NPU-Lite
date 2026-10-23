@@ -153,6 +153,7 @@ rtl_snapshot/engines/complex/npu_complex_engine_partition_pkg.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_arithmetic_fabric.sv
 rtl_snapshot/engines/complex/control/npu_complex_legacy_path.sv
 rtl_snapshot/engines/complex/control/npu_complex_task_router.sv
+rtl_snapshot/engines/complex/memory/npu_complex_l1_row_reader.sv
 rtl_snapshot/engines/complex/memory/npu_complex_l1_fabric.sv
 rtl_snapshot/engines/complex/npu_complex_engine.sv
 

@@ -1,11 +1,13 @@
-if {$argc < 2 || $argc > 3} {
-  puts stderr "usage: run_complex_ooc_xc7a200t.tcl BUILD_DIR JOBS ?generic|qwen_base|qwen|qwen_stream|fpga_compact?"
+if {$argc < 2 || $argc > 4} {
+  puts stderr "usage: run_complex_ooc_xc7a200t.tcl BUILD_DIR JOBS ?PROFILE? ?impl?"
   exit 2
 }
 
 set build_dir [file normalize [lindex $argv 0]]
 set jobs [lindex $argv 1]
-set profile [expr {$argc == 3 ? [lindex $argv 2] : "generic"}]
+set profile [expr {$argc >= 3 ? [lindex $argv 2] : "generic"}]
+set implement [expr {$argc == 4}]
+if {$implement && [lindex $argv 3] ne "impl"} {error "fourth argument must be impl"}
 set root [file normalize [file join [file dirname [info script]] ../..]]
 source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
 set ooc_config [npu_ooc_config]
@@ -21,6 +23,10 @@ if {$profile ni {generic qwen_base qwen qwen_stream qwen_stream_nomixed qwen_soc
   error "PROFILE must be generic, qwen_base, qwen, qwen_stream, qwen_stream_nomixed, qwen_soc, qwen_soc_nomixed, or fpga_compact"
 }
 set_param general.maxThreads $jobs
+if {$implement} {
+  set_msg_config -id {Timing 38-242} -new_severity ERROR
+  set_msg_config -id {Route 35-197} -new_severity ERROR
+}
 file mkdir $build_dir
 
 set sources [list \
@@ -75,6 +81,7 @@ set sources [list \
   $root/rtl/engines/complex/streams/npu_complex_int8_lut_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_integer_argmax_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_quant_stream.sv \
+  $root/rtl/engines/complex/memory/npu_complex_l1_row_reader.sv \
   $root/rtl/engines/complex/streams/npu_complex_online_softmax_pv.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv \
   $root/rtl/engines/complex/memory/npu_complex_stream_l1_router.sv \
@@ -108,6 +115,7 @@ puts $manifest [exec sha256sum {*}$sources]
 close $manifest
 set config [open [file join $build_dir configuration.txt] w]
 puts $config "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive profile=$profile threads=$jobs"
+puts $config "implementation=$implement"
 close $config
 
 create_project -in_memory -part $part_name
@@ -117,6 +125,13 @@ set clock_xdc [file join $build_dir core_clock.xdc]
 set clock_file [open $clock_xdc w]
 puts $clock_file [format {create_clock -name core_clk -period %s [get_ports clk_i]} $period_ns]
 puts $clock_file [format {set_clock_uncertainty %s [get_clocks core_clk]} $uncertainty_ns]
+if {$implement} {
+  # 物理核验在综合前建立完整预算，不与原clock-only综合报告混为同一配置。
+  puts $clock_file "set_property HD.CLK_SRC [npu_fpga_clock_source $part_name] \[get_ports clk_i\]"
+  puts $clock_file {set_false_path -from [get_ports reset_n]}
+  puts $clock_file {set_input_delay 1.000 -clock core_clk [get_ports -filter {DIRECTION == IN && NAME != clk_i && NAME != reset_n}]}
+  puts $clock_file {set_output_delay 1.000 -clock core_clk [all_outputs]}
+}
 close $clock_file
 read_xdc $clock_xdc
 set synth_args [list -top npu_complex_engine -part $part_name \
@@ -169,5 +184,55 @@ report_utilization -file $build_dir/utilization.rpt
 report_timing_summary -delay_type min_max -file $build_dir/timing.rpt
 report_timing -max_paths 20 -path_type full -file $build_dir/paths.rpt
 write_checkpoint -force $build_dir/design.dcp
+if {$implement} {
+  set_property HD.PARTITION 1 [current_design]
+  set region [npu_ooc_slr]
+  if {$region ne ""} {
+    if {[llength [get_slrs -quiet $region]] != 1} {error "missing physical region $region"}
+    create_pblock complex_region
+    resize_pblock [get_pblocks complex_region] -add $region
+    add_cells_to_pblock [get_pblocks complex_region] [get_cells]
+  }
+  set port_context [npu_ooc_apply_port_context {clk_i reset_n}]
+  place_design
+  write_checkpoint -force $build_dir/post_place.dcp
+  phys_opt_design -directive ExploreWithHoldFix
+  route_design
+  write_checkpoint -force $build_dir/post_route.dcp
+  set route_report [report_route_status -return_string]
+  set fd [open $build_dir/route_status_post_route.rpt w]
+  puts $fd $route_report
+  close $fd
+  set route_errors -1
+  set route_gaps -1
+  regexp {# of nets with routing errors[. ]*:[[:space:]]*([0-9]+)} $route_report _ route_errors
+  regexp {# of nets with explicit gaps[. ]*:[[:space:]]*([0-9]+)} $route_report _ route_gaps
+  report_utilization -file $build_dir/utilization_post_route.rpt
+  report_timing_summary -delay_type min_max -report_unconstrained -file $build_dir/timing_post_route.rpt
+  set metrics [dict create]
+  foreach kind {setup hold} option {-setup -hold} {
+    set worst [get_timing_paths -quiet $option -max_paths 1]
+    set slack NA
+    if {[llength $worst]} {set slack [get_property SLACK [lindex $worst 0]]}
+    set failing [get_timing_paths -quiet $option -max_paths 1000000 -nworst 1 -slack_lesser_than 0.0]
+    set total 0.0
+    foreach path $failing {set total [expr {$total+[get_property SLACK $path]}]}
+    dict set metrics $kind [dict create worst_slack $slack total_negative_slack $total failing_endpoints [llength $failing]]
+  }
+  set status PASS
+  set reason ""
+  if {[catch {npu_ooc_assert_timing $metrics} reason]} {set status FAIL}
+  if {$route_errors!=0 || $route_gaps!=0} {
+    set status FAIL
+    append reason " routing_errors=$route_errors explicit_gaps=$route_gaps"
+  }
+  set fd [open $build_dir/implementation_summary.txt w]
+  puts $fd "part=$part_name clock_ns=$period_ns profile=$profile region=$region port_context=$port_context"
+  puts $fd "metrics=$metrics timing_check=$status reason=$reason"
+  puts $fd "routing_errors=$route_errors explicit_gaps=$route_gaps"
+  close $fd
+  puts "COMPLEX_GENERIC_OOC timing_check=$status metrics=$metrics"
+  if {$status ne "PASS"} {exit 2}
+}
 close_project
 exit

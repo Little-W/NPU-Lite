@@ -111,6 +111,7 @@ rtl/engines/complex/streams/npu_complex_rope_stream.sv
 rtl/engines/complex/streams/npu_complex_int8_lut_stream.sv
 rtl/engines/complex/streams/npu_complex_int8_argmax_stream.sv
 rtl/engines/complex/streams/npu_complex_quant_stream.sv
+rtl/engines/complex/memory/npu_complex_l1_row_reader.sv
 rtl/engines/complex/streams/npu_complex_online_softmax_pv.sv
 rtl/engines/complex/npu_complex_engine_partition_pkg.sv
 rtl/engines/complex/arithmetic/npu_complex_arithmetic_fabric.sv

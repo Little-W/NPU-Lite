@@ -1,6 +1,7 @@
 module tb_npu_complex_online_softmax_pv #(
   parameter bit SHARED_FMA = 1'b0,
   parameter bit WEIGHT_STREAM = 1'b1,
+  parameter bit VALUE_STREAM = 1'b1,
   parameter bit ISOLATE_TASK_STALL_PHASE = 1'b0
 );
   import npu_engine_pkg::*;
@@ -53,15 +54,22 @@ module tb_npu_complex_online_softmax_pv #(
   logic [63:0] rsp_rdata;
   logic [2:0] rsp_status, memory_rsp_status;
   logic inject_fault, fault_pending;
+  logic fault_tag_valid,fault_tag_ready;
+  // 故障随已接受请求排队，不能用最近一次请求的地址代替响应归属。
+  npu_sync_fifo #(.WIDTH(1),.DEPTH(16),.REGISTER_STORAGE(1)) fault_tags(
+    .clk_i(clk),.reset_n,.clear_i(1'b0),
+    .s_valid_i(req_valid && req_ready),.s_ready_o(fault_tag_ready),
+    .s_data_i(inject_fault && !req_write && req_addr==src1_base),
+    .m_valid_o(fault_tag_valid),.m_ready_i(rsp_valid && rsp_ready),
+    .m_data_o(fault_pending),.empty_after_o());
   logic [7:0] expected_status;
   integer math_accepted, math_retired;
   assign rsp_status = fault_pending ? 3'd2 : memory_rsp_status;
   always @(posedge clk) begin
-    if(!reset_n) begin fault_pending <= 0; math_accepted <= 0; math_retired <= 0; end
+    if(!reset_n) begin math_accepted <= 0; math_retired <= 0; end
     else begin
-      if(req_valid && req_ready)
-        fault_pending <= inject_fault && !req_write && req_addr == src1_base;
-      if(rsp_valid && rsp_ready) fault_pending <= 0;
+      if(req_valid && req_ready)assert(fault_tag_ready) else $fatal(1,"fault tag overflow");
+      if(rsp_valid)assert(fault_tag_valid) else $fatal(1,"response without request tag");
       if(math_req_valid && math_req_ready) math_accepted <= math_accepted+1;
       if(math_rsp_valid && math_rsp_ready) math_retired <= math_retired+1;
     end
@@ -113,7 +121,7 @@ module tb_npu_complex_online_softmax_pv #(
   logic [3:0] ext_req_ready, ext_rsp_valid;
   npu_complex_online_softmax_pv #(
     .EXTERNAL_FMA_MASK(SHARED_FMA ? 4'b1111 : 4'b0000),
-    .ENABLE_WEIGHT_STREAM(WEIGHT_STREAM)
+    .ENABLE_WEIGHT_STREAM(WEIGHT_STREAM),.ENABLE_VALUE_STREAM(VALUE_STREAM)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
@@ -420,6 +428,23 @@ module tb_npu_complex_online_softmax_pv #(
       $fatal(1, "INT16 partial PV output is outside expected 2.5..2.75 range: %h",
              get32('ha010));
 
+    // 长INT16行、非均匀score/V和跨chunk最大值增长；A/B比较全部提交字。
+    reset_online_state();int16_mode=1;score_exponent=4'hc;value_exponent=6'd61;
+    src0_base=20'h1000;src1_base=20'h2000;dst_base=20'hd000;
+    length=128;valid_length=128;
+    for(integer chunk=0;chunk<2;chunk++)begin
+      for(integer row=0;row<128;row++)begin
+        put16('h1000+row*2,16'((row%17)-8+chunk*16));
+        for(integer lane=0;lane<64;lane++)
+          put16('h2000+row*128+lane*2,16'(((row*11+lane*7+chunk*5)%129)-64));
+      end
+      launch(chunk==0 ? 2'd0 : 2'd1);
+    end
+    launch(2'd2);
+    for(integer lane=0;lane<64;lane++)
+      assert((get32('hd010+lane*4)&32'h7f800000)!=32'h7f800000)
+        else $fatal(1,"long INT16 PV result is not finite lane=%0d",lane);
+
     reset_online_state();
     int16_mode = 1'b0;
     src0_base = 20'h1000;
@@ -568,7 +593,7 @@ module tb_npu_complex_online_softmax_pv #(
     inject_fault=1;expected_status=NPU_STATUS_BUS_DECERR;
     launch(2'd0);
     @(negedge clk);
-    if(math_accepted != math_retired || done_fault_addr != 48'h2000)
+    if(math_accepted != math_retired || done_fault_addr != 48'h2000 || l1.count_q!=0)
       $fatal(1,"fault did not drain accepted=%0d retired=%0d fault=%h",math_accepted,math_retired,done_fault_addr);
     inject_fault=0;expected_status=NPU_STATUS_SUCCESS;
     // No reset: a following valid task proves stale arithmetic is not reused.

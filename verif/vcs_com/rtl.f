@@ -98,6 +98,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_arithmetic_fabric.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_legacy_path.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_task_router.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/memory/npu_complex_l1_row_reader.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/memory/npu_complex_l1_fabric.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv

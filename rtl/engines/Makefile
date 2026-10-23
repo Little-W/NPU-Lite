@@ -141,6 +141,7 @@ COMPLEX_SRCS := \
 	complex/streams/npu_complex_int8_lut_stream.sv \
 	complex/streams/npu_complex_int8_argmax_stream.sv \
 	complex/streams/npu_complex_quant_stream.sv \
+	complex/memory/npu_complex_l1_row_reader.sv \
 	complex/streams/npu_complex_online_softmax_pv.sv \
 	complex/arithmetic/npu_complex_math_request_decode.sv \
 	complex/descriptor/npu_complex_desc_decode.sv \
@@ -763,6 +764,16 @@ complex-fp32-mac-stream:
 		tb/tb_npu_complex_fp32_mac_stream.sv
 	$(OBJ_ROOT)/complex-fp32-mac-stream/Vtb_npu_complex_fp32_mac_stream
 
+.PHONY: complex-l1-row-reader
+complex-l1-row-reader:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 --top-module tb_npu_complex_l1_row_reader \
+		--Mdir $(OBJ_ROOT)/complex-l1-row-reader \
+		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/memory/npu_complex_l1_row_reader.sv \
+		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_l1_row_reader.sv
+	$(OBJ_ROOT)/complex-l1-row-reader/Vtb_npu_complex_l1_row_reader
+
 complex-online-softmax-pv:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 $(ONLINE_PV_TEST_ARGS) --top-module tb_npu_complex_online_softmax_pv \
@@ -774,6 +785,7 @@ complex-online-softmax-pv:
 		complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
 		complex/arithmetic/npu_mixed_fma_pipeline.sv \
 		complex/arithmetic/npu_complex_fma_pair_share.sv \
+		complex/memory/npu_complex_l1_row_reader.sv \
 		complex/streams/npu_complex_online_softmax_pv.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv
 	$(OBJ_ROOT)/complex-online-softmax-pv/Vtb_npu_complex_online_softmax_pv

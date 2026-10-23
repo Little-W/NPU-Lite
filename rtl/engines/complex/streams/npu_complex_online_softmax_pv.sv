@@ -9,11 +9,12 @@
  * Weighted values accumulate through one FP32 FMA without an intermediate
  * rounded product or a second vector walk. The scalar datapath uses the shared
  * Complex math recipe (EXP, MUL, ADD, SUB and RECIP)
- * and a single outstanding L1 request.
+ * and an ordered, credit-bounded L1 value-read stream.
  */
 module npu_complex_online_softmax_pv #(
   parameter logic [3:0] EXTERNAL_FMA_MASK = 4'b0000,
-  parameter bit ENABLE_WEIGHT_STREAM = 1'b1
+  parameter bit ENABLE_WEIGHT_STREAM = 1'b1,
+  parameter bit ENABLE_VALUE_STREAM = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -105,9 +106,17 @@ module npu_complex_online_softmax_pv #(
   logic math_inflight_q;
   logic [1:0] value_stage_q;
   wire response_fire = l1_rsp_valid_i && l1_rsp_ready_o;
-  wire value_response_event = value_prefetch_q &&
+  wire value_response_event = !ENABLE_VALUE_STREAM && value_prefetch_q &&
       value_stage_q == VALUE_RSP && response_fire;
-  wire value_commit_event = value_prefetch_q && value_stage_q == VALUE_COMMIT;
+  wire value_commit_event = !ENABLE_VALUE_STREAM && value_prefetch_q && value_stage_q == VALUE_COMMIT;
+  wire value_stream_owner = ENABLE_VALUE_STREAM && value_prefetch_q;
+  wire value_stream_start = value_stream_owner && value_stage_q==VALUE_REQ;
+  wire value_stream_ready, value_stream_req_valid, value_stream_rsp_ready;
+  wire value_stream_beat, value_stream_done;
+  wire [20:0] value_stream_addr,value_stream_fault;
+  wire [2:0] value_stream_offset,value_stream_status;
+  wire [8:0] value_stream_index;
+  logic value_stream_commit_q;
   state_t state_q;
   read_kind_t read_kind_q;
   math_context_t math_context_q;
@@ -351,12 +360,14 @@ module npu_complex_online_softmax_pv #(
 
   // Gather all elements of a returned physical beat into the four existing
   // banks. Head/tail beats may start halfway through the 64-element row.
-  wire [2:0] value_byte_offset = response_byte_offset_q;
+  wire [2:0] value_byte_offset = value_stream_owner ? value_stream_offset : response_byte_offset_q;
+  wire [5:0] value_first_lane = value_stream_owner ?
+      (int16_mode_q ? value_stream_index[6:1] : value_stream_index[7:2]) : lane_q;
   wire [63:0] value_beat = l1_rsp_rdata_i;
   wire [2:0] value_count_in_beat = int16_mode_q
       ? 3'd4 - {1'b0, value_byte_offset[2:1]}
       : 3'd2 - {2'b0, value_byte_offset[2]};
-  wire [6:0] value_lanes_left = 7'd64 - {1'b0, lane_q};
+  wire [6:0] value_lanes_left = 7'd64 - {1'b0, value_first_lane};
   wire [2:0] value_intake_count = value_lanes_left < {4'd0, value_count_in_beat}
       ? value_lanes_left[2:0] : value_count_in_beat;
   wire [6:0] value_next_lane = {1'b0, lane_q} + {4'd0, value_intake_count};
@@ -365,12 +376,40 @@ module npu_complex_online_softmax_pv #(
   logic [3:0][31:0] value_bank_raw_q;
   wire [3:0][5:0] value_bank_lane;
   wire [3:0] value_bank_valid;
+  logic [3:0] value_bank_valid_q;
+  logic [3:0][5:0] value_bank_lane_q;
+  wire value_intake = (value_stream_beat && l1_rsp_status_i==0) ||
+      (read_response_event && read_kind_q==RD_VALUE && l1_rsp_status_i==0);
+  always_ff @(posedge clk_i or negedge reset_n)
+    if(!reset_n)value_stream_commit_q<=0;
+    else value_stream_commit_q<=value_stream_beat && l1_rsp_status_i==0;
+  always_ff @(posedge clk_i) if(value_intake)begin
+    value_bank_valid_q<=value_bank_valid;value_bank_lane_q<=value_bank_lane;
+  end
+  if(ENABLE_VALUE_STREAM)begin:g_value_reader
+    npu_complex_l1_row_reader u_reader(
+      .clk_i,.reset_n,.start_valid_i(value_stream_start),.start_ready_o(value_stream_ready),
+      .base_i(src1_base_q+(int16_mode_q ? {6'd0,index_q,7'd0} : {5'd0,index_q,8'd0})),
+      .byte_count_i(int16_mode_q ? 9'd128 : 9'd256),
+      .req_valid_o(value_stream_req_valid),.req_ready_i(l1_req_ready_i && value_stream_owner),
+      .req_addr_o(value_stream_addr),.rsp_valid_i(l1_rsp_valid_i && value_stream_owner),
+      .rsp_ready_o(value_stream_rsp_ready),.rsp_status_i(l1_rsp_status_i),
+      .beat_valid_o(value_stream_beat),.beat_ready_i(1'b1),
+      .beat_byte_offset_o(value_stream_offset),.beat_row_byte_index_o(value_stream_index),
+      .done_valid_o(value_stream_done),.done_ready_i(1'b1),
+      .done_status_o(value_stream_status),.done_fault_addr_o(value_stream_fault));
+  end else begin:g_legacy_value_reader
+    assign {value_stream_ready,value_stream_req_valid,value_stream_rsp_ready,
+        value_stream_beat,value_stream_done}=5'd0;
+    assign {value_stream_addr,value_stream_fault}=42'd0;
+    assign {value_stream_offset,value_stream_status,value_stream_index}=15'd0;
+  end
   for (genvar bank = 0; bank < 4; bank++) begin : g_value_intake
-    wire [1:0] delta = 2'(bank) - lane_q[1:0];
+    wire [1:0] delta = 2'(bank) - value_first_lane[1:0];
     wire [2:0] byte_offset = value_byte_offset +
         (int16_mode_q ? {delta, 1'b0} : {delta[0], 2'b00});
     assign value_bank_valid[bank] = {1'b0, delta} < value_intake_count;
-    assign value_bank_lane[bank] = lane_q + {4'd0, delta};
+    assign value_bank_lane[bank] = value_first_lane + {4'd0, delta};
     // Register extraction before LZC/normalization, so the byte offset
     // and format mux do not form a long path into the bank write port.
     assign value_bank_raw[bank] = int16_mode_q
@@ -381,8 +420,7 @@ module npu_complex_online_softmax_pv #(
                                value_exponent_q, 1'b1)
         : value_bank_raw_q[bank];
     always_ff @(posedge clk_i)
-      if(read_response_event && read_kind_q == RD_VALUE &&
-         l1_rsp_status_i == 0) value_bank_raw_q[bank] <= value_bank_raw[bank];
+      if(value_intake) value_bank_raw_q[bank] <= value_bank_raw[bank];
   end
 
   always_comb begin
@@ -401,10 +439,10 @@ module npu_complex_online_softmax_pv #(
         pv_bank_read_addr[bank] = vector_base_q[5:2] + 4'd1;
     end
 
-    if (state_q == ST_VALUE_COMMIT || value_commit_event) begin
+    if (state_q == ST_VALUE_COMMIT || value_commit_event || value_stream_commit_q) begin
       for (integer bank = 0; bank < 4; bank++) begin
-        pv_bank_write_valid[bank] = value_bank_valid[bank];
-        pv_bank_write_addr[bank] = value_bank_lane[bank][5:2];
+        pv_bank_write_valid[bank] = value_bank_valid_q[bank];
+        pv_bank_write_addr[bank] = value_bank_lane_q[bank][5:2];
         pv_bank_write_data[bank] = value_bank_data[bank];
       end
     end
@@ -475,17 +513,20 @@ module npu_complex_online_softmax_pv #(
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_addr_q;
   assign done_progress_o = progress_q;
-  assign l1_req_valid_o = (state_q == ST_READ_REQ && !request_cache_hit && !weight_read) ||
+  assign l1_req_valid_o = value_stream_owner ? value_stream_req_valid :
+                         (state_q == ST_READ_REQ && !request_cache_hit && !weight_read) ||
                           state_q == ST_WRITE_REQ ||
                           (value_prefetch_q && value_stage_q == VALUE_REQ);
   assign l1_req_write_o = state_q == ST_WRITE_REQ;
-  assign l1_req_addr_o = state_q == ST_WRITE_REQ ? {write_addr_q[20:3], 3'b000} :
+  assign l1_req_addr_o = value_stream_owner ? value_stream_addr :
+                         state_q == ST_WRITE_REQ ? {write_addr_q[20:3], 3'b000} :
                          {read_addr[20:3], 3'b000};
   assign l1_req_wdata_o = write_addr_q[2] ? {write_value_q, 32'd0} :
                                                    {32'd0, write_value_q};
   assign l1_req_wstrb_o = state_q == ST_WRITE_REQ
       ? (write_addr_q[2] ? 8'hf0 : 8'h0f) : 8'd0;
-  assign l1_rsp_ready_o = (state_q == ST_READ_RSP && !cache_response_q) ||
+  assign l1_rsp_ready_o = value_stream_owner ? value_stream_rsp_ready :
+                         (state_q == ST_READ_RSP && !cache_response_q) ||
                           state_q == ST_WRITE_RSP ||
                           (value_prefetch_q && value_stage_q == VALUE_RSP);
   assign write_intent_o = state_q == ST_WRITE_REQ;
@@ -680,7 +721,9 @@ module npu_complex_online_softmax_pv #(
         end
         if (state_q == ST_WRITE_REQ && request_fire) state_q <= ST_WRITE_RSP;
 
-        if (value_prefetch_q && value_stage_q == VALUE_REQ && request_fire) begin
+        if(value_stream_start && value_stream_ready)value_stage_q<=VALUE_RSP;
+        if(value_stream_done)value_stage_q<=VALUE_DONE;
+        if (!ENABLE_VALUE_STREAM && value_prefetch_q && value_stage_q == VALUE_REQ && request_fire) begin
           response_byte_offset_q <= read_addr[2:0];
           value_stage_q <= VALUE_RSP;
         end
@@ -693,7 +736,7 @@ module npu_complex_online_softmax_pv #(
           end else value_stage_q <= VALUE_DONE;
         end
 
-        if (response_fire && l1_rsp_status_i != 0) begin
+        if (response_fire && !value_stream_owner && l1_rsp_status_i != 0) begin
           value_prefetch_q <= 1'b0;
           status_q <= l1_rsp_status_i == 3'd2 ? NPU_STATUS_BUS_DECERR :
                       l1_rsp_status_i == 3'd3 ? NPU_STATUS_BUS_SLVERR : NPU_STATUS_ADDR_FAULT;
@@ -947,9 +990,17 @@ module npu_complex_online_softmax_pv #(
         // An L1 fault can coincide with a scalar math response. Fault owns
         // the state transition; drain the accepted recipe before returning
         // completion so the next task cannot consume a stale math result.
-        if(response_fire && l1_rsp_status_i != 0) begin
+        if(response_fire && !value_stream_owner && l1_rsp_status_i != 0) begin
           value_prefetch_q <= 1'b0;
           state_q <= ST_MATH_DRAIN;
+        end
+        // 行读取器已经排空所有接受的响应；再排空数学流水，才能发布错误完成。
+        if(value_stream_done && value_stream_status!=0)begin
+          value_prefetch_q<=0;
+          status_q<=value_stream_status==3'd2 ? NPU_STATUS_BUS_DECERR :
+              value_stream_status==3'd3 ? NPU_STATUS_BUS_SLVERR : NPU_STATUS_ADDR_FAULT;
+          fault_addr_q<={27'd0,value_stream_fault};
+          state_q<=ST_MATH_DRAIN;
         end
       end
     end
