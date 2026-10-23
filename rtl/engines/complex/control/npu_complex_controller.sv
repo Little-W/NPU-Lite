@@ -169,11 +169,14 @@ module npu_complex_controller #(
   wire matrix_tiled_c_input = matrix_compact_a &&
     opcode_q == NPU_COMPLEX_ARGMAX;
   complex_task_modes_t task_modes;
+  logic raw_fp32_norm;
   npu_complex_task_mode_registers #(
-    .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT)
+    .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT),
+    .ENABLE_RAW_FP32_NORM(ENABLE_RAW_FP32_NORM)
   ) u_task_modes (
     .clk_i(clk_i), .reset_n(reset_n), .capture_i(task_valid_i && task_ready_o),
-    .opcode_i(opcode_i), .zero_point_enable_i(desc_i[448+15]), .modes_o(task_modes)
+    .opcode_i(opcode_i), .zero_point_enable_i(desc_i[448+15]),
+    .desc_i(desc_i), .raw_fp32_norm_o(raw_fp32_norm), .modes_o(task_modes)
   );
   // 准入时预解码统计/归约功能；避免32-bit function比较接在宽累加与饱和前。
   // CHECK 仍验证外部完整32-bit编码（合法值<=26），非法高位不得进入COMPUTE。
@@ -229,18 +232,7 @@ module npu_complex_controller #(
    * matching INT32 containers hold IEEE binary32 payloads and every scale is
    * one.  It lets an GROUP_REQUANT FP32 epilogue remain in the shared Complex math
    * pipeline instead of being rounded into the legacy fixed-point path. */
-  wire raw_fp32_norm = ENABLE_RAW_FP32_NORM &&
-      ((opcode_q == NPU_COMPLEX_NORM && !qnorm_mode) ||
-       (opcode_q == NPU_COMPLEX_ACT && !qact_mode &&
-        desc_fields.function_mode == 3)) && desc_q[16'haf * 8] &&
-      src0_dtype == NPU_DTYPE_INT32 &&
-      (opcode_q == NPU_COMPLEX_ACT || src1_dtype == NPU_DTYPE_INT32) &&
-      dst_dtype == NPU_DTYPE_INT32 &&
-      (desc_fields.function_mode != 5 || src2_dtype == NPU_DTYPE_INT32) &&
-      desc_fields.src0_scale_bits == 32'h3f80_0000 &&
-      (opcode_q == NPU_COMPLEX_ACT || desc_fields.src1_scale_bits == 32'h3f80_0000) &&
-      desc_fields.dst_scale_bits == 32'h3f80_0000 &&
-      (desc_fields.function_mode != 5 || desc_fields.src2_scale_bits == 32'h3f80_0000);
+  // raw-FP32 格式识别已在任务准入拍锁存；CHECK 阶段和执行使用同一快照。
   wire qfp32_requant_mode = task_modes.qfp32_requant;
   wire packed_int4_dst =
     dst_dtype == NPU_DTYPE_INT4 &&

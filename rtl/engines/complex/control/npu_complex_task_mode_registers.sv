@@ -1,13 +1,35 @@
 // 通用 Complex 命令模式寄存器，配置有效位与 opcode 在同一准入拍采样。
 // 不新增任务流水级：后续原有 CHECK 阶段和计算状态使用该稳定模式快照。
 module npu_complex_task_mode_registers #(
-  parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1
+  parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1,
+  parameter bit ENABLE_RAW_FP32_NORM = 1'b1
 )(
   input logic clk_i, input logic reset_n, input logic capture_i,
   input logic [7:0] opcode_i, input logic zero_point_enable_i,
+  input logic [1631:0] desc_i,
+  output logic raw_fp32_norm_o,
   output npu_complex_controller_pkg::complex_task_modes_t modes_o
 );
   import npu_engine_pkg::*;
+  // raw FP32 识别包含多个格式/scale 比较，必须在准入时登记，不能串接
+  // 在执行期 FP32 clip 比较器和数学请求 FIFO 的数据入口之前。
+  wire [31:0] function_code = desc_i[16'h4c*8 +:32];
+  wire [7:0] dtype_tuple = desc_i[448 +:8];
+  wire raw_mode = ENABLE_RAW_FP32_NORM && !zero_point_enable_i &&
+      (opcode_i == NPU_COMPLEX_NORM ||
+       (opcode_i == NPU_COMPLEX_ACT && function_code == 3)) &&
+      desc_i[16'haf*8] && dtype_tuple[1:0] == NPU_DTYPE_INT32 &&
+      (opcode_i == NPU_COMPLEX_ACT || dtype_tuple[3:2] == NPU_DTYPE_INT32) &&
+      dtype_tuple[7:6] == NPU_DTYPE_INT32 &&
+      (function_code != 5 || dtype_tuple[5:4] == NPU_DTYPE_INT32) &&
+      desc_i[16'h70*8 +:32] == 32'h3f800000 &&
+      (opcode_i == NPU_COMPLEX_ACT || desc_i[16'h74*8 +:32] == 32'h3f800000) &&
+      desc_i[16'h7c*8 +:32] == 32'h3f800000 &&
+      (function_code != 5 || desc_i[16'h78*8 +:32] == 32'h3f800000);
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) raw_fp32_norm_o <= 1'b0;
+    else if (capture_i) raw_fp32_norm_o <= raw_mode;
+  end
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) modes_o <= '0;
     else if (capture_i) begin

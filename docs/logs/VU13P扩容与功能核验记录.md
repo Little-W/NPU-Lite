@@ -846,3 +846,57 @@ WNS=-1.120 ns、TNS=-124.929 ns、178 个失败端点。后者最差路径为
 远端重新编译执行 606208 word、Mixed-FMA 六模式、完整 Complex、F2I 定向边界及反压回归，
 全部通过。日志为 `indexed_complex_word_tests.log`。该检查不依赖工作区中未提交的
 INT16 argmax 等其他功能修改；数值与吞吐正向不代表 OOC hold 已通过。
+
+### 并行仲裁反例、前缀归约及物理上下文后续核验
+
+面板状态全展开的私有候选已完成独立综合：48556 LUT、16914 FF、512 RAMB36，
+WNS=-0.285 ns。对照已合入的位图归约版为 32350 LUT、16868 FF、512 RAMB36、
+WNS=+0.542 ns，因此全展开候选不合入；未完成的整核冻结综合已终止并保留日志。报告目录为
+`/tmp/npu_goal_20261023/l1_isolated_parallel_context/`。
+
+固定低位掩码的并行前缀归约替换补码最低位提取，独立综合得到 32880 LUT、16889 FF、
+512 RAMB36、WNS=+0.604 ns；15 客户端随机事务与 4/8/16-bank 连续面板均通过，
+周期不变。该小幅正向不能单独证明整核通过，尚等待轮转掩码版的同源对比。
+
+布局后的最差路径另外暴露了控制输出风险：旧冻结整核的面板返回 FIFO 经全核 idle
+归约到 `dvfs_prepare_ack_o` 为 -1.240 ns，`power_down_ack_o/core_idle_o` 也在前列。
+为避免仅登记应答造成错误的提前应答，私有候选只在 L1 中登记保守 empty 快照，
+原始请求 valid 同时阻止快照写入空闲、并立即撤销外部空闲。新请求入队、阻塞响应和
+排空后的恢复均通过专门测试；正常 bank 及面板吞吐不变。该候选尚未作为时序通过结果。
+
+手动恒等 LUT 的第三次私有 ECO 改为在目标寄存器所属层级内插入，消除了先前的无驱动
+输入问题，但重建路由时触发 CARRY 物理 shape DRC，仍判失败，不进入生产脚本。
+完整整核则从相同放置 DCP 启动显式 `ExploreWithHoldFix` 及必要时的一轮 `-hold_fix`
+对照，保持 5 ns、0.2 ns uncertainty、1 ns IO，任务记录为
+`l1_dma_complex16_hold_aware_job.json`。尚无新的布线通过结论。
+
+### Complex raw-FP32 模式准入登记与整核前缀候选复核
+
+布局检查点 `ooc256_mv_fifo_l1_decode` 的第三类关键路径从 task router 的 opcode
+经过 raw-FP32 模式识别、浮点裁剪和操作数选择，到慢数学请求 FIFO，17 级逻辑、
+setup=-1.068 ns。模式识别现移入既有 `npu_complex_task_mode_registers` 的准入拍，
+只增加一个模式结果寄存器，不新增执行级，不改 FP32/定点数值规则。
+
+远端 `complex_raw_mode_tests_retry.log` 通过 36 组 raw RMSNorm/LayerNorm/SiLU
+字段破坏与保持检查、256 opcode 的 1025 次任务模式检查，以及完整 Complex
+无停顿/反压回归。首次新夹具误把 INT16 的编码 3 作为 INT32；改为引用公共
+`NPU_DTYPE_INT32` 后完成上述检查，未修改公共 dtype ABI。
+
+随后从暂存树 `6c8c704efbe4b10cade1113a30559813a4d8671a` 独立导出 RTL，
+压缩包 SHA-256=`db1ffc4bd940140c976f51159dc67365da3f5fc534c3941464061ead48d62f19`，
+重新编译并通过模式检查、完整 Complex、F2I 定向数值和反压回归，日志为
+`indexed_complex_raw_mode_tests.log`。因此该提交不依赖工作区中的其他 INT16 argmax 修改。
+
+轮转掩码候选的独立 L1 为 34057 LUT、17236 FF、WNS=+0.553 ns，仍为 512 RAMB36。
+其完整整核冻结候选综合后为 WNS=-0.174 ns、TNS=-7.913 ns、56 个 setup 失败端点，
+最差 L1 路径 19 级。前一冻结候选为 -1.120 ns、-124.929 ns、178 个端点、23 级；
+两个全核快照还包含不同的 Complex 格式预解码，不能将全部差值归给单项 L1 写法。
+报告为 `ooc256_l1_prefix_mask_complex_mode/summary_post_synth.txt`，仍不是时序通过。
+
+固定前缀与保守 idle 快照组合已通过 64/128/256-bit 原生 DMA 逐 byte 回归，分别为
+`DMA_NATIVE_WIDTH_ALL_PASS`，输出连续段及 DDR 读写同拍均保留；日志为
+`l1_prefix_idle_dma_tests.log`。包含准入 raw-FP32、前缀与 idle 快照的最新全核候选
+正在 `l1_prefix_idle_hold_aware_ooc.log` 综合/实现，源文件摘要与 PID 在同名 job JSON。
+
+显式路由独立转换器的输入 net 仍未改善虚拟接口 hold：最终 setup=+1.023 ns、
+hold=-0.909 ns，仍判失败。未将输入 hold 排除，也未修改时钟和 IO 预算。
