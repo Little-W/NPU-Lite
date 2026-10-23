@@ -102,14 +102,14 @@ module tb_npu_complex_fma_pair_share;
       wp[port_index]=0; rp[port_index]=0;
     end
     @(negedge clk); clear=0;
-    wait(dut.first_valid_q);
+    wait(dut.g_pair.first_valid_q);
     @(negedge clk); clear=1;
     sent=0; received=0; pair_sent=0;
     for(integer port_index=0;port_index<2;port_index++) begin
       wp[port_index]=0; rp[port_index]=0;
     end
     @(negedge clk);
-    assert(!dut.first_valid_q && !dut.request_valid_q)
+    assert(!dut.g_pair.first_valid_q && !dut.g_pair.request_valid_q)
       else $fatal(1,"clear did not flush the private group state");
     goal=32; final_run=1; clear=0;
     $display("PAIR_SHARE_CLEAR_IN_FLIGHT_PASS");

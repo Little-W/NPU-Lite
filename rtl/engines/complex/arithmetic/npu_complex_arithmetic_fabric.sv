@@ -1,6 +1,7 @@
 // 共享双 lane FMA、标量加法、数学请求路由及结果归属。保留原请求优先级、流水级和回压传播。
 module npu_complex_arithmetic_fabric #(
   parameter bit ENABLE_SCALAR_ADD = 1'b1,
+  parameter bit ENABLE_ONLINE_QUAD_FMA = 1'b1,
   parameter bit ENABLE_FP16_MIXED_PIPELINE = 1'b1
 ) (
   input logic clk_i,
@@ -584,7 +585,9 @@ module npu_complex_arithmetic_fabric #(
   assign online_pair_rsp_result = {fma1_m_result, fma0_m_result};
   assign online_pair_rsp_tag = {fma1_m_tag, fma0_m_tag};
 
-  npu_complex_fma_pair_share u_online_fma_share (
+  npu_complex_fma_pair_share #(
+    .PHYSICAL_PIPELINES(ENABLE_ONLINE_QUAD_FMA ? 4 : 2)
+  ) u_online_fma_share (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
     .s_valid_i(online_fma_req_valid), .s_ready_o(online_fma_req_ready),
     .s_a_i(online_fma_req_a), .s_b_i(online_fma_req_b),

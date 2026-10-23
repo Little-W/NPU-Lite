@@ -1,5 +1,6 @@
 module tb_npu_complex_online_softmax_pv #(
   parameter bit SHARED_FMA = 1'b0,
+  parameter int unsigned SHARED_FMA_PIPELINES = 2,
   parameter bit WEIGHT_STREAM = 1'b1,
   parameter bit VALUE_STREAM = 1'b1,
   parameter bit OVERLAP_PREPARE = 1'b1,
@@ -197,7 +198,7 @@ module tb_npu_complex_online_softmax_pv #(
       else phase_q<=phase_q+1'b1;
     wire permit_issue = !memory_stall_mode || (phase_q[2:0] != 3 && phase_q[2:0] != 4);
     assign p_ready = physical_ready & {2{permit_issue}};
-    npu_complex_fma_pair_share u_share (
+    npu_complex_fma_pair_share #(.PHYSICAL_PIPELINES(SHARED_FMA_PIPELINES)) u_share (
       .clk_i(clk), .reset_n, .clear_i(!task_valid && task_ready),
       .s_valid_i(unused_ext_fma_req_valid), .s_ready_o(ext_req_ready),
       .s_a_i(unused_ext_fma_req_a), .s_b_i(unused_ext_fma_req_b),

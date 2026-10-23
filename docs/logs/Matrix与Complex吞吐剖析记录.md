@@ -962,3 +962,28 @@ EOS私有驱动 SHA `ad41bee1abcdd5b18dc4da688da60db860d54e2f880f42814c9a40d957e
 `native_cmodel_same_package_nihao_eos`，`.raw.log`保存位置/指令/KV计数，`.stdout`
 仅保存解码回答，`.log`保存配置与终止结果；均位于上述远端日志目录。该检查
 仍是argmax数值诊断，不代表官方sampling、三轮语义或SoC吞吐验收。
+
+### 四路 PV 完整 Complex 接入
+
+四路候选复用现有pair并补两条FP32融合流水，不改变逐score累加顺序。归档基线
+`729dec3`，SHA `e2b3ee676ad27eb1073a74cf6bf5b1a2da1dc47750cb090be75207b4660e4998`，
+远端 `complex_online_quad_functional.log` 已以
+`ONLINE_QUAD_FMA_FUNCTIONAL_PASS` 结束。包含独立Online正常/反压、INT16与FP32、
+非均匀score、37/127尾部、跨chunk最大值变化、非对齐、故障排空及完整Complex
+正常/反压的数值断言，不只测试空闲四路FMA峰值。
+
+完整Complex、128个INT16 score夹具的INIT/UPDATE/FINAL正常服务周期为
+`3602/3961/583`，反压为`3878/4246/605`；原双路同类夹具为`4884/5258/595`。
+正常INIT减少26.25%，UPDATE减少24.67%。按24层×14头、8个128-score chunk及
+一次FINAL外推，PV服务从14,207,760拍降至10,722,432拍，即200MHz下
+`71.039→53.612ms`；这仍不包括QK和其他算子，不是完整token测速。
+
+实际完整核正常PV工作窗口为2828拍，8192个FMA对应四路有效槽利用率72.42%；
+反压约3083拍。它明确没有达到95%目标：当前行读取启动/排空与L1仲裁已限制
+四路供数，继续盲目翻倍FMA不能解决。四路独立叶夹具也通过，但其3597拍INIT
+不能替代带完整L1 fabric的3602拍结果。新配置的完整物理核验仍待运行。
+
+同包CModel的EOS检查也已结束，host399.256s、exit=0，真实30-token ChatML前缀
+及后续生成共44个位置；已逐条检查44项KV审计均为24层写回。15个输出token含
+EOS151645，文字为 `你好! 您好? 请问有什么可以帮助您的吗？`。这是一个完整
+问候的正向数值结果，仍不能代替Python独立质量参考、官方sampling或多轮语义。
