@@ -1,7 +1,7 @@
 module tb_npu_complex_math_dispatch;
   import npu_engine_pkg::*;
   import npu_complex_math_seq_pkg::*;
-  localparam int COUNT=1029;
+  localparam int COUNT=1101;
   logic clk_i=0,reset_n=0;
   always #5 clk_i=~clk_i;
   logic req_valid_i,req_ready_o,rsp_valid_o,rsp_ready_i;
@@ -15,6 +15,7 @@ module tb_npu_complex_math_dispatch;
   logic [3:0] operations[COUNT];
   logic [31:0] lhs[COUNT],rhs[COUNT],expected[COUNT];
   integer sent=0,received=0,cycles=0,first_stream_span=0;
+  integer add_issue_cycle=0,add_count=0;
   logic run=0,stall_mode,held=0;
   logic [31:0] held_result;
   npu_complex_math_dispatch dut(.*);
@@ -41,13 +42,22 @@ module tb_npu_complex_math_dispatch;
     end
     if(run && reset_n)begin
       cycles++;
+      if(dut.mode_q==0 && received>0)
+        assert(result_o===expected[received-1])
+          else $fatal(1,"dispatch lost previous result before dependent request");
       if(req_valid_i && req_ready_o)begin
         if(sent==511)first_stream_span=cycles;
+        if(operation_i==MATH_ADD)add_issue_cycle=cycles;
         sent++;
       end
       if(rsp_valid_o && rsp_ready_i)begin
         if(received>=sent || result_o!==expected[received])
           $fatal(1,"dispatch result mismatch index=%0d operation=%0d actual=%h expected=%h",received,operations[received],result_o,expected[received]);
+        if(operations[received]==MATH_ADD)begin
+          if(!stall_mode && cycles-add_issue_cycle>6)
+            $fatal(1,"direct ADD latency regressed cycles=%0d",cycles-add_issue_cycle);
+          add_count++;
+        end
         received++;
       end
     end
@@ -65,6 +75,15 @@ module tb_npu_complex_math_dispatch;
     operations[1026]=MATH_SIGMOID;lhs[1026]=32'h3f800000;expected[1026]=fp32_sigmoid_approx(lhs[1026]);
     operations[1027]=MATH_RECIP;lhs[1027]=32'h40000000;expected[1027]=fp32_reciprocal_approx(lhs[1027]);
     operations[1028]=MATH_SUB_EXP_STREAM;lhs[1028]=32'h7fc12345;rhs[1028]=0;expected[1028]=0;
+    for(integer i=1029;i<COUNT;i++)begin
+      operations[i]=MATH_ADD;
+      expected[i]=fp32_add(lhs[i],rhs[i]);
+    end
+    lhs[1029]=32'h7f800000;rhs[1029]=32'hff800000;expected[1029]=32'h7fc00000;
+    lhs[1030]=32'h80000000;rhs[1030]=0;expected[1030]=0;
+    lhs[1031]=1;rhs[1031]=1;expected[1031]=2;
+    lhs[1032]=32'h7f7fffff;rhs[1032]=32'h7f7fffff;expected[1032]=32'h7f800000;
+    lhs[1033]=32'h3f800000;rhs[1033]=32'hbf800000;expected[1033]=0;
     req_valid_i=0;operation_i=MATH_SUB_EXP_STREAM;operand0_i=0;operand1_i=0;rsp_ready_i=0;
     repeat(4)@(negedge clk_i);reset_n=1;
     repeat(64)begin req_valid_i=1;do @(negedge clk_i);while(!req_ready_o);end
@@ -79,6 +98,7 @@ module tb_npu_complex_math_dispatch;
     end
     req_valid_i=0;rsp_ready_i=1;
     if(!stall_mode && first_stream_span!=512)$fatal(1,"dispatch failed II=1 span=%0d",first_stream_span);
+    assert(add_count==72)else $fatal(1,"direct ADD coverage missing");
     $display("MATH_DISPATCH_ALL_PASS count=%0d stall=%0d cycles=%0d first_stream_span=%0d",COUNT,stall_mode,cycles,first_stream_span);
     $finish;
   end

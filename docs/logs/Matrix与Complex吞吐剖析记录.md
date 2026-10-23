@@ -987,3 +987,27 @@ EOS私有驱动 SHA `ad41bee1abcdd5b18dc4da688da60db860d54e2f880f42814c9a40d957e
 及后续生成共44个位置；已逐条检查44项KV审计均为24层写回。15个输出token含
 EOS151645，文字为 `你好! 您好? 请问有什么可以帮助您的吗？`。这是一个完整
 问候的正向数值结果，仍不能代替Python独立质量参考、官方sampling或多轮语义。
+
+### 复用score差值流水处理有序ADD
+
+直接MATH_ADD候选复用现有五级score加法器；第一版独立数学测试通过，但完整
+Complex的两个零输入Softmax输出为4/4，而应为2/2。原因是ADD返回后IDLE重新
+选择recipe的旧结果，控制器在下一请求准备阶段读到了过期值。该失败未作为
+有效优化提交。第二版增加统一完成值寄存，验证空闲态仍保持上次结果，修复
+了接口合同而不是给Softmax增加特例。
+
+远端 `complex_online_quad_fast_add_v2_functional.log` 以
+`ONLINE_QUAD_FAST_ADD_FUNCTIONAL_PASS` 结束：1101项数学请求包含72项直接ADD、
+NaN/异号无穷、正负零、次正规数、上溢和消去，普通/反压均通过；无反压直接ADD
+响应延迟不超过6拍，连续EXP仍为II=1。原两路序列化器随机/稳态/clear门禁、
+四路Online全部数值/故障恢复、完整Complex正常/反压也通过。
+
+归档SHA `739c19868a8742bde5f06f8f9c8f643b663d1626370cc3563e4ef1f3dea60478`。
+源码归档实际摘要以 `online_quad_fast_add/manifest_v2.json` 为准；对照文件
+`complex_online_quad_fast_add_comparison.json` 确认两路、四路、四路+直接ADD各
+138项正常及138项反压提交写记录逐字一致。
+
+128-score完整核后台sum等待从1016拍降至635拍，但正常INIT/UPDATE/FINAL仍为
+3602/3961/583拍；反压INIT仅3878→3876拍。不能将381拍隐藏等待下降宣称为
+端到端收益，当前瓶颈已转为V行取数与排空。新的32bit完成值寄存没有扩大算术
+精度或新增浮点单元，CPU/CModel数学参考不需改变；RTL吞吐变化仍需独立计时。

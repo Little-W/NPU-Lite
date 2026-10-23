@@ -10,7 +10,7 @@ module npu_complex_math_dispatch (
   input logic alu_rsp_valid_i,output logic alu_rsp_ready_o,input logic [31:0] alu_rsp_result_i
 );
   import npu_complex_math_seq_pkg::MATH_SUB_EXP_STREAM;
-  typedef enum logic [1:0] {IDLE,RECIPE,STREAM} mode_t;
+  typedef enum logic [1:0] {IDLE,RECIPE,STREAM,DIRECT_ADD} mode_t;
   mode_t mode_q;
   logic [8:0] pending_q;
   logic seq_ready,seq_valid;
@@ -21,22 +21,30 @@ module npu_complex_math_dispatch (
   logic [31:0] sub_result;
   logic exp_valid,exp_ready,exp_req_ready;
   logic [31:0] exp_result;
+  logic [31:0] completed_result_q;
   wire stream_request=(mode_q==IDLE || mode_q==STREAM) &&
       operation_i==MATH_SUB_EXP_STREAM;
-  wire recipe_request=mode_q==IDLE && operation_i!=MATH_SUB_EXP_STREAM;
+  // EXP行完成后差值加法器空闲；用同一五级流水处理有序分母求和，
+  // 不再为一次ADD绕行复合函数的launch/wait/return状态。
+  wire add_request=mode_q==IDLE && operation_i==npu_complex_math_seq_pkg::MATH_ADD;
+  wire recipe_request=mode_q==IDLE && operation_i!=MATH_SUB_EXP_STREAM && !add_request;
   assign req_ready_o=stream_request ? sub_req_ready && pending_q<9'd255 :
-      recipe_request && seq_ready;
+      add_request ? sub_req_ready : recipe_request && seq_ready;
   wire request_fire=req_valid_i && req_ready_o;
   wire stream_fire=request_fire && stream_request;
-  assign rsp_valid_o=mode_q==STREAM ? exp_valid : mode_q==RECIPE && seq_valid;
-  assign result_o=mode_q==STREAM ? exp_result : seq_result;
+  assign rsp_valid_o=mode_q==STREAM ? exp_valid : mode_q==DIRECT_ADD ? sub_valid :
+      mode_q==RECIPE && seq_valid;
+  // 标量控制器在准备下一次请求时仍读取上一次结果，不能在回到IDLE后
+  // 切回recipe的旧载荷；stream/ADD/recipe必须共享同一完成值保持合同。
+  assign result_o=mode_q==IDLE ? completed_result_q : mode_q==STREAM ? exp_result :
+      mode_q==DIRECT_ADD ? sub_result : seq_result;
   wire response_fire=rsp_valid_o && rsp_ready_i;
 
   npu_fp32_add_pipeline #(.TAG_WIDTH(1)) u_score_difference (
     .clk_i,.reset_n,.clear_i(1'b0),
-    .s_valid_i(req_valid_i && stream_request && pending_q<9'd255),
+    .s_valid_i(req_valid_i && ((stream_request && pending_q<9'd255) || add_request)),
     .s_ready_o(sub_req_ready),.s_lhs_i(operand0_i),
-    .s_rhs_i({~operand1_i[31],operand1_i[30:0]}),.s_tag_i(1'b0),
+    .s_rhs_i({operand1_i[31]^!add_request,operand1_i[30:0]}),.s_tag_i(1'b0),
     .m_valid_o(sub_valid),.m_ready_i(sub_ready),.m_result_o(sub_result),.m_tag_o());
   // EXP只实例化一次。RECIPE中的多级复合函数同样使用此物理通路。
   npu_complex_exp_pipeline #(.TAG_WIDTH(1)) u_exp (
@@ -44,7 +52,7 @@ module npu_complex_math_dispatch (
     .s_valid_i(mode_q==STREAM ? sub_valid : seq_exp_valid),.s_ready_o(exp_req_ready),
     .s_value_i(mode_q==STREAM ? sub_result : seq_exp_operand),.s_tag_i(1'b0),
     .m_valid_o(exp_valid),.m_ready_i(exp_ready),.m_result_o(exp_result),.m_tag_o());
-  assign sub_ready=mode_q==STREAM && exp_req_ready;
+  assign sub_ready=mode_q==DIRECT_ADD ? rsp_ready_i : mode_q==STREAM && exp_req_ready;
   assign seq_exp_ready=mode_q==RECIPE && exp_req_ready;
   assign exp_ready=mode_q==STREAM ? rsp_ready_i : mode_q==RECIPE && seq_exp_rsp_ready;
   npu_complex_math_seq #(.EXTERNAL_EXP_PIPELINE(1'b1)) u_recipe (
@@ -58,10 +66,12 @@ module npu_complex_math_dispatch (
     .exp_result_i(exp_result));
 
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if(!reset_n) begin mode_q<=IDLE;pending_q<=0;end
+    if(!reset_n) begin mode_q<=IDLE;pending_q<=0;completed_result_q<=0;end
     else begin
-      if(mode_q==IDLE && request_fire) mode_q<=stream_request ? STREAM : RECIPE;
-      if(mode_q==RECIPE && response_fire) mode_q<=IDLE;
+      if(response_fire)completed_result_q<=result_o;
+      if(mode_q==IDLE && request_fire)
+        mode_q<=stream_request ? STREAM : add_request ? DIRECT_ADD : RECIPE;
+      if((mode_q==RECIPE || mode_q==DIRECT_ADD) && response_fire) mode_q<=IDLE;
       case({stream_fire,mode_q==STREAM && response_fire})
         2'b10:pending_q<=pending_q+1'b1;
         2'b01:pending_q<=pending_q-1'b1;
