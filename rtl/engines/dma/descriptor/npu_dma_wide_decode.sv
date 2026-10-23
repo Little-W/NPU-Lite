@@ -1,7 +1,10 @@
 // 通用连续行 COPY 的宽通路选择；不支持或非法的描述符交给原控制器校验。
+// 调用方在结果返回并完成任务握手前保持描述符；这里只登记选择所需的中间量，
+// 不复制整个 2048-bit 描述符。乘法、跨度加法、端地址和最终比较分别占一拍。
 module npu_dma_wide_decode #(parameter int DATA_W=256,L1_BYTES=2*1024*1024)(
+  input logic clk_i,reset_n,start_i,
   input logic [2047:0] desc_i,input logic [7:0] opcode_i,
-  output logic eligible_o,src_l1_o,dst_l1_o,
+  output logic result_valid_o,eligible_o,src_l1_o,dst_l1_o,
   output logic [47:0] src_addr_o,dst_addr_o,
   output logic [31:0] row_bytes_o,rows_o,src_stride_o,dst_stride_o
 );
@@ -20,10 +23,15 @@ module npu_dma_wide_decode #(parameter int DATA_W=256,L1_BYTES=2*1024*1024)(
   wire [33:0] row_size=34'(rank==1 ? shape0 : shape1)<<elem_shift;
   // 行数限定仅决定快速路径选择，不限制指令本身；更大张量仍可用通用路径。
   wire [31:0] count=rank==1 ? 32'd1 : shape0;
-  wire [63:0] source_span=64'(16'(count-1))*64'(ss0)+64'(row_size);
-  wire [63:0] destination_span=64'(16'(count-1))*64'(ds0)+64'(row_size);
-  wire [64:0] source_end={1'b0,source}+65'(source_span);
-  wire [64:0] destination_end={1'b0,destination}+65'(destination_span);
+  logic [3:0] valid_q;
+  logic format_q,range_q;
+  logic [33:0] row_size_q;
+  logic [47:0] source_product_q,destination_product_q;
+  logic [48:0] source_span_q,destination_span_q;
+  logic [64:0] source_region_end_q,destination_region_end_q;
+  logic [64:0] source_end_q,destination_end_q;
+  logic format_eligible;
+  assign result_valid_o=valid_q[3];
   assign src_l1_o=desc_i[16'h41*8+:8]==0;
   assign dst_l1_o=desc_i[16'h42*8+:8]==0;
   assign src_addr_o=source[47:0];assign dst_addr_o=destination[47:0];
@@ -32,7 +40,7 @@ module npu_dma_wide_decode #(parameter int DATA_W=256,L1_BYTES=2*1024*1024)(
   assign dst_stride_o=rank==1 ? row_size[31:0] : ds0;
   // COPY 的最内维固定连续；inline 描述符把该维 stride 留零。
   always_comb begin
-    eligible_o=(opcode_i==NPU_DMA_COPY_1D || opcode_i==NPU_DMA_COPY_ND) &&
+    format_eligible=(opcode_i==NPU_DMA_COPY_1D || opcode_i==NPU_DMA_COPY_ND) &&
       desc_i[7:0]==1 && desc_i[15:8]==1 && desc_i[31:16]==256 &&
       (rank==1 || (rank==2 && opcode_i==NPU_DMA_COPY_ND)) &&
       dtype!=NPU_DTYPE_INT4 && dtype==numeric[7:6] &&
@@ -44,15 +52,41 @@ module npu_dma_wide_decode #(parameter int DATA_W=256,L1_BYTES=2*1024*1024)(
       (rank==1 ? ((ss0==0 || ss0==32'(elem_bytes)) && (ds0==0 || ds0==32'(elem_bytes))) :
        ((ss1==0 || ss1==32'(elem_bytes)) && (ds1==0 || ds1==32'(elem_bytes)) && 34'(ss0)>=row_size && 34'(ds0)>=row_size &&
         (ss0 & (DATA_W/8-1))==0 && (ds0 & (DATA_W/8-1))==0)) &&
-      source[SHIFT-1:0]==0 && destination[SHIFT-1:0]==0 &&
-      source_span<=source_region && destination_span<=destination_region &&
-      (src_l1_o ? {1'b0,source}+65'(source_region)<=65'(L1_BYTES) :
-        {1'b0,source}+65'(source_region)<=65'h1000000000000) &&
-      (dst_l1_o ? {1'b0,destination}+65'(destination_region)<=65'(L1_BYTES) :
-        {1'b0,destination}+65'(destination_region)<=65'h1000000000000) &&
-      !source_end[64] && !destination_end[64] &&
-      (src_l1_o ? source_end<=65'(L1_BYTES) : source_end<=65'h1000000000000) &&
-      (dst_l1_o ? destination_end<=65'(L1_BYTES) : destination_end<=65'h1000000000000) &&
-      !(src_l1_o==dst_l1_o && source_end>{1'b0,destination} && destination_end>{1'b0,source});
+      source[SHIFT-1:0]==0 && destination[SHIFT-1:0]==0;
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if(!reset_n) begin valid_q<=0;eligible_o<=0;end
+    else begin
+      valid_q<={valid_q[2:0],start_i};
+      if(valid_q[2]) begin
+        eligible_o<=format_q && range_q &&
+          !source_end_q[64] && !destination_end_q[64] &&
+          (src_l1_o ? source_end_q<=65'(L1_BYTES) : source_end_q<=65'h1000000000000) &&
+          (dst_l1_o ? destination_end_q<=65'(L1_BYTES) : destination_end_q<=65'h1000000000000) &&
+          !(src_l1_o==dst_l1_o && source_end_q>{1'b0,destination} && destination_end_q>{1'b0,source});
+      end
+    end
+  end
+  // 数据寄存器由 valid 限定消费，不增加复位网络或乘法器后的组合接收门控。
+  always_ff @(posedge clk_i) begin
+    if(start_i) begin
+      format_q<=format_eligible;row_size_q<=row_size;
+      source_product_q<=48'(16'(count-1))*48'(ss0);
+      destination_product_q<=48'(16'(count-1))*48'(ds0);
+    end
+    if(valid_q[0]) begin
+      source_span_q<={1'b0,source_product_q}+49'(row_size_q);
+      destination_span_q<={1'b0,destination_product_q}+49'(row_size_q);
+      source_region_end_q<={1'b0,source}+{1'b0,source_region};
+      destination_region_end_q<={1'b0,destination}+{1'b0,destination_region};
+    end
+    if(valid_q[1]) begin
+      source_end_q<={1'b0,source}+65'(source_span_q);
+      destination_end_q<={1'b0,destination}+65'(destination_span_q);
+      range_q<=64'(source_span_q)<=source_region && 64'(destination_span_q)<=destination_region &&
+        (src_l1_o ? source_region_end_q<=65'(L1_BYTES) : source_region_end_q<=65'h1000000000000) &&
+        (dst_l1_o ? destination_region_end_q<=65'(L1_BYTES) : destination_region_end_q<=65'h1000000000000);
+    end
   end
 endmodule

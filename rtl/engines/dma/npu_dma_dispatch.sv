@@ -115,9 +115,10 @@ module npu_dma_dispatch #(
   input logic  m_axi_rvalid_i,
   output logic  m_axi_rready_o);
   import npu_engine_pkg::*;
-  typedef enum logic [2:0] {IDLE,LEGACY,WIDE_START,WIDE_WAIT,DONE} state_t;
+  typedef enum logic [2:0] {IDLE=0,LEGACY=1,WIDE_START=2,WIDE_WAIT=3,DONE=4,
+                          DECODE_WAIT=5,SELECT=6} state_t;
   state_t state_q;
-  logic eligible,src_l1,dst_l1;
+  logic eligible,decode_valid,src_l1,dst_l1;
   logic [47:0] src,dst,src_q,dst_q;
   logic [31:0] row_bytes,rows,src_stride,dst_stride;
   logic [31:0] row_bytes_q,rows_left_q,src_stride_q,dst_stride_q;
@@ -131,22 +132,25 @@ module npu_dma_dispatch #(
   logic [7:0] opcode_q;
   wire native_active=state_q==WIDE_START || state_q==WIDE_WAIT;
   wire task_fire=task_valid_i && task_ready_o;
-  // 以太网旁带请求优先；只有 legacy 空闲且没有外部请求时才接收新任务。
-  assign task_ready_o=state_q==IDLE && old_task_ready &&
+  // 上游在 ready 前保持描述符，先预解码，再握手；不复制整个描述符。
+  // 以太网旁带请求只在 IDLE 开始，不能打断已经保留的解码任务。
+  wire decode_start=state_q==IDLE && task_valid_i && old_task_ready &&
     !external_axis_start_i && !external_axis_active_o;
+  assign task_ready_o=state_q==SELECT && old_task_ready;
   assign done_valid_o=state_q==LEGACY ? old_done_valid : state_q==DONE;
   assign done_status_o=state_q==LEGACY ? old_status : status_q;
   assign done_fault_addr_o=state_q==LEGACY ? old_fault : fault_q;
   assign done_progress_o=state_q==LEGACY ? old_progress : progress_q;
   assign external_axis_ready_o=state_q==IDLE && legacy_external_ready;
   npu_dma_wide_decode #(.DATA_W(DATA_W),.L1_BYTES(L1_BYTES)) u_decode(
+    .clk_i,.reset_n,.start_i(decode_start),.result_valid_o(decode_valid),
     .desc_i,.opcode_i,.eligible_o(eligible),.src_l1_o(src_l1),.dst_l1_o(dst_l1),
     .src_addr_o(src),.dst_addr_o(dst),.row_bytes_o(row_bytes),.rows_o(rows),
     .src_stride_o(src_stride),.dst_stride_o(dst_stride));
   npu_dma_engine u_legacy(
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(task_fire && !eligible),
+    .task_valid_i(state_q==SELECT && task_valid_i && !eligible),
     .task_ready_o(old_task_ready),
     .opcode_i(opcode_i),
     .command_id_i(command_id_i),
@@ -279,6 +283,8 @@ module npu_dma_dispatch #(
       src_stride_q<=0;dst_stride_q<=0;src_l1_q<=0;dst_l1_q<=0;
       status_q<=0;fault_q<=0;progress_q<=0;
     end else begin
+      if(decode_start) state_q<=DECODE_WAIT;
+      if(state_q==DECODE_WAIT && decode_valid) state_q<=SELECT;
       if(task_fire)begin
         opcode_q<=opcode_i;
         state_q<=eligible ? WIDE_START : LEGACY;
