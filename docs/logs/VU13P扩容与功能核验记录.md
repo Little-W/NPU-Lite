@@ -725,3 +725,27 @@ GCC 的另一份 16-bank 构建仍在优化慢函数，未将其无新日志误�
 证据分别为 `soc_norm_dependency_full_nihao.sim.log`、`soc_mv_fifo_nihao.sim.log`。
 此时 24 层检查已完成前七层，所有 6272 个 INT16 输出逐元素相同；完整输出 token 和
 UART 文字耗时仍未完成。
+
+### L1 面板预约预解码的整核时序对照
+
+使用同一批 209 个冻结源文件，保持 VU13P-2、256-bit 外存、5 ns 时钟、0.2 ns
+uncertainty、1 ns IO 预算和 Vivado 两线程，仅改变 L1 面板预约的入口预解码。
+将 B-only 的首阶段 bank 使能与首行地址在接收面板时登记，使普通仲裁不再组合判断
+`panel_stage_b_only_q`。没有增加读写延迟，也没有改变每个 bank 的 1R1W 组织。
+
+| 综合后指标 | 改动前 | 改动后 |
+| --- | ---: | ---: |
+| 整核 WNS/ns | -1.072 | -0.102 |
+| 整核 TNS/ns | -117.072 | -0.260 |
+| setup 失败端点 | 157 | 5 |
+| L1 FF | 16124 | 16105 |
+| L1 RAMB36 / LUT RAM / 存储 FF | 512 / 0 / 0 | 512 / 0 / 0 |
+
+功能依据为本节前述 4/8/16-bank 面板、普通 bank 并发以及三宽 DMA 回归；面板流水周期
+保持不变。两份时序报告分别在远端
+`/tmp/npu_goal_20261023/ooc256_mv_fifo_l1_{baseline,decode}/summary_post_synth.txt`，
+冻结输入逐文件摘要在相邻 `mv_fifo_l1_{baseline,decode}_sources/source_hashes.json`。
+改动后剩余最差路径变为指令前端经调度器描述符计算到 DMA 的跨度乘法器输入，仍未通过
+200 MHz。此对照也不包含后续 Complex 整拍 F2I 改动，不能当作最新全部工作区的结果。
+已从同一改动后 DCP 启动布局布线，保持约束并设置 SLR0 的物理区域及端口位置范围；任务
+记录为 `.work/logs/vu13p_timing_20261023/l1_decode_implementation_job.json`。

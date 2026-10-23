@@ -176,6 +176,7 @@ module npu_l1buf #(
   logic panel_request_execute, panel_stage_ready, panel_last;
   logic [2:0] panel_request_status;
   logic [BANKS-1:0] panel_bank_enable;
+  logic [BANKS-1:0] panel_main_bank_enable_q;
   logic [BANKS-1:0] panel_b_bank_enable_q;
   logic [ROW_W-1:0] panel_bank_row [BANKS];
   logic [63:0] panel_bank_wdata [BANKS];
@@ -464,30 +465,38 @@ module npu_l1buf #(
   // determine it directly instead of adding and routing 24 lane addresses.
   for (genvar bank = 0; bank < BANKS; bank++) begin : g_panel_bank
     wire [BANK_W-1:0] input_b_lane = BANK_W'(bank) - panel_input_b_start[3 +: BANK_W];
+    wire input_b_bank_enable = panel_input_int4 ||
+        (BANKS <= 8 && panel_input_narrow) || BANKS == 4 || input_b_lane <
+          (panel_input_narrow ? BANK_W'(8) : BANK_W'(4));
+    // 首阶段的 bank 预约在入口生成。B-only 和错误状态不再穿过普通请求的
+    // round-robin、同一行冲突及完成计数路径；流水拍数和实际预约范围不变。
+    wire [22:0] input_first_start = panel_req_b_only_i
+        ? panel_input_b_start : panel_input_main_start;
     // Decode the short B run at the existing request-capture boundary. Bank
     // arbitration then sees a registered reservation bit, without a subtract
     // and range compare ahead of round-robin and same-row collision logic.
     always_ff @(posedge clk_i) begin
-      if (panel_stage_ready && panel_req_valid_i)
-        panel_b_bank_enable_q[bank] <= panel_input_int4 ||
-            (BANKS <= 8 && panel_input_narrow) || BANKS == 4 || input_b_lane <
-              (panel_input_narrow ? BANK_W'(8) : BANK_W'(4));
+      if (panel_stage_ready && panel_req_valid_i) begin
+        panel_b_bank_enable_q[bank] <= panel_input_status == NPU_L1_OK &&
+            input_b_bank_enable;
+        panel_main_bank_enable_q[bank] <= panel_input_status == NPU_L1_OK &&
+            (!panel_req_b_only_i || input_b_bank_enable);
+      end
     end
-    assign panel_bank_enable[bank] = panel_request_status == NPU_L1_OK
-        && (!(panel_phase_q || panel_stage_b_only_q) ||
-            panel_b_bank_enable_q[bank]);
+    assign panel_bank_enable[bank] = panel_phase_q
+        ? panel_b_bank_enable_q[bank] : panel_main_bank_enable_q[bank];
     logic [ROW_W-1:0] main_rows_q [HALF_CHUNKS], b_rows_q [HALF_CHUNKS];
     for (genvar chunk = 0; chunk < HALF_CHUNKS; chunk++) begin : g_chunk_row
       always_ff @(posedge clk_i) begin
         if (panel_stage_ready && panel_req_valid_i) begin
-          main_rows_q[chunk] <= ROW_W'(panel_input_main_start >> (3 + BANK_W))
-              + ROW_W'(BANK_W'(bank) < panel_input_main_start[3 +: BANK_W]) + ROW_W'(chunk);
+          main_rows_q[chunk] <= ROW_W'(input_first_start >> (3 + BANK_W))
+              + ROW_W'(BANK_W'(bank) < input_first_start[3 +: BANK_W]) + ROW_W'(chunk);
           b_rows_q[chunk] <= ROW_W'(panel_input_b_start >> (3 + BANK_W))
               + ROW_W'(BANK_W'(bank) < panel_input_b_start[3 +: BANK_W]) + ROW_W'(chunk);
         end
       end
     end
-    assign panel_bank_row[bank] = panel_phase_q || panel_stage_b_only_q
+    assign panel_bank_row[bank] = panel_phase_q
         ? b_rows_q[int'(panel_chunk_q) % HALF_CHUNKS]
         : main_rows_q[int'(panel_chunk_q) % HALF_CHUNKS];
     assign panel_bank_wdata[bank] = panel_rotated_write_data[bank];
