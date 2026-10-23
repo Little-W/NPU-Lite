@@ -267,15 +267,16 @@ module npu_complex_quant_stream (
   logic q31_input_valid_q, q31_mul_valid_q, q31_s0_valid_q;
   logic q31_s1_valid_q;
   logic q31_s2_valid_q, q31_rsp_valid_q;
-  logic signed [31:0] q31_input_value_q [0:1];
+  // 保留QMUL乘法前后FF，避免DSP内部短保持路径；Q31时序/舍入顺序不变。
+  (* dont_touch="true" *) logic signed [31:0] q31_input_value_q [0:1];
   logic [4:0] q31_input_left_shift_q [0:1];
   // 路由和 qparams 校验限制 QMUL 为 INT8/INT16：INT8 中心值范围 [-256,255]，
   // INT16 的零点必须为零。17 位精确覆盖两者，低 32 位乘积合同保持不变。
-  logic signed [16:0] q31_input_center1_q [0:1];
+  (* dont_touch="true" *) logic signed [16:0] q31_input_center1_q [0:1];
   logic signed [31:0] q31_input_multiplier_q [0:1];
   logic signed [5:0] q31_input_shift_q [0:1];
   logic [4:0] q31_input_tag_q [0:1];
-  logic signed [31:0] q31_mul_value_q [0:1];
+  (* dont_touch="true" *) logic signed [31:0] q31_mul_value_q [0:1];
   logic signed [31:0] q31_mul_multiplier_q [0:1];
   logic signed [5:0] q31_mul_shift_q [0:1];
   logic [4:0] q31_mul_tag_q [0:1];

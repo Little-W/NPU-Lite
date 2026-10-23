@@ -33,16 +33,17 @@ module npu_complex_rope_pipeline (
 );
 
   logic stage0_valid_q;
-  logic signed [31:0] stage0_x0_cos_q;
-  logic signed [31:0] stage0_x1_sin_q;
-  logic signed [31:0] stage0_x1_cos_q;
-  logic signed [31:0] stage0_x0_sin_q;
+  // 乘积FF不跨蝶形级合并；保留原四拍弹性流水，仍允许乘法映射DSP。
+  (* dont_touch="true" *) logic signed [31:0] stage0_x0_cos_q;
+  (* dont_touch="true" *) logic signed [31:0] stage0_x1_sin_q;
+  (* dont_touch="true" *) logic signed [31:0] stage0_x1_cos_q;
+  (* dont_touch="true" *) logic signed [31:0] stage0_x0_sin_q;
   logic [20:0] stage0_dst0_addr_q;
   logic [20:0] stage0_dst1_addr_q;
 
   logic stage1_valid_q;
-  logic signed [32:0] stage1_sum0_q;
-  logic signed [32:0] stage1_sum1_q;
+  (* use_dsp="no" *) logic signed [32:0] stage1_sum0_q;
+  (* use_dsp="no" *) logic signed [32:0] stage1_sum1_q;
   logic [20:0] stage1_dst0_addr_q;
   logic [20:0] stage1_dst1_addr_q;
 

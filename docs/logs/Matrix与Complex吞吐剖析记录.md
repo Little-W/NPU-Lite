@@ -877,3 +877,60 @@ LUT RAM 8 LUT、34块BRAM36等效、76 DSP。该核验包含父寄存器与真�
 baseline/boundary分别记录DSP内部hold端点、setup及资源，叶级综合不构成完整
 Complex布局布线验收。此实验针对此前DSP寄存优化报告中实际移动寄存器数量为0，
 避免继续假定仅提高phys_opt力度就能消除DSP内部短路径。
+
+## 2026-10-24：保留算术寄存边界，消除叶级DSP内部hold
+
+此前 `phys_opt_design -dsp_register_opt -bram_register_opt -aggressive_hold_fix`
+报告DSP/BRAM实际移动数量均为0，不能依赖选项名称宣称修复。使用原模块直接做
+干净叶级综合，对现有乘法输入/输出FF加保留属性，重构/蝶形加法明确留在carry；
+没有新增DSP包装器、流水级或时序例外，5ns/.2ns uncertainty/1ns IO保持不变。
+
+| 叶模块 | 配置 | LUT | FF | DSP | 综合setup WNS | DSP内部hold端点 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| RoPE | 原边界 | 196 | 274 | 4 | +2.315ns | 96 |
+| RoPE | 保留边界 | 263 | 468 | 4 | +1.930ns | 0 |
+| mixed-FMA，4 FP16 lane | 原边界 | 4673 | 5440 | 5 | +1.361ns | 85 |
+| mixed-FMA，4 FP16 lane | 保留边界 | 4784 | 5632 | 4 | +1.649ns | 0 |
+| Q31 quant stream | 原边界 | 2958 | 1849 | 10 | +1.586ns | 96 |
+| Q31 quant stream | 保留边界 | 3047 | 1913 | 10 | +1.761ns | 0 |
+| Q31 quant stream | QMUL乘积改fabric，未选用 | 3608 | 1911 | 8 | +1.616ns | 0 |
+
+Q31选保留边界，较fabric乘积候选少561 LUT且setup更好。FMA第五个DSP原本用于
+乘积重构加法；新描述落实了原代码“重构留carry”的意图，尾数乘法仍正常使用DSP。
+资源列为叶级同源比较，不能直接相加推导完整Complex面积。内部hold分类只统计
+起止均为DSP内部pin的失败端点；裸叶的其他IO/hold仍须核验，零这一子集不等于
+完整物理PASS。完整核的跨模块吸收和实例数不同，不能把三个叶级计数加为全核数。
+
+数值/握手门禁在远端运行：
+
+- `complex_arithmetic_register_boundary_functional.log`：独立FP32/FP16/I32字面量
+  黄金、RoPE、1/2/4 FP16 lane共55296次word对照、回压/模式交错/clear、完整Complex
+  正常/回压、Online共享双FMA/本地四FMA、跨行及故障恢复全部通过；终止标志
+  `ARITHMETIC_REGISTER_BOUNDARY_FUNCTIONAL_ALL_PASS`。
+- `complex_all_register_boundaries_functional.log`：加入Q31边界后完整Complex正常与
+  回压再通过，含整数QADD/QMUL/REQUANT与逐拍valid/依赖断言；终止标志
+  `COMPLEX_ALL_REGISTER_BOUNDARIES_FUNCTIONAL_PASS`。
+
+前两个算术叶归档SHA `2ffedeaeef0a0f8fa5caba31778effe5097892fff133cda94ead3378b3ccfb93`；
+Q31三路探针归档SHA `1d5e03e5f95e6a7e1b93a805986fdc75497ebc5e8c7fa46e93b2f639e05a9c2a`。
+含全部三个生产修改的最终归档基线b6a3b22，SHA
+`02d732452f601d93ef10cb7ae0dc0696f32ca13d01560757a1e80a1e43cd0615`。
+独立完整通用核、真实IO/时钟父上下文的新物理任务实际PID **3757770**，日志
+`complex_all_register_boundaries_impl.log`，尚在综合；上一BRAM/真实时钟任务PID
+3737088继续运行，没有因等待时间长而重启，也未用综合结果替代post-route结论。
+
+另启动同一安全Q25FUL2包的原生指令CModel数值诊断，真实ChatML“你好”、零初始KV、
+30个prefill位置后生成8个token，共37个位置，所有位置24层KV均有写回；host285.07s
+结束，exit=0。输出为 `你好! 您好? 请`，首token108386为“你好”，不是此前错误的311。
+它只是短片段，不能认证完整回答或三轮语义；日志为
+`native_cmodel_same_package_nihao.log`，解码文件为
+`/tmp/npu_goal_20261024/native_cmodel_oracle/decoded.json`。
+该CModel冻结当前工作源（包括既有未提交argmax同步），源码归档SHA
+`75448805bcc6bd1c662c47c4c41127ada8b63464b8ab23a9159a2c694d859dc5`；其算子/数据
+来自同一包，不把它当成独立Python质量参考。当前CModel DMA周期模型仍固定窄拍，
+未表达SoC原生256-bit burst/L1路径，因此日志约44.34M估计周期不用于报告SoC速率。
+
+RTL存在 `npu_dma_dispatch → npu_dma_burst_copy → L1 native wide` 的256-bit连续搬运，
+64-bit `npu_dma_engine`是其他格式的兼容通路。不能只看到后者就断言整个SoC DMA
+都受64-bit限制；后续带宽分析必须按真实准入与宽/窄路径分别计数。没有因为CModel
+周期过高而修改估计常数来制造目标达标。

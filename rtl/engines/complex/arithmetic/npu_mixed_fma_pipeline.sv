@@ -92,7 +92,8 @@ module npu_mixed_fma_pipeline #(
   logic [TAG_WIDTH-1:0] tagc_q;
 
   logic fp16_1_q;
-  logic [11:0] tile_a1_q [0:3], tile_b1_q [0:3];
+  // 保留乘法前后寄存边界，禁止吸收入DSP内部短保持路径；算式/级数不变。
+  (* dont_touch="true" *) logic [11:0] tile_a1_q [0:3], tile_b1_q [0:3];
   logic signed [9:0] ae32_1_q, be32_1_q, ce32_1_q;
   logic [23:0] cm32_1_q;
   logic as32_1_q, bs32_1_q, cs32_1_q;
@@ -108,13 +109,13 @@ module npu_mixed_fma_pipeline #(
   logic fp16_2_q;
   // 多 lane 保留四个注册乘积，避免重建交叉项时复制乘法器。
   // 单 lane 使用下面的完整乘积寄存边界；两种配置都不增加流水级。
-  logic [23:0] tile_product2_q [0:3];
+  (* dont_touch="true" *) logic [23:0] tile_product2_q [0:3];
   // 单 FP16 lane 与 FP32 共用一个尾数乘积，避免四个分块乘积再拼接。
   // FP16 的高 12 位清零；多 FP16 lane 配置仍保留四个独立分块。
   wire [23:0] scalar_a = {fp16_1_q ? 12'd0 : tile_a1_q[2], tile_a1_q[0]};
   wire [23:0] scalar_b = {fp16_1_q ? 12'd0 : tile_b1_q[1], tile_b1_q[0]};
   wire [47:0] scalar_product = scalar_a * scalar_b;
-  logic [47:0] scalar_product2_q;
+  (* dont_touch="true" *) logic [47:0] scalar_product2_q;
   logic signed [9:0] ae32_2_q, be32_2_q, ce32_2_q;
   logic [23:0] cm32_2_q;
   logic as32_2_q, bs32_2_q, cs32_2_q;
@@ -131,7 +132,7 @@ module npu_mixed_fma_pipeline #(
   // Keep product reconstruction in the carry fabric.  The four DSP-capable
   // multiplications above are the physical multiplier tiles; allowing Vivado
   // to absorb this adder into a fifth DSP would no longer match that topology.
-  logic [53:0] pmag32_3_q;
+  (* use_dsp="no" *) logic [53:0] pmag32_3_q;
   logic [53:0] cmag32_3_q;
   logic signed [9:0] pe32_3_q, ce32_3_q;
   logic ps32_3_q, cs32_3_q, special32_3_q;
