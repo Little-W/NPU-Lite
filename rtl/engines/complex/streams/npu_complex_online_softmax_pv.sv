@@ -15,7 +15,8 @@ module npu_complex_online_softmax_pv #(
   parameter logic [3:0] EXTERNAL_FMA_MASK = 4'b0000,
   parameter bit ENABLE_WEIGHT_STREAM = 1'b1,
   parameter bit ENABLE_VALUE_STREAM = 1'b1,
-  parameter bit OVERLAP_VALUE_PREPARE = 1'b1
+  parameter bit OVERLAP_VALUE_PREPARE = 1'b1,
+  parameter bit PREFETCH_VALUE_DURING_VECTOR = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -103,7 +104,8 @@ module npu_complex_online_softmax_pv #(
   // One bounded read/commit stream runs while scalar EXP/sum math is busy.
   localparam logic [1:0] VALUE_REQ = 2'd0, VALUE_RSP = 2'd1,
                          VALUE_COMMIT = 2'd2, VALUE_DONE = 2'd3;
-  logic value_prefetch_q;
+  logic value_prefetch_q, early_value_q;
+  logic [7:0] value_index_q;
   logic math_inflight_q;
   logic [1:0] value_stage_q;
   wire response_fire = l1_rsp_valid_i && l1_rsp_ready_o;
@@ -117,7 +119,7 @@ module npu_complex_online_softmax_pv #(
   wire [20:0] value_stream_addr,value_stream_fault;
   wire [2:0] value_stream_offset,value_stream_status;
   wire [8:0] value_stream_index;
-  logic value_stream_commit_q;
+  wire value_store_ready, value_store_pending;
   state_t state_q;
   read_kind_t read_kind_q;
   math_context_t math_context_q;
@@ -168,9 +170,6 @@ module npu_complex_online_softmax_pv #(
   /* 四个单读单写 bank 保存一个 64 元素 V 行；另一组 bank 保存 FP32 分子。
    * 两组同步读取为同一拍 FMA 提供 V 和旧分子，结果直接写回分子 bank。 */
   logic [31:0] pv_bank_rdata [0:3];
-  logic [3:0] pv_bank_write_valid;
-  logic [3:0][3:0] pv_bank_write_addr;
-  logic [3:0][31:0] pv_bank_write_data;
   logic [3:0][3:0] pv_bank_read_addr;
   logic pv_bank_read_valid;
   logic [5:0] vector_base_q;
@@ -369,7 +368,6 @@ module npu_complex_online_softmax_pv #(
   wire [2:0] value_byte_offset = value_stream_owner ? value_stream_offset : response_byte_offset_q;
   wire [5:0] value_first_lane = value_stream_owner ?
       (int16_mode_q ? value_stream_index[6:1] : value_stream_index[7:2]) : lane_q;
-  wire [63:0] value_beat = l1_rsp_rdata_i;
   wire [2:0] value_count_in_beat = int16_mode_q
       ? 3'd4 - {1'b0, value_byte_offset[2:1]}
       : 3'd2 - {2'b0, value_byte_offset[2]};
@@ -377,30 +375,17 @@ module npu_complex_online_softmax_pv #(
   wire [2:0] value_intake_count = value_lanes_left < {4'd0, value_count_in_beat}
       ? value_lanes_left[2:0] : value_count_in_beat;
   wire [6:0] value_next_lane = {1'b0, lane_q} + {4'd0, value_intake_count};
-  wire [3:0][31:0] value_bank_data;
-  wire [3:0][31:0] value_bank_raw;
-  logic [3:0][31:0] value_bank_raw_q;
-  wire [3:0][5:0] value_bank_lane;
-  wire [3:0] value_bank_valid;
-  logic [3:0] value_bank_valid_q;
-  logic [3:0][5:0] value_bank_lane_q;
   wire value_intake = (value_stream_beat && l1_rsp_status_i==0) ||
       (read_response_event && read_kind_q==RD_VALUE && l1_rsp_status_i==0);
-  always_ff @(posedge clk_i or negedge reset_n)
-    if(!reset_n)value_stream_commit_q<=0;
-    else value_stream_commit_q<=value_stream_beat && l1_rsp_status_i==0;
-  always_ff @(posedge clk_i) if(value_intake)begin
-    value_bank_valid_q<=value_bank_valid;value_bank_lane_q<=value_bank_lane;
-  end
   if(ENABLE_VALUE_STREAM)begin:g_value_reader
     npu_complex_l1_row_reader u_reader(
       .clk_i,.reset_n,.start_valid_i(value_stream_start),.start_ready_o(value_stream_ready),
-      .base_i(src1_base_q+(int16_mode_q ? {6'd0,index_q,7'd0} : {5'd0,index_q,8'd0})),
+      .base_i(src1_base_q+(int16_mode_q ? {6'd0,value_index_q,7'd0} : {5'd0,value_index_q,8'd0})),
       .byte_count_i(int16_mode_q ? 9'd128 : 9'd256),
       .req_valid_o(value_stream_req_valid),.req_ready_i(l1_req_ready_i && value_stream_owner),
       .req_addr_o(value_stream_addr),.rsp_valid_i(l1_rsp_valid_i && value_stream_owner),
       .rsp_ready_o(value_stream_rsp_ready),.rsp_status_i(l1_rsp_status_i),
-      .beat_valid_o(value_stream_beat),.beat_ready_i(1'b1),
+      .beat_valid_o(value_stream_beat),.beat_ready_i(value_store_ready),
       .beat_byte_offset_o(value_stream_offset),.beat_row_byte_index_o(value_stream_index),
       .done_valid_o(value_stream_done),.done_ready_i(1'b1),
       .done_status_o(value_stream_status),.done_fault_addr_o(value_stream_fault));
@@ -410,29 +395,7 @@ module npu_complex_online_softmax_pv #(
     assign {value_stream_addr,value_stream_fault}=42'd0;
     assign {value_stream_offset,value_stream_status,value_stream_index}=15'd0;
   end
-  for (genvar bank = 0; bank < 4; bank++) begin : g_value_intake
-    wire [1:0] delta = 2'(bank) - value_first_lane[1:0];
-    wire [2:0] byte_offset = value_byte_offset +
-        (int16_mode_q ? {delta, 1'b0} : {delta[0], 2'b00});
-    assign value_bank_valid[bank] = {1'b0, delta} < value_intake_count;
-    assign value_bank_lane[bank] = value_first_lane + {4'd0, delta};
-    // Register extraction before LZC/normalization, so the byte offset
-    // and format mux do not form a long path into the bank write port.
-    assign value_bank_raw[bank] = int16_mode_q
-        ? {16'd0,response_int16(value_beat,byte_offset)}
-        : (byte_offset[2] ? value_beat[63:32] : value_beat[31:0]);
-    assign value_bank_data[bank] = int16_mode_q
-        ? int16_to_fp32_scaled($signed(value_bank_raw_q[bank][15:0]),
-                               value_exponent_q, 1'b1)
-        : value_bank_raw_q[bank];
-    always_ff @(posedge clk_i)
-      if(value_intake) value_bank_raw_q[bank] <= value_bank_raw[bank];
-  end
-
   always_comb begin
-    pv_bank_write_valid = 4'b0;
-    pv_bank_write_addr = '0;
-    pv_bank_write_data = '0;
     pv_bank_read_addr = '0;
     pv_bank_read_valid = state_q == ST_VEC_MUL_PRIME ||
                          (state_q == ST_VEC_MUL_ISSUE &&
@@ -445,19 +408,6 @@ module npu_complex_online_softmax_pv #(
         pv_bank_read_addr[bank] = vector_base_q[5:2] + 4'd1;
     end
 
-    if (state_q == ST_VALUE_COMMIT || value_commit_event || value_stream_commit_q) begin
-      for (integer bank = 0; bank < 4; bank++) begin
-        pv_bank_write_valid[bank] = value_bank_valid_q[bank];
-        pv_bank_write_addr[bank] = value_bank_lane_q[bank][5:2];
-        pv_bank_write_data[bank] = value_bank_data[bank];
-      end
-    end
-    if (read_response_event && (read_kind_q == RD_NUM ||
-                                read_kind_q == RD_FINAL_NUM)) begin
-      pv_bank_write_valid[lane_q[1:0]] = 1'b1;
-      pv_bank_write_addr[lane_q[1:0]] = lane_q[5:2];
-      pv_bank_write_data[lane_q[1:0]] = response_value;
-    end
     lane_num_bank_write_valid = 4'b0;
     lane_num_bank_write_addr = '0;
     lane_num_bank_write_data = '0;
@@ -491,16 +441,18 @@ module npu_complex_online_softmax_pv #(
     end
   end
 
-  for (genvar bank = 0; bank < 4; bank++) begin : g_pv_buffer_bank
-    npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(16)) u_pv_buffer (
-      .clk_i(clk_i), .write_valid_i(pv_bank_write_valid[bank]),
-      .write_addr_i(pv_bank_write_addr[bank]),
-      .write_data_i(pv_bank_write_data[bank]),
-      .read_valid_i(pv_bank_read_valid),
-      .read_addr_i(pv_bank_read_addr[bank]),
-      .read_data_o(pv_bank_rdata[bank])
-    );
-  end
+  wire [3:0][31:0] value_store_rdata;
+  npu_complex_pv_value_store u_value_store(
+    .clk_i,.reset_n,.clear_i(task_start),.int16_i(int16_mode_q),.exponent_i(value_exponent_q),
+    .beat_valid_i(value_intake),.beat_ready_o(value_store_ready),.beat_data_i(l1_rsp_rdata_i),
+    .beat_byte_offset_i(value_byte_offset),.beat_first_lane_i(value_first_lane),
+    .overwrite_guard_i(early_value_q && state_q==ST_VEC_MUL_ISSUE),
+    .consumed_quads_i(vector_issue_count_q),
+    .scalar_write_valid_i(read_response_event && (read_kind_q==RD_NUM || read_kind_q==RD_FINAL_NUM)),
+    .scalar_write_lane_i(lane_q),.scalar_write_data_i(response_value),
+    .read_valid_i(pv_bank_read_valid),.read_addr_i(pv_bank_read_addr[0]),
+    .read_data_o(value_store_rdata),.write_pending_o(value_store_pending));
+  for(genvar bank=0;bank<4;bank++)assign pv_bank_rdata[bank]=value_store_rdata[bank];
 
   for (genvar bank = 0; bank < 4; bank++) begin : g_lane_num_bank
     npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(16)) u_lane_num (
@@ -605,6 +557,7 @@ module npu_complex_online_softmax_pv #(
     if (!reset_n) begin
       state_q <= ST_IDLE; read_kind_q <= RD_NONE; math_context_q <= MC_NONE;
       value_prefetch_q <= 1'b0; value_stage_q <= VALUE_DONE;
+      early_value_q<=0;value_index_q<=0;
       math_inflight_q <= 1'b0;
       write_kind_q <= WR_MAGIC; mode_q <= 0; int16_mode_q <= 1'b0;
       score_exponent_q <= 4'd0; value_exponent_q <= 6'd0;
@@ -643,6 +596,7 @@ module npu_complex_online_softmax_pv #(
       if (task_start) begin
         fault_addr_q <= 48'd0;
         value_prefetch_q <= 1'b0; value_stage_q <= VALUE_DONE;
+      early_value_q<=0;value_index_q<=0;
       math_inflight_q <= 1'b0;
         state_q <= (desc_valid_i && length_i != 0 && length_i <= 8'd128 &&
                     valid_length_i != 0 && valid_length_i <= length_i &&
@@ -730,7 +684,9 @@ module npu_complex_online_softmax_pv #(
           weight_q<=weight_buffer_rdata;math_result_q<=weight_buffer_rdata;
           math_context_q<=MC_SUM_ADD;state_q<=ST_MATH_REQ;
           lane_q<=0;read_kind_q<=RD_VALUE;
-          value_prefetch_q<=1'b1;value_stage_q<=VALUE_REQ;
+          if(!early_value_q)begin
+            value_prefetch_q<=1'b1;value_stage_q<=VALUE_REQ;value_index_q<=index_q;
+          end
         end
         if (state_q == ST_WRITE_REQ && request_fire) state_q <= ST_WRITE_RSP;
 
@@ -830,7 +786,7 @@ module npu_complex_online_softmax_pv #(
               math_context_q <= read_kind_q == RD_SUM_SCORE ? MC_SUM_DIFF : MC_SCORE_DIFF;
               state_q <= ST_MATH_REQ;
               lane_q <= 0; read_kind_q <= RD_VALUE;
-              value_prefetch_q <= 1'b1; value_stage_q <= VALUE_REQ;
+              value_prefetch_q <= 1'b1; value_stage_q <= VALUE_REQ;value_index_q<=index_q;
             end
             RD_VALUE: if (!value_prefetch_q) state_q <= ST_VALUE_COMMIT;
             
@@ -934,7 +890,7 @@ module npu_complex_online_softmax_pv #(
         end
 
         if (state_q == ST_VALUE_WAIT && value_stage_q == VALUE_DONE && vector_pending_q==0) begin
-          value_prefetch_q <= 1'b0;
+          value_prefetch_q <= 1'b0;early_value_q<=0;
           vector_base_q <= 6'd0;
           vector_issue_count_q <= 5'd0;
           state_q <= ST_VEC_MUL_PRIME;
@@ -951,7 +907,15 @@ module npu_complex_online_softmax_pv #(
           end
         end
 
-        if (state_q == ST_VEC_MUL_PRIME) state_q <= ST_VEC_MUL_ISSUE;
+        if (state_q == ST_VEC_MUL_PRIME) begin
+          state_q <= ST_VEC_MUL_ISSUE;
+          if(PREFETCH_VALUE_DURING_VECTOR && OVERLAP_VALUE_PREPARE && ENABLE_VALUE_STREAM &&
+              weight_stream_q && !old_rescale_q && index_q+1'b1<valid_length_q)begin
+            // 从已被FMA接受的V槽开始覆盖；reader响应必须取得逐quad消费授权。
+            early_value_q<=1;value_index_q<=index_q+1'b1;
+            value_prefetch_q<=1;value_stage_q<=VALUE_REQ;
+          end
+        end
         if (state_q == ST_NUM_OUT_PRIME) state_q <= ST_NUM_OUT_START;
         if (state_q == ST_NUM_OUT_START) begin
           lane_q <= 6'd0;
@@ -1031,7 +995,7 @@ module npu_complex_online_softmax_pv #(
   always_ff @(posedge clk_i) if(reset_n)begin
     if(vec_fma_all_valid)assert(vector_pending_q!=0)
       else $fatal(1,"PV response without an accepted vector transaction");
-    if(done_valid_o)assert(vector_pending_q==0 && !math_inflight_q)
+    if(done_valid_o)assert(vector_pending_q==0 && !math_inflight_q && !value_store_pending)
       else $fatal(1,"PV completed with outstanding arithmetic");
   end
 `endif

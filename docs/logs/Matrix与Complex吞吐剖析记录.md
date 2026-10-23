@@ -502,3 +502,54 @@ false path。当前仅确认启动，最终 setup/hold、路由与实现面积�
 正在处理第0个真实prefill位置，KV初值为0。完整回答尚未产生，不能从这一采样计算
 输出token/s。其纯UART对话UI为 `soc_overlap_prefill_chat_20261024_0035.stdout`，
 不是混入全部遥测的 `.sim.log`。
+
+## 2026-10-24：V槽覆盖信用与向量期间的下一行预取
+
+将 V 解包/转换和四个单读单写 RAM bank 提取为标准 `npu_complex_pv_value_store`，
+主 Online 模块非空非注释约918行。无增量行 RAM。下一行 reader 从当前向量 PRIME
+开始，返回 beat 由已接受 quad 的5-bit消费计数授权；跨槽 head/tail 必须同时安全，
+否则保持 L1 响应反压。显式锁定 value 行 index，不让主 index 推进改变在途 burst
+地址。weight/SUM 阶段复用预取结果，不重复读取。默认仅对已有 INT16 长行路径开启。
+
+先单独验证重构，`value_store_refactor.log` 中正常/反压各109任务、7043写回字及
+全部109条周期 profile 与旧实现完全一致。随后启用提前读取，以参数只切换
+`PREFETCH_VALUE_DURING_VECTOR`：`early_value_equivalence.log` 正常/反压仍为相同
+109项完成和7043写回字，所有数据和完成摘要一致，全部任务均无周期回退，L1请求
+数不增加。故障反压及后续不复位恢复也保持通过。
+
+独立数学/存储门禁 `pv_value_store_numeric_guard.log` 使用宿主 C++ `ldexp(float,int)`
+而非RTL或CModel转换函数：穷尽65536个INT16码与64个六位指数，**4,194,304个结果
+逐位一致**。另覆盖raw FP32负零/NaN位型、全部64个起始lane、合法首偏移、尾部、
+跨quad覆盖阻塞、scalar写口及clear丢弃未提交写。总检查 **4,196,280** 次通过。
+标准入口为 `make -C rtl/engines complex-pv-value-store`。
+
+`complex_early_value_full.log` 的完整Complex正常/反压与输入缓存通过。干净源码
+由 `a9d569e` 的RTL加本轮独立delta构成，排除未提交argmax/控制实验；其独立解压
+再次运行数学/覆盖门禁、完整Complex正常/反压、Online正常/反压全部通过，终止
+标志为 `EARLY_VALUE_CLEAN_SOURCE_ALL_PASS`。日志为 `early_value_clean_source.log`；
+归档SHA-256为 `bcee3b0d664ff79750dc9879193db743b366160b013f58cea16fdfa1030e8bb4`。
+以上日志均位于远端 `.work/logs/vu13p_timing_20261023/`。
+
+| INT16 128-score任务 | 提前读取关闭，叶级正常 | 开启，叶级正常 | 关闭，叶级反压 | 开启，叶级反压 |
+| --- | ---: | ---: | ---: | ---: |
+| INIT_UPDATE | 7804 | 7677 | 10150 | 9129 |
+| UPDATE | 8186 | 8059 | 10596 | 9580 |
+| FINAL | 626 | 626 | 796 | 796 |
+
+完整Complex同源实现与此前完整夹具对照：正常 INIT **7805→7297**，UPDATE
+**8179→7671**，FINAL 595不变；分别减少 **6.51%/6.21%**。反压为
+**7316/7701/619**。不能把叶级与完整fabric的绝对周期互作同输入A/B。
+正常 INIT 的 value_wait 从1536降至1028，向量 prime/issue/wait仍为128/3968/18，
+有序sum ADD等待仍1024拍。value预取上下文占有时间6371拍包含回压/等待，不能
+据此宣称6371个有效读beat或95%PE利用率；8192个元素除以2条物理FP32流水和7297
+总拍约56.13%，启动/退休及行依赖仍明显。
+
+完整夹具1024历史PV外推为 `(7297+7×7671+595)×24×14=20,693,904` 拍，200 MHz
+下 **103.47ms**；尚不包含其他Attention/Matrix/DMA/UART，仍未达到整token 100ms
+目标。下一步需把下一weight/SUM与当前向量发射重叠，并按分子bank槽的RAW信用
+推进下一行，不能简单移除全行排空判断后读取尚未退休的分子。
+
+寄存器父上下文OOC PID3674599已完成综合和优化、进入布局，包含核验开销共
+66893 LUT/49509 FF/76 DSP/23.5 BRAM36等效；不与裸核面积直接比较，也不算
+200 MHz实现通过。原物理任务与SoC PID3672520仍保留运行，完整回答和最终路由
+时序待取得，不能用上述局部周期或后台存活代替实测token/s。

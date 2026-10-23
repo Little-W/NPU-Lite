@@ -3,6 +3,7 @@ module tb_npu_complex_online_softmax_pv #(
   parameter bit WEIGHT_STREAM = 1'b1,
   parameter bit VALUE_STREAM = 1'b1,
   parameter bit OVERLAP_PREPARE = 1'b1,
+  parameter bit EARLY_VALUE = 1'b1,
   parameter bit ISOLATE_TASK_STALL_PHASE = 1'b0
 );
   import npu_engine_pkg::*;
@@ -133,7 +134,7 @@ module tb_npu_complex_online_softmax_pv #(
   npu_complex_online_softmax_pv #(
     .EXTERNAL_FMA_MASK(SHARED_FMA ? 4'b1111 : 4'b0000),
     .ENABLE_WEIGHT_STREAM(WEIGHT_STREAM),.ENABLE_VALUE_STREAM(VALUE_STREAM),
-    .OVERLAP_VALUE_PREPARE(OVERLAP_PREPARE)
+    .OVERLAP_VALUE_PREPARE(OVERLAP_PREPARE),.PREFETCH_VALUE_DURING_VECTOR(EARLY_VALUE)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),

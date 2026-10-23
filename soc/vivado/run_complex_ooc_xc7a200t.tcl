@@ -84,6 +84,7 @@ set sources [list \
   $root/rtl/engines/complex/streams/npu_complex_integer_argmax_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_quant_stream.sv \
   $root/rtl/engines/complex/memory/npu_complex_l1_row_reader.sv \
+  $root/rtl/engines/complex/memory/npu_complex_pv_value_store.sv \
   $root/rtl/engines/complex/streams/npu_complex_online_softmax_pv.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv \
   $root/rtl/engines/complex/memory/npu_complex_stream_l1_router.sv \

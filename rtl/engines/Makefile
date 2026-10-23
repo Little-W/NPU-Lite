@@ -142,6 +142,7 @@ COMPLEX_SRCS := \
 	complex/streams/npu_complex_int8_argmax_stream.sv \
 	complex/streams/npu_complex_quant_stream.sv \
 	complex/memory/npu_complex_l1_row_reader.sv \
+	complex/memory/npu_complex_pv_value_store.sv \
 	complex/streams/npu_complex_online_softmax_pv.sv \
 	complex/arithmetic/npu_complex_math_request_decode.sv \
 	complex/descriptor/npu_complex_desc_decode.sv \
@@ -174,7 +175,7 @@ COMPLEX_SRCS := \
 	outer-pe-packed outer-pe-w4a8-compact matrix-w4a8-lane-width matrix-width-contract matrix-quant-output-width matrix-segmented-adder vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline mixed-fma-pipeline complex-fp32-mac-stream \
-	complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence complex-task-modes mixed-fma-word-pipeline dma-axis-rx-stream eth-udp-parser \
+	complex-pv-value-store complex-online-softmax-pv complex-mixed-fma-stream complex-shared-fma-stream complex-throughput complex-scalar-add-equivalence complex-task-modes mixed-fma-word-pipeline dma-axis-rx-stream eth-udp-parser \
 	mv-infra mv-bypass-cache matrix-direct-array-w4a8-profile \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
@@ -774,6 +775,14 @@ complex-l1-row-reader:
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_l1_row_reader.sv
 	$(OBJ_ROOT)/complex-l1-row-reader/Vtb_npu_complex_l1_row_reader
 
+complex-pv-value-store:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 --top-module tb_npu_complex_pv_value_store \
+		--Mdir $(OBJ_ROOT)/complex-pv-value-store \
+		../common/npu_sync_sdp_ram.sv complex/memory/npu_complex_pv_value_store.sv \
+		tb/tb_npu_complex_pv_value_store.sv $(abspath tb/npu_pv_value_store_reference.cpp)
+	$(OBJ_ROOT)/complex-pv-value-store/Vtb_npu_complex_pv_value_store
+
 complex-online-softmax-pv:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 $(ONLINE_PV_TEST_ARGS) --top-module tb_npu_complex_online_softmax_pv \
@@ -786,6 +795,7 @@ complex-online-softmax-pv:
 		complex/arithmetic/npu_mixed_fma_pipeline.sv \
 		complex/arithmetic/npu_complex_fma_pair_share.sv \
 		complex/memory/npu_complex_l1_row_reader.sv \
+		complex/memory/npu_complex_pv_value_store.sv \
 		complex/streams/npu_complex_online_softmax_pv.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv
 	$(OBJ_ROOT)/complex-online-softmax-pv/Vtb_npu_complex_online_softmax_pv
