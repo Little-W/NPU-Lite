@@ -1165,3 +1165,11 @@ UART记录和RTL进度/性能计数，`.manifest.json`记录源码、包和运�
 当前导出图明确标记`release_sampling_executable=false`：仍是NPU argmax诊断路径，
 不是官方temperature/top-k/top-p采样。新任务可作为RTL功能与吞吐测量，尚不能宣称
 三轮开放语义、实际32K历史推理或10 tokens/s目标已经通过。
+
+新任务已于远端2026-10-23 20:24:41实际进入仿真，supervisor PID=3571499，
+frontend PID=3572718，RTL仿真器PID=3572777。构建31.835秒完成，构建前后源文件
+哈希一致。已捕获真实UART READY、turn=1/input_tokens=46/retained_before=0，
+运行至1,000,000周期（宿主55.930秒），accepted=1732、DMA完成387、Matrix完成1048、
+Complex完成282，program_error_status=0。当前处于真实prefill，尚未生成回答token，
+不据此推断最终10 tokens/s是否达标。`.stdout`已创建且仅包含对话界面；tokenizer警告
+在独立`.stderr`，不会混入对话文件。
