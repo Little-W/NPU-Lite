@@ -56,7 +56,12 @@ constexpr const char *kLogPrefix = "VERILATOR_SOC_QWEN_CHAT";
 
 constexpr std::uint64_t kDefaultMaxCycles = 1000000000000ULL;
 constexpr std::uint64_t kDefaultProgressCycles = 10000000ULL;
-constexpr std::uint64_t kUartBitCycles = 8;
+// 与固件 uart_init(..., 12500000) 相同；200 MHz 下是 16 拍，100 MHz 下是 8 拍。
+// RX 解码和模拟 TX 共用此分频，禁止仅改变 RTL 时钟后仍按旧 8 拍采样。
+constexpr std::uint64_t kUartBaud = 12500000ULL;
+constexpr std::uint64_t kUartBitCycles = npu_soc_sim::clock_hz / kUartBaud;
+static_assert(kUartBitCycles >= 2 && npu_soc_sim::clock_hz % kUartBaud == 0,
+              "UART simulation baud must divide the configured SoC clock");
 const std::uint8_t *package_data;
 std::size_t package_bytes;
 std::uint64_t ddr_reads;

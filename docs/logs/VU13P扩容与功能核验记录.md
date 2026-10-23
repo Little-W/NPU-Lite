@@ -525,3 +525,29 @@ FP16 精确宽 SUM 的行地址及 stride 寄存器仍为 20 bit。访问 `0x110
 
 仅导出 Git 暂存源码的独立构建也通过全部上述上半区检查，见
 `complex_upper_index_retry.log`；没有把工作区其他尚未提交的 Argmax/LM Head 改动混入这项修复。
+
+### 200 MHz chat UART 启动修复及真实前缀复测
+
+重新从当前源码编译 RV64 固件，启动后在 19477 周期出现串口 framing error。原因是 BSP
+默认时钟已为 200 MHz，固件 `uart_init(...,12500000)` 写入的实际 bit 分频为 16；C++
+串口收发器仍固定为旧 100 MHz 下的 8 周期。现由仿真时钟与相同波特率计算 bit 周期，
+同时用于 RX 与 TX，并在编译时检查整数分频。没有改动 UART RTL 或用主机文字替换结果。
+失败证据 `soc_numeric_nihao.sim.log`，修复构建记录 `chat_uart_rebuild.log`。
+
+chat 测试平台增加可配置的独立启动镜像路径，默认路径不变。远端本次固件和仿真器均放在
+`/tmp/npu_goal_20261023/native_chat/`，避免新构建覆盖其他仿真正在使用的 ELF。修复后 UART
+正确报告 `position_count=32768`、空的持久会话，已接收真实“你好”ChatML 的 30 个输入 token
+中的第一个并进入 NPU 计算。没有固定前缀 KV 预加载。
+
+后台数值诊断日志在远端主工程 `.work/logs/vu13p_timing_20261023/`：
+
+- `soc_native_uart16_nihao.chat.stdout`：用户文字界面；
+- `soc_native_uart16_nihao.uart.stdout`：UART 控制记录；
+- `soc_native_uart16_nihao.sim.log`：完整仿真及硬件计数；
+- `soc_native_uart16_nihao.result.json`：完成后才写入的 SoC/CModel token 对照。
+
+该任务使用现有完整 Q25FUL2 数值诊断包，SHA-256 为
+`e9f654e9c603ed578014ed69b02e82884ddc45395692fe0e04b964dbddbcc4a4`，NPU/系统端口均为
+256 bit、DDR 延时开启、200 MHz、Verilator 两线程。它仍是确定性数值对照，不是已通过
+正式采样的三轮 1024-token 语言验收；前端 release 门禁未放宽。实际文字经 CPU UART
+完成的计时与通用 token 解码能力仍须继续核验，不能把 token ID 记录当成最终文字计时。

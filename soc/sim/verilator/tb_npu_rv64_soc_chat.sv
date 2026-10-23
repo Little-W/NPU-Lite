@@ -2,6 +2,9 @@
 
 module tb_npu_rv64_soc_chat #(
     parameter int NPU_AXI_DATA_WIDTH=256,SYSTEM_AXI_DATA_WIDTH=256,
+    // 独立仿真使用自己的启动镜像，构建新固件时不覆盖正在运行的任务。
+    parameter string INTERACTIVE_ITCM_FILE="soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_itcm.mem",
+    parameter string INTERACTIVE_DTCM_FILE="soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_dtcm.mem",
     parameter int unsigned NPU_MIF_READ_OUTSTANDING = 8,
     parameter int unsigned NPU_MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS = 4
 ) (
@@ -149,7 +152,7 @@ module tb_npu_rv64_soc_chat #(
 `elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_itcm.mem"),
 `elsif NPU_SOC_QWEN25_INTERACTIVE
-            "soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_itcm.mem"),
+            INTERACTIVE_ITCM_FILE),
 `elsif NPU_SOC_QWEN25_FULL
             "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_itcm.mem"),
 `elsif NPU_SOC_QWEN_PROFILE
@@ -164,7 +167,7 @@ module tb_npu_rv64_soc_chat #(
 `elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_dtcm.mem")
 `elsif NPU_SOC_QWEN25_INTERACTIVE
-            "soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_dtcm.mem")
+            INTERACTIVE_DTCM_FILE)
 `elsif NPU_SOC_QWEN25_FULL
             "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_dtcm.mem")
 `elsif NPU_SOC_QWEN_PROFILE
