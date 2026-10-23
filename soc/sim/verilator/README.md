@@ -4,16 +4,16 @@
 from active file lists.
 
 The active system test consists of `tb_npu_rv64_soc.sv` and
-`tb_npu_rv64_soc.cpp`. It loads the bare-metal ITCM/DTCM images, drives a 100 MHz
+`tb_npu_rv64_soc.cpp`. It loads the bare-metal ITCM/DTCM images, drives a 200 MHz
 clock, decodes physical UART TX, and validates these internal protocol totals
 before accepting the software PASS marker:
 
-- four NPU command accepts;
-- three DMA completions;
+- eight NPU command accepts;
+- four DMA completions;
 - one matrix completion.
 
 Several copied Alkaid flops use a 1 ns clock-to-Q simulation delay. The C++
-harness therefore advances Verilator time through each 1 ns slot in a 5 ns
+harness therefore advances Verilator time in 500 ps steps through each 2.5 ns
 half-cycle; skipping those timed events can make the CPU advance its fetch PC
 without valid instructions.
 
@@ -21,7 +21,7 @@ Run the system test with:
 
 ```sh
 make -C soc lint-smoke
-NPU_SOC_MAX_CYCLES=300000 make -C soc sim-smoke
+NPU_SOC_MAX_CYCLES=1000000 make -C soc sim-smoke
 ```
 
 `tb_pdram_axi_controller.sv` is the minimal regression for an empty-queue,
@@ -113,3 +113,68 @@ tail -f "$log"
 
 `LFM2_STATIC_FULL_MAX_CYCLES` defaults to 200,000,000 and can be overridden
 for a known artifact.  A timeout is a diagnostic, not a token-pass claim.
+
+## Complex numerical checkpoints
+
+For a diagnostic build of the chat simulator, add
+`-DNPU_SOC_COMPLEX_TRACE -Isoc/sim/verilator` to Verilator's RTL arguments and
+include `soc/sim/verilator/npu_complex_l1_trace.cpp` in the C++ sources. Normal
+builds omit the observer. It records actual committed L1 bank writes, the
+accepted cmd128, and each selected Complex task's descriptor and L1 snapshots;
+it never supplies memory responses or computed results to the design.
+
+Set `NPU_SOC_COMPLEX_TRACE_PREFIX` to an existing directory plus a filename
+prefix, such as `/tmp/npu_trace/task`, and `NPU_SOC_COMPLEX_TRACE_LIMIT` to
+1..1024 (default 32). Optional inclusive descriptor-destination filters are
+`NPU_SOC_COMPLEX_TRACE_DST_FIRST` and `NPU_SOC_COMPLEX_TRACE_DST_LAST`.
+`NPU_SOC_COMPLEX_TRACE_START_AFTER_DST` defers capture until a task with that
+destination completes. The observer continues tracking RAM while skipping
+tasks. Start on a complete operator sequence; a subset beginning in the middle
+of an internal PARTIAL/FINAL reduction cannot reconstruct its private state.
+
+Each completed record produces `.cmd` (16 bytes), `.desc` (256 bytes),
+`.before`/`.after` (2 MiB each), and `.info` (five little-endian u32 values:
+opcode, command ID, task status, progress low, progress high). `.info` is
+written last. Do not synchronize these RAM images to the local machine by
+default. After the requested count, `SOC_COMPLEX_TRACE_COMPLETE` precedes an
+intentional RTL finish. The chat harness returns nonzero because no chat result
+was produced; this is a bounded diagnostic, not a conversation PASS or timeout.
+
+Build and run the offline checker on the remote machine:
+
+```sh
+cc -O3 -std=c11 -fno-fast-math -ffp-contract=off \
+  -fexcess-precision=standard -Icmodel/include -Icmodel/src \
+  soc/tools/replay_complex_l1_trace.c cmodel/src/*.c -lm \
+  -o /tmp/replay_complex_l1_trace
+/tmp/replay_complex_l1_trace /tmp/npu_trace/task 32
+```
+
+The checker uses the same production compact/external command decoders and
+Complex kernels as CModel, preserving its internal reduction state across
+records. It checks every CModel-declared write byte, including unchanged
+values. If a consumed input byte changes between snapshots and is not one of
+the kernel's own writes, it reports `COMPLEX_TRACE_INPUT_CHANGED` and returns
+2: the admission snapshot cannot establish arithmetic equivalence while an
+external writer is modifying operands. The observer does not capture every
+intermediate input value; equal endpoint snapshots alone cannot exclude an
+overwrite followed by restoration. An input already corrupted by another engine can still pass this
+operator check, and stray writes outside the declared locations require
+separate coverage. Whole-model checkpoints remain necessary.
+
+For Qwen2.5 final residual chunks, `soc/tools/compare_qwen25_layer_trace.py`
+also compares complete INT16 layer outputs against an independent full
+CModel-position run. The CModel file contains an output-token u32 followed by
+all layer vectors. The tool validates chunk coverage and only consumes records
+whose `.info` exists; missing evidence stays incomplete. `--watch` monitors a
+running diagnostic, with `--sim-pid-file` optionally detecting an early exit:
+
+```sh
+python3 soc/tools/compare_qwen25_layer_trace.py \
+  --trace-prefix /tmp/npu_trace/task --cmodel-output /tmp/cmodel-position.bin \
+  --report /tmp/layer-comparison.json --watch
+```
+
+These diagnostics do not establish 32K conversation quality or token/s. Disable
+the observer for throughput measurements and use complete UART text output for
+the final timing acceptance.

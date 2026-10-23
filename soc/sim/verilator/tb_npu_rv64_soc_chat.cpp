@@ -1724,7 +1724,9 @@ int main(int argc, char **argv)
         }
         if (context.gotFinish()) break;
     }
-    std::cerr << kLogPrefix << "_TIMEOUT ddr_reads=" << ddr_reads
+    std::cerr << kLogPrefix
+              << (context.gotFinish() ? "_RTL_FINISH_WITHOUT_CHAT_RESULT" : "_TIMEOUT")
+              << " ddr_reads=" << ddr_reads
               << " accepted=" << top.npu_command_accept_count_o
               << " dma_done=" << top.npu_dma_done_count_o
               << " matrix_done=" << top.npu_matrix_done_count_o

@@ -191,6 +191,10 @@ module tb_npu_rv64_soc_chat #(
         $display("SOC_DDR_MODEL enabled=1 timing=1 banks=8 row_bytes=8192 t_rcd=6 t_cl=6 t_rp=6 t_ccd=1");
     end
 
+`ifdef NPU_SOC_COMPLEX_TRACE
+    `include "npu_complex_l1_trace.svh"
+`endif
+
     assign cpu_if_pc_o = u_dut.u_soc.u_core.u_ifu.u_ifu_ifetch.pc_o;
     assign npu_axi_ar_handshake_o = u_dut.dma_arvalid && u_dut.dma_arready;
     assign npu_axi_araddr_o = u_dut.dma_araddr;

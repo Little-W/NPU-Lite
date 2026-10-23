@@ -604,3 +604,28 @@ BUILD_JOBS=32`，三种宽度的 MIF 与指令读取均通过。日志为远端�
 `make -C soc sim-smoke-ddr NPU_AXI_DATA_WIDTH=128 SYSTEM_AXI_DATA_WIDTH=256`
 选择 128-bit NPU 与 256-bit DDR。fetch 与 DMA 跟随 NPU 宽度，不需要另改指令编码；
 单条指令仍为 128 bit，调度入口仍逐条发射。宽 fetch 接收能力不代表双发射或整模型速度倍增。
+
+### Complex 实际输入回放与参数发布竞争定位
+
+新增仅在 `NPU_SOC_COMPLEX_TRACE` 编译时启用的观测器，记录实际 L1 bank 写、接受的
+cmd128、Complex 描述符及任务开始/结束的 2 MiB L1 快照。不注入结果或替代 RAM 应答。
+`replay_complex_l1_trace.c` 使用正式 wire/inline 解码及 CModel 内核，按总线写日志检查
+所有应写字节，包括值未变化的写；另检查被读取且非自身输出的输入字节是否被并发改写。
+若输入变化则返回 2，不能把这种快照回放失败当作算术错误。完整层输出另由
+`compare_qwen25_layer_trace.py` 对照独立 CModel 运行；缺少快照保持未完成。
+
+原 Q25FUL2 包 `e9f654e9c603ed578014ed69b02e82884ddc45395692fe0e04b964dbddbcc4a4`
+的第一层 896 个 INT16 输出与 CModel 完全相同；第二层首个 RMS_A8，command 673，
+输入 residual 仍完全相同，但 gamma 的 1686 byte 和 QNorm 参数的 12 byte 在其计算期间
+被 DMA 改写。gamma 乘积 absmax 从开始快照的 389885136 变为结束快照的 555579074；
+实际首个 A8 code 为 6，使用开始快照应为 9。
+
+为区分计算错误与参数竞争，分别冻结两组参数，在独立的正式 Complex 引擎、流水 L1
+应答模型中回放。RTL 与 CModel 的完整 2 MiB 最终内容均逐 byte 一致，分别为 1690 和
+1671 周期。因此本轮没有修改 RMS/A8 算术。混合参数的原始 SoC 回放由新工具明确报告
+`COMPLEX_TRACE_INPUT_CHANGED consumed_bytes=1698 arithmetic_replay_valid=0`。
+前 32 个输入稳定的 Complex 操作仍全部通过。证据在远端
+`.work/logs/vu13p_timing_20261023/complex_trace_replay_guard.log`、
+`rms_capture_stable_before.log`、`rms_capture_stable_after.log`；原始快照只保留远端
+`/tmp/npu_goal_20261023/`，不经源码同步传输。小型层输出检查器另通过正常、单元素篡改及
+缺失快照检查。这些诊断不能替代完整聊天和最终 UART 文字计时。
