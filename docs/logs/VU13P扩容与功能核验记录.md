@@ -1029,3 +1029,46 @@ hold=-0.056 ns，因此不能按“更多缓冲一定更好”自动扩展。
 结果，不作为完整物理/父级集成验收，更不是整核 OOC 通过。该诊断 ECO 未进入生产 RTL。
 证据为 `float_fixed_identity_synth_4.log`、`float_fixed_identity_4_route_classification.log`
 及 `/tmp/npu_goal_20261023/float_fixed_identity_synth_4/`；全部保留失败与限定条件。
+
+### 普通 DMA 请求入口寄存 FIFO
+
+最新全核冻结版 `l1_return_late_row_matrix_local_fire` 综合仍失败：WNS=-1.312 ns、
+TNS=-89.889 ns、206 个 setup 端点，L1 队首→信用计数为24级。该候选不合入主 L1；
+继续保留冻结输入与报告，不将独立 L1 正裕量当作全核结论。
+
+另一个已布局全核 `l1_prefix_idle_hold_aware` 的路径显示普通 DMA descriptor 判断
+经过 L1 原始请求 valid、空闲归约到 power-down ACK，setup=-1.698 ns。为切断这条真实
+跨模块路径，普通 DMA 主 L1 请求增加标准两项寄存 FIFO（94-bit packed 请求、CUT_READY）。
+controller/stream 按 FIFO 接收记账，外侧仍以真实 L1 应答完成，done 仿真断言禁止遗留
+排队请求；不改 power-down ACK、LSC 状态、中断或软件轮询语义。原生256-bit搬运路径
+不受该普通64-bit兼容口修改影响。
+
+远端 `dma_l1_fifo_tests.log` 全部通过：完整 DMA、aligned/unaligned copy/pack/split、
+故障、stream、AXIS RX 与768-beat预取回归。64-byte copy为62拍，aligned pack/split
+均83拍；普通请求增加一次排队延迟，峰值仍可每拍接收一项，不能称延迟没有变化。
+同源、同 5ns/.2ns/1ns IO 的独立综合对照：
+
+| 指标 | 无入口 FIFO | 两项入口 FIFO |
+| --- | ---: | ---: |
+| LUT | 7703 | 7427 |
+| FF | 4441 | 4619 |
+| BRAM/URAM | 0/0 | 0/0 |
+| 综合后 WNS/ns | +0.722 | +0.942 |
+
+记录在 `dma_legacy_{before,after}_l1_fifo_ooc.log` 与对应 `/tmp/npu_goal_20261023/`
+输出目录。本节只证明功能、独立面积与综合裕量的正收益；全核布线和模型吞吐仍需验收。
+
+首次暂存树独立核验中，DMA/stream/AXIS 已通过，但 `dma-stream-prefetch` 失败于
+仓库缺少目标引用的测试文件：该文件仅存在远端工作区。本轮将远端165行的原始768-beat
+测试纳入版本控制（源 SHA-256=`a287c1b129f3c3f00cbd81015d54ad1425cf434228d382cddca88b1dd761bb7f`），
+使公开 Make 目标不再依赖远端遗留文件，然后从新暂存树重新核验。
+
+补齐后的暂存树为 `83e3984cfa307a60fb18c35cf52d1d60fb4069f5`，
+RTL tar SHA-256=`e27cbe700017e5f34226b1ddfff6b222e3454685a7ab8a7ccc2aab67876fc2f0`。
+`indexed_dma_l1_fifo_complete_tests.log` 从独立解压目录重建，完整DMA、stream、AXIS
+和768-beat预取均通过；源码包包含公开目标需要的测试，不依赖远端残留夹具。
+
+行比较缓存单独综合为 WNS=-0.126 ns，因此未直接合入；加上同拍局部 phase/valid/write
+副本后恢复至 +0.728 ns，另一并行双前缀选择版为 +0.713 ns。两者仍只是独立综合；
+所有副本均与原状态逐拍断言一致，没有新增执行周期。后续继续按真实全核路径评价，
+不因为某个局部名称或写法更简洁而跳过时序门禁。

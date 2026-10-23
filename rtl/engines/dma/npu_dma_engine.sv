@@ -136,6 +136,33 @@ module npu_dma_engine (
   logic dp_gather_index_in_range;
   logic dp_gather_mul_last;
 
+  // 普通 DMA 请求先排入两项寄存 FIFO，切断 descriptor/range→L1 idle/仲裁的长路径。
+  // 生产者按 FIFO 接收记账，原有响应计数仍以真实 L1 返回完成；每拍最多发射一项。
+  typedef struct packed {
+    logic write;
+    logic [20:0] addr;
+    logic [63:0] data;
+    logic [7:0] strobe;
+  } dma_l1_request_t;
+  dma_l1_request_t ingress_request, queued_request;
+  logic ingress_valid, ingress_ready, queued_valid;
+  npu_sync_fifo #(.WIDTH($bits(dma_l1_request_t)),.DEPTH(2),
+                  .CUT_READY(1'b1),.REGISTER_STORAGE(1'b1)) u_l1_request_fifo (
+    .clk_i,.reset_n,.clear_i(1'b0),
+    .s_valid_i(ingress_valid),.s_ready_o(ingress_ready),.s_data_i(ingress_request),
+    .m_valid_o(queued_valid),.m_ready_i(l1_req_ready_i),.m_data_o(queued_request),
+    .empty_after_o()
+  );
+  assign l1_req_valid_o = queued_valid;
+  assign l1_req_write_o = queued_request.write;
+  assign l1_req_addr_o = queued_request.addr;
+  assign l1_req_wdata_o = queued_request.data;
+  assign l1_req_wstrb_o = queued_request.strobe;
+`ifndef SYNTHESIS
+  always_ff @(posedge clk_i) if(reset_n && done_valid_o)
+    assert(!queued_valid) else $fatal(1,"DMA completed before queued L1 issue drained");
+`endif
+
   logic ctrl_l1_req_valid;
   logic ctrl_l1_req_write;
   logic [20:0] ctrl_l1_req_addr;
@@ -199,7 +226,7 @@ module npu_dma_engine (
     .l1_copy_mode_o(ctrl_l1_copy_mode),
     .l1_copy_progress_o(ctrl_l1_copy_progress),
     .l1_req_valid_o(ctrl_l1_req_valid),
-    .l1_req_ready_i(l1_req_ready_i),
+    .l1_req_ready_i(ingress_ready),
     .l1_req_write_o(ctrl_l1_req_write),
     .l1_req_addr_o(ctrl_l1_req_addr),
     .l1_req_wdata_o(ctrl_l1_req_wdata),
@@ -385,7 +412,7 @@ module npu_dma_engine (
     .mif_rsp_rdata_i(mif_rsp_rdata_i),
     .mif_rsp_status_i(mif_rsp_status_i),
     .l1_req_valid_o(stream_l1_req_valid),
-    .l1_req_ready_i(l1_req_ready_i),
+    .l1_req_ready_i(ingress_ready),
     .l1_req_write_o(stream_l1_req_write),
     .l1_req_addr_o(stream_l1_req_addr),
     .l1_req_wdata_o(stream_l1_req_wdata),
@@ -433,11 +460,11 @@ module npu_dma_engine (
   );
 
   always_comb begin
-    l1_req_valid_o = stream_active ? stream_l1_req_valid : ctrl_l1_req_valid;
-    l1_req_write_o = stream_active ? stream_l1_req_write : ctrl_l1_req_write;
-    l1_req_addr_o = stream_active ? stream_l1_req_addr : ctrl_l1_req_addr;
-    l1_req_wdata_o = stream_active ? stream_l1_req_wdata : ctrl_l1_req_wdata;
-    l1_req_wstrb_o = stream_active ? stream_l1_req_wstrb : ctrl_l1_req_wstrb;
+    ingress_valid = stream_active ? stream_l1_req_valid : ctrl_l1_req_valid;
+    ingress_request.write = stream_active ? stream_l1_req_write : ctrl_l1_req_write;
+    ingress_request.addr = stream_active ? stream_l1_req_addr : ctrl_l1_req_addr;
+    ingress_request.data = stream_active ? stream_l1_req_wdata : ctrl_l1_req_wdata;
+    ingress_request.strobe = stream_active ? stream_l1_req_wstrb : ctrl_l1_req_wstrb;
     l1_copy_write_req_valid_o = ctrl_l1_copy_write_req_valid;
     l1_copy_write_req_addr_o = ctrl_l1_copy_write_req_addr;
     l1_copy_write_req_data_o = ctrl_l1_copy_write_req_data;
