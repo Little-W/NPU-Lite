@@ -991,3 +991,41 @@ L1 末地址规则，也不增加事务拍。
 相同 5ns/.2ns/1ns IO 独立综合 LUT=772→730、CARRY8=18→16、FF=710 不变。
 最差路径均为 AWLEN→AWREADY，WNS=+1.773→+1.758 ns，不能宣称整体时序改善；
 此次保留的是等价移位简化和面积正收益，最终须进入新快照整核复核。
+
+### L1 候选对照与 OOC 接口 hold 试验（2026-10-23）
+
+所有本节构建在远端执行；独立综合统一 15 clients/16 banks/2MiB、VU13P-2、
+5 ns/.2 ns uncertainty/1 ns IO。下表均为综合后结果，不能代替布线。
+
+| 私有候选 | LUT | FF | RAMB36/URAM288 | WNS/ns | 决策 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 两级普通返回选择 | 34639 | 21166 | 512/0 | +0.543 | 继续检查物理实现 |
+| 增加 chunk 晚选行比较 | 37267 | 21168 | 512/0 | +0.536 | 全核冻结试验中 |
+| 按位 toggle 计数 | 37133 | 21167 | 512/0 | +0.493 | 不因少量面积下降替换时序候选 |
+| 普通输入改为标准两项 head FIFO | 38235 | 21163 | 512/0 | +0.180 | 未获得时序收益，不合入 |
+| head FIFO + UltraRAM | 37326 | 20768 | 0/64 | +0.311 | 仅证明存储映射，未合入 |
+| BRAM cascade_height=1 | 38161 | 22217 | 512/0 | +0.536 | 继续核对内部 cascade hold |
+
+head FIFO 的15-client、4/8/16-bank 面板及全部64/128/256-bit DMA均通过，
+但实验说明“标准写法”不自动意味着更快；其宽 head payload 的 CE 负载使最差裕量下降。
+保持原圆形两槽请求结构，改为试验缓存 slot/slot、slot/panel 的 row 相等结果：
+比较 next 槽内容与 next 面板行，并与两者在同一时钟提交，不增加请求发射拍。
+仿真断言每拍将缓存值与当前真实行重新比较，覆盖并发新面板、新普通输入与头指针翻转。
+该候选四种 bank/client 回归已通过，独立 OOC 与原生 DMA 仍需以最终日志判定。
+
+从旧整核 post_route DCP 单独报告寄存器路径，最差 setup=-1.669 ns：L1 面板行
+到普通队列计数 CE；最差内部 hold=-0.156 ns：相邻 RAMB36 的 CASDOUTB→CASDINB。
+这两项属于真实内部违例，不能全部归因于虚拟 IO。
+
+为诊断裸 OOC 端口的 hold，从未布局的浮点转定点 word 流水综合 DCP 插入逐 bit
+`LUT1 INIT=2'h2` 恒等缓冲，所有原约束不变，无新增寄存器或执行拍。78 个有效输入
+各四级缓冲时，post_route STA 的 setup=+1.062 ns、hold=+0.010 ns、失败端点均为0；
+相比同输入 DCP 的常规实现 1023 LUT，物理实现为1252 LUT，FF均529。八级缓冲反而
+hold=-0.056 ns，因此不能按“更多缓冲一定更好”自动扩展。
+
+四级版本 route-status 仍报告149条 antenna/island 和一个显式 gap；按逻辑 net 去重
+分类为81个顶层边界网络、0个内部错误网络。HD.PARTITION标记后的重查报告与分类 TSV
+保存在 `float_fixed_identity_synth_4/route_classification/`。这只构成该组件的 STA 正向
+结果，不作为完整物理/父级集成验收，更不是整核 OOC 通过。该诊断 ECO 未进入生产 RTL。
+证据为 `float_fixed_identity_synth_4.log`、`float_fixed_identity_4_route_classification.log`
+及 `/tmp/npu_goal_20261023/float_fixed_identity_synth_4/`；全部保留失败与限定条件。
