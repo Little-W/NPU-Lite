@@ -137,6 +137,34 @@ static int checked_range(uint64_t offset, uint64_t bytes, uint64_t total)
     return offset <= total && bytes <= total - offset;
 }
 
+static int decode_prefill_entry(const qwen25_full_session_t *session,
+                               const qwen25_full_reusable_descriptor_t *descriptor,
+                               uint32_t *count)
+{
+    uint32_t index;
+    uint8_t present = 0u;
+    *count = 0u;
+    for (index = 0u; index < 32u; ++index) present |= descriptor->reserved[index];
+    if (present == 0u) return 1;
+    if (load_le64(descriptor->reserved) != QWEN25_FULL_PREFILL_ENTRY_MAGIC ||
+        load_le32(descriptor->reserved + 8u) != 1u) return 0;
+    for (index = 16u; index < 32u; ++index)
+        if (descriptor->reserved[index] != 0u) return 0;
+    *count = load_le32(descriptor->reserved + 12u);
+    if (*count < 3u || *count >= descriptor->command_count) return 0;
+    for (index = 0u; index < 3u; ++index) {
+        static const uint32_t opcode[3] = {44u, 46u, 4u};
+        const uint8_t *command = session->package_bytes + descriptor->command_offset +
+            ((uint64_t)*count - 3u + index) * 16u;
+        uint64_t high = load_le64(command + 8u);
+        uint64_t footer = UINT64_C(0xffffff110000) |
+            (index == 2u ? UINT64_C(0xf000) : 0u);
+        if (load_le64(command) != 0u || (high >> 58u) != opcode[index] ||
+            (high & UINT64_C(0xffffffffffff)) != footer) return 0;
+    }
+    return 1;
+}
+
 static int validate_reusable_command_image(
     const qwen25_full_session_t *session,
     const qwen25_full_reusable_descriptor_t *descriptor)
@@ -392,6 +420,10 @@ uint32_t qwen25_full_session_init(qwen25_full_session_t *session,
             return QWEN25_FULL_EPACKAGE;
         }
         session->reusable_descriptor = descriptor;
+        if (!decode_prefill_entry(session, &descriptor, &session->prefill_command_count)) {
+            zero_bytes(session, sizeof(*session));
+            return QWEN25_FULL_EPACKAGE;
+        }
     }
     for (index = 0u; index < header->position_count; ++index) {
         qwen25_full_position_record_t record;
@@ -490,10 +522,11 @@ uint32_t qwen25_full_context_limit(
     return session->context_limit_tokens;
 }
 
-uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
+static uint32_t run_token(qwen25_full_session_t *session,
                                uint32_t input_token,
                                uint32_t emit_uart,
-                               uint32_t *output_token)
+                               uint32_t *output_token,
+                               uint32_t prefill_only)
 {
     const qwen25_full_package_header_t *header;
     qwen25_full_position_record_t record;
@@ -507,6 +540,7 @@ uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
     uint32_t command_count;
     uint64_t command_offset;
     uint64_t max_cycles;
+    uint32_t skip_logits = 0u;
 
     if (session == NULL || session->initialized == 0u ||
         session->turn_open == 0u || output_token == NULL) {
@@ -527,6 +561,10 @@ uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
             valid_tokens = header->kv_capacity_tokens;
         }
         command_count = session->reusable_descriptor.command_count;
+        if (prefill_only != 0u && session->prefill_command_count != 0u) {
+            command_count = session->prefill_command_count;
+            skip_logits = 1u;
+        }
         command_offset = session->reusable_descriptor.command_offset;
         max_cycles = session->reusable_descriptor.max_cycles;
         if (session->next_kv_write_slot !=
@@ -569,7 +607,8 @@ uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
     if (max_cycles != 0u && cycles > max_cycles) {
         return QWEN25_FULL_ECYCLES;
     }
-    if (session->platform.read_l1_u32(
+    token = 0u;
+    if (skip_logits == 0u && session->platform.read_l1_u32(
             session->platform.context, header->output_token_l1, &token) != 0u) {
         return QWEN25_FULL_EDEVICE;
     }
@@ -606,6 +645,20 @@ uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
     }
     *output_token = token;
     return QWEN25_FULL_OK;
+}
+
+uint32_t qwen25_full_run_token(qwen25_full_session_t *session,
+                               uint32_t input_token, uint32_t emit_uart,
+                               uint32_t *output_token)
+{
+    return run_token(session, input_token, emit_uart, output_token, 0u);
+}
+
+uint32_t qwen25_full_prefill_token(qwen25_full_session_t *session,
+                                  uint32_t input_token)
+{
+    uint32_t unused;
+    return run_token(session, input_token, 0u, &unused, 1u);
 }
 
 uint32_t qwen25_full_end_turn(qwen25_full_session_t *session)

@@ -23,6 +23,8 @@ DESCRIPTOR_BYTES = 256
 FLAG_CONTEXT_PATCHED = 1 << 0
 FLAG_KV_RING = 1 << 1
 FLAG_ONLINE_SOFTMAX_PV = 1 << 2
+PREFILL_ENTRY_MAGIC = b"NPUPRF1\0"
+PREFILL_ENTRY = struct.Struct("<8sII16x")
 
 # magic, fourteen u32 fields, nine u64 fields, digest/reserved, padding.
 DESCRIPTOR = struct.Struct("<8s14I9Q32s88x")
@@ -63,6 +65,7 @@ class ReusableContextDescriptor:
     flags: int = (
         FLAG_CONTEXT_PATCHED | FLAG_KV_RING | FLAG_ONLINE_SOFTMAX_PV
     )
+    prefill_command_count: int = 0
 
     def pack(self) -> bytes:
         validate(self)
@@ -91,7 +94,8 @@ class ReusableContextDescriptor:
             self.values_l1,
             self.output_l1,
             self.max_cycles,
-            bytes(32),
+            (PREFILL_ENTRY.pack(PREFILL_ENTRY_MAGIC, 1, self.prefill_command_count)
+             if self.prefill_command_count else bytes(32)),
         )
 
 
@@ -146,6 +150,11 @@ def validate(value: ReusableContextDescriptor) -> None:
         raise ReusableContextAbiError("chunk_count must be non-zero")
     if value.command_count == 0 or value.command_bytes != value.command_count * 16:
         raise ReusableContextAbiError("command bytes must equal count * 16")
+    if (isinstance(value.prefill_command_count, bool)
+            or not isinstance(value.prefill_command_count, int)
+            or not (value.prefill_command_count == 0 or
+                    3 <= value.prefill_command_count < value.command_count)):
+        raise ReusableContextAbiError("prefill entry must be a proper command prefix")
     if (value.context_patch_count == 0) != (value.online_softmax_pv_count == 0):
         raise ReusableContextAbiError(
             "contract counts must both be zero or both be positive"
@@ -168,6 +177,13 @@ def unpack(raw: bytes, *, validate_descriptor: bool = True) -> ReusableContextDe
     fields = DESCRIPTOR.unpack_from(raw)
     if fields[0] != MAGIC or fields[1] != VERSION or fields[2] != DESCRIPTOR_BYTES:
         raise ReusableContextAbiError("descriptor magic, version or size is invalid")
+    prefill_count = 0
+    if any(fields[24]):
+        magic, version, prefill_count = PREFILL_ENTRY.unpack(fields[24])
+        if magic != PREFILL_ENTRY_MAGIC or version != 1 or any(fields[24][16:]):
+            raise ReusableContextAbiError("invalid prefill entry extension")
+        if prefill_count == 0:
+            raise ReusableContextAbiError("prefill entry is empty")
     value = ReusableContextDescriptor(
         absolute_position=fields[4],
         valid_tokens=fields[5],
@@ -190,6 +206,7 @@ def unpack(raw: bytes, *, validate_descriptor: bool = True) -> ReusableContextDe
         output_l1=fields[22],
         max_cycles=fields[23],
         flags=fields[3],
+        prefill_command_count=prefill_count,
     )
     if validate_descriptor:
         validate(value)
@@ -252,6 +269,7 @@ def for_reusable_capacity(
     output_l1: int = 0xC0000,
     context_patch_count: int = 0,
     online_softmax_pv_count: int = 0,
+    prefill_command_count: int = 0,
 ) -> ReusableContextDescriptor:
     """Create the static descriptor for a position-independent command graph.
 
@@ -292,6 +310,7 @@ def for_reusable_capacity(
         max_cycles=max_cycles,
         context_patch_count=context_patch_count,
         online_softmax_pv_count=online_softmax_pv_count,
+        prefill_command_count=prefill_command_count,
     )
     validate(descriptor)
     return descriptor

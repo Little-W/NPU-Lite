@@ -4053,6 +4053,11 @@ def build_structural_document(
     # CONTEXT_LOOP_BEGIN one command short and makes the package validator
     # reject the otherwise valid compact image.
     _refresh_context_loop_body_counts(operations, "full.decoder.final")
+    prefill_entry = None
+    if reusable_context:
+        from compiler.tvm_backend.npu_program_entrypoints import insert_prefill_barrier
+        operations, prefill_entry = insert_prefill_barrier(
+            operations, before_operation="full.final_norm.parameters", scope="full.prefill")
     _validate_copy_1d_element_spans(tensors, operations)
     for index, operation in enumerate(operations):
         operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
@@ -4248,6 +4253,7 @@ def build_structural_document(
                 for operation in operations
             ),
             "lm_head_streaming_argmax": True,
+            "prefill_entry": prefill_entry,
             "argmax_result_l1": ARGMAX_RESULT_L1,
             "real_npu_structure": {
                 "composition_matrix_segments": len(loaded),
@@ -4657,6 +4663,7 @@ def produce(
             # a large ABI bound so the runtime still catches a deadlock or a
             # runaway launch without rejecting a valid 32K decode token.
             max_cycles=1_000_000_000_000,
+            prefill_command_count=int(document["metadata"]["prefill_entry"]["prefill_command_count"]),
         )
         artifacts["reusable_package"] = {
             "file": reusable_package_path.name,

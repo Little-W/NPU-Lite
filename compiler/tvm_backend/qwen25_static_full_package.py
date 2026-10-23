@@ -274,6 +274,30 @@ def _mapping(value: Any, location: str) -> Mapping[str, Any]:
     return value
 
 
+def validate_prefill_command_prefix(command_image: bytes, count: int) -> dict[str, Any]:
+    """A shared prefix ends in zero-window controls and a drained all-engine FENCE."""
+    if (isinstance(count, bool) or not isinstance(count, int)
+            or not 3 <= count < len(command_image) // 16):
+        raise Qwen25StaticFullPackageError("prefill entry must be a proper command prefix")
+    prefix = command_image[:count * 16]
+    validate_reusable_command_image(prefix)
+    footer = ((44, 0), (46, 0), (4, 0xF000))
+    for index, (opcode, payload_high) in enumerate(footer, count - 3):
+        low, high = struct.unpack_from("<QQ", prefix, index * 16)
+        if (low != 0 or high >> 58 != opcode
+                or (high & 0xFFFFFFFFFFFF) != (0xFFFFFF110000 | payload_high)):
+            raise Qwen25StaticFullPackageError(
+                "prefill footer must restore both address windows and fence all engines")
+    for offset in range(0, len(prefix), 16):
+        low, high = struct.unpack_from("<QQ", prefix, offset)
+        if high >> 58 == CONTEXT_META_FIELD and (high >> 16) & 0xFF == 1:
+            if offset // 16 + 1 + (low >> 48) > count:
+                raise Qwen25StaticFullPackageError("prefill entry cuts a context guard")
+    return dict(command_count=count, command_bytes=count * 16,
+                sha256=hashlib.sha256(prefix).hexdigest(),
+                completion="all_engine_global_fence", prefix_exit_windows={"weight": 0, "kv": 0})
+
+
 def _array(value: Any, location: str) -> list[Any]:
     if not isinstance(value, list):
         raise Qwen25StaticFullPackageError(f"{location} must be an array")
@@ -676,6 +700,7 @@ def build_reusable_context_package(
     kv_layout: str = "layer-major-token-kv-head-dimension",
     manifest_path: Path | None = None,
     max_cycles: int = 1,
+    prefill_command_count: int = 0,
 ) -> dict[str, Any]:
     """Pack one position-independent Q25FUL2 command graph.
 
@@ -694,6 +719,8 @@ def build_reusable_context_package(
         raise Qwen25StaticFullPackageError("reusable command bytes must equal count * 16")
     command_image = command_path.read_bytes()
     command_contract = validate_reusable_command_image(command_image)
+    prefill_entry = (validate_prefill_command_prefix(command_image, prefill_command_count)
+                     if prefill_command_count else None)
     if capacity_tokens <= 0 or capacity_tokens > HARDWARE_CONTEXT_MAX_TOKENS:
         raise Qwen25StaticFullPackageError("reusable KV capacity is outside the hardware limit")
     if max_cycles <= 0:
@@ -767,6 +794,7 @@ def build_reusable_context_package(
         command_count=command_count, max_cycles=max_cycles,
         context_patch_count=command_contract["context_patch_count"],
         online_softmax_pv_count=command_contract["online_softmax_pv_count"],
+        prefill_command_count=prefill_command_count,
     ).pack()
     header = HEADER.pack(
         REUSABLE_MAGIC, REUSABLE_VERSION, HEADER_BYTES,
@@ -820,6 +848,7 @@ def build_reusable_context_package(
         "command_offset": command_offset,
         "command_count": command_count,
         "command_contract": command_contract,
+        "prefill_entry": prefill_entry,
         "max_cycles": max_cycles,
         "model": model_data,
         "scalar_interface": scalar,

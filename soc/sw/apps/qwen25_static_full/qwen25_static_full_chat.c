@@ -983,9 +983,9 @@ int main(void)
                         }
                     }
                     program_started = session.turn_cycles;
-                    result = qwen25_full_run_token(
-                        &session, input_token,
-                        index + 1u == input_count ? 1u : 0u, &output);
+                    result = index + 1u == input_count
+                        ? qwen25_full_run_token(&session, input_token, 1u, &output)
+                        : qwen25_full_prefill_token(&session, input_token);
                     if (result != QWEN25_FULL_OK) fail(13u, result);
                     if (index + 1u == input_count) {
                         token_perf(&device, session.turn_index, 0u,
@@ -1143,8 +1143,7 @@ int main(void)
         program_started = session.turn_cycles;
         program_count_started = device.program_count;
         for (index = 0u; index + 1u < oracle->prompt_token_count; ++index) {
-            result = qwen25_full_run_token(
-                &session, oracle->prompt_tokens[index], 0u, &output);
+            result = qwen25_full_prefill_token(&session, oracle->prompt_tokens[index]);
             if (result != QWEN25_FULL_OK) fail(1000u + session.absolute_position, result);
         }
         device.expected_token = oracle->expected_tokens[0];

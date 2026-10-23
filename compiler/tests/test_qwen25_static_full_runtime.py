@@ -21,7 +21,7 @@ class Qwen25StaticFullRuntimeTests(unittest.TestCase):
         binary = Path(temporary) / source.stem
         subprocess.run(
             [
-                cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                cc, "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror",
                 "-Wpedantic", "-I", str(RUNTIME), str(source),
                 str(RUNTIME / "qwen25_static_full_runtime.c"), "-o", str(binary),
             ],
@@ -54,6 +54,27 @@ class Qwen25StaticFullRuntimeTests(unittest.TestCase):
         self.assertIn(
             "PASS reusable launches=3 context_calls=3 position=3 slot=0", output
         )
+
+    def test_prefill_prefix_updates_kv_without_reading_logits(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output = self._compile_and_run(ROOT / "tests/qwen25_prefill_runtime_runner.c", temporary)
+        self.assertIn("PREFILL_RUNTIME_PASS", output)
+
+    def test_program_completion_requires_idle_sticky_done_and_task_drain(self) -> None:
+        cc = shutil.which("cc")
+        if cc is None:
+            self.skipTest("C compiler unavailable")
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / "completion"
+            subprocess.run([
+                cc, "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror",
+                "-I", str(ROOT.parent / "driver/include"),
+                "-I", str(ROOT.parent / "soc/sw/platform"),
+                str(ROOT / "tests/npu_soc_program_completion_runner.c"),
+                "-o", str(binary),
+            ], check=True, capture_output=True, text=True)
+            result = subprocess.run([str(binary)], check=True, capture_output=True, text=True)
+        self.assertIn("SOC_PROGRAM_TERMINAL_PASS", result.stdout)
 
 
 if __name__ == "__main__":

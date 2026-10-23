@@ -1,4 +1,5 @@
 #include "npu_soc_platform.h"
+#include "npu_soc_program_completion.h"
 
 #include "npu_soc.h"
 #include "soc_dma.h"
@@ -400,7 +401,7 @@ int npu_soc_npu_irq_wait_program_count(
     uint32_t expected_commands,
     npu_drv_program_status_t *status)
 {
-    uint32_t idle_equal_samples = 0u;
+    (void)expected_commands; /* Static metadata count is not a retirement target. */
     if (platform == (npu_soc_platform_t *)0 ||
         platform->irq_driver == (npu_driver_t *)0 ||
         status == (npu_drv_program_status_t *)0) {
@@ -425,60 +426,12 @@ int npu_soc_npu_irq_wait_program_count(
         }
         ticket = platform->npu_irq_sequence;
         causes = platform->npu_irq_causes;
-        /* IRQ_DONE is also allowed on individual successful tasks.  It is
-         * therefore only a wakeup hint here, never proof that the complete
-         * graph drained.  Read the sticky counters and keep waiting until
-         * baseline+expected_commands is reached.  Synthesizing completion
-         * from the IRQ alone lets a long graph return after its first
-         * irq_on_success task, leaving the sequencer at an early command. */
+        /* 单任务IRQ只负责唤醒；完整程序由sequencer idle、sticky DONE以及任务排空确认。 */
         result = npu_drv_program_status(platform->irq_driver, status);
         if (result != NPU_DRV_OK) return result;
-        /* PROGRAM_STATUS.DONE/ERROR are sticky until software W1C.  The
-         * submitted/completed counters remain a level-safe fallback for
-         * bridges that delay the status response. */
-        if (status->completed_count == status->submitted_count) {
-            if (idle_equal_samples != UINT32_MAX) {
-                idle_equal_samples++;
-            }
-        } else {
-            idle_equal_samples = 0u;
-        }
-        /* DONE is sticky and may be observed while the final commands are
-         * still draining through the scheduler.  Treat it as terminal only
-         * after the submitted/completed counters agree; otherwise a caller
-         * can return early and report a false device failure. */
-        /* Program counters are cumulative across launches.  Compare a
-         * counted wait against the baseline captured by irq_arm(), rather
-         * than against command_count alone; otherwise the second position
-         * could satisfy the predicate using the previous position's total
-         * before its first command has even entered the sequencer. */
-        const uint32_t baseline =
-            platform->npu_program_submitted_baseline;
-        const uint32_t target = baseline + expected_commands;
-        const uint8_t target_reached =
-            expected_commands != 0u && target >= baseline &&
-            status->submitted_count >= target &&
-            status->completed_count >= target;
-        const uint32_t launch_drained =
-            status->completed_count == status->submitted_count &&
-            (expected_commands == 0u || target_reached);
-        /* Q25FUL2 command graphs contain CONTEXT_GUARD/PATCH/LOOP metadata
-         * consumed by the program sequencer.  Those records advance
-         * program_processed, but deliberately do not create submitted or
-         * completed tasks.  Consequently a valid terminal state can have
-         * submitted==completed below baseline+command_count.  DONE is only
-         * accepted as this fallback once the sequencer is also idle; while
-         * BUSY is asserted, an equal submitted/completed pair can be a
-         * temporary drain at a barrier and must not finish a launch early. */
-        const uint32_t terminal_idle =
-            status->done != 0u &&
-            (status->raw & NPU_DRV_PROGRAM_STATUS_BUSY) == 0u &&
-            status->completed_count == status->submitted_count;
-        if (terminal_idle ||
-            (status->done != 0u && launch_drained) ||
-            (expected_commands != 0u && launch_drained) ||
-            (expected_commands == 0u && idle_equal_samples >= 256u &&
-             status->submitted_count != platform->npu_program_submitted_baseline)) {
+        /* 元数据不创建任务，循环又可重复创建任务，故静态command_count不能用于
+         * 预测退休总数。即使累计计数已超过它，BUSY仍为1就不能提前返回。 */
+        if (npu_soc_program_is_terminal(status)) {
             if (status->error != 0u ||
                 (causes & (NPU_DRV_IRQ_EXCEPTION | NPU_DRV_IRQ_ERROR)) != 0u) {
                 return NPU_DRV_EDEVICE;

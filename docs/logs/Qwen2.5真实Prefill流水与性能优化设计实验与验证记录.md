@@ -202,3 +202,63 @@ Verilator 持续使用约两个 CPU 核；UART 还没有 `SOC_QWEN25_CHAT_TOKEN`
 但仍推进的仿真，不是卡死证据，也尚不能计算完整首 token 推理速度。日志的 10M-cycle 进度点约每
 603 s 产生一次，仿真 host 速度约 16.6k SoC cycles/s；该速度是 RTL 仿真器执行速度，不能等同 FPGA
 100 MHz 下的硬件 token/s。
+
+## 2026-10-24：共享静态程序的安全 prefill 前缀
+
+当前目标切换为 VU13P-2、200 MHz、256-bit AXI、32K KV 容量、10 token/s；旧
+Artix-7 频率与速度仅为历史条件。此次不使用固定 prompt KV，也不改变权重和量化。
+
+通用 `insert_prefill_barrier` 在 final norm 前插入零 weight/KV window 与全引擎
+GLOBAL_FENCE；完整程序在屏障之后恢复该边界的 window。Q25FUL2 descriptor 保留
+区用 `NPUPRF1` 版本扩展记录前缀长度，旧包仍回退完整执行。新的 runtime prefill
+接口不读取 logits；原静默 `run_token` 仍完整计算。交互与批次 chat 都为非末尾
+输入 token 调用新接口，最后输入位置及生成阶段执行完整程序。
+
+程序等待取消按静态 command_count 或短时 submitted=completed 猜测结束：元数据
+不创建任务，CONTEXT_LOOP 又会重复创建任务。保持中断唤醒，但只有 sticky DONE、
+BUSY=0、submitted=completed 同时成立才确认程序完成，避免循环屏障处提前返回。
+这不是用轮询绕过中断，也不是此次已证明整个 PLIC 链路通过。
+
+首轮 32K 编译 fixture 发现入口检查过度保守：它把循环体内的无条件 window 写入
+也记为未知。核对 `npu_program_sequencer`，零 valid_tokens 会报错，合法 loop 至少
+执行一次，故无 GUARD 的常量写入可确定循环后状态。工具按此修复；GUARD 中的
+写入仍未知，前缀切断 loop/guard、嵌套 loop 及非法扩展仍拒绝。
+
+在远端从 `e4a09bc` 加本次独立 delta 导出干净源码，共 **51 项测试通过**：通用
+入口、32K reusable 编译/真实 cmd128 footer、完整旧导出器回归、Q25FUL2 ABI/包、
+runtime 和程序完成谓词。32K 编译检查证明前缀保留全部 decoder KV/Online 元数据，
+没有 final norm/LM-head，command ID 仍循环于 0..1023。host runtime 只验证提交长度、
+逻辑 KV 元数据和日志读取行为，不代表已经验证真实 tensor 数值。
+
+日志为远端 `.work/logs/vu13p_timing_20261023/prefill_clean_compiler_runtime_final.log`。
+最终干净源码归档 SHA-256 为
+`da68ee1e351834216ee1973d80ddf32975ba2595bab0a324ba90687bd0d8f0e2`；
+14 个覆盖文件与实际测试目录逐一 SHA 匹配。初期测试缺文件/旧 ABI 的导入失败已由
+直接同步必要源码解决；失败日志保留，不计作功能失败或通过证据。
+
+随后重链接远端已有真实模型，而非重新量化或上传模型：
+
+| 项目 | 结果 |
+| --- | --- |
+| 旧/新完整指令数 | 76476 / 76481 |
+| prefill 前缀指令数 | 65086 |
+| 增量 | 5 条指令，section 对齐后包增长 128 byte |
+| 需重定位的外部 descriptor | 265 条，静态参数基址随包布局增加 128 byte |
+| 边界 window | weight=11、KV=1；前缀退出均为 0 |
+| KV 初值/容量 | 全零，32768 token |
+| 新包 SHA-256 | `9644e5160c2f2de5eb29f3a9c758e34804ecc56eade1bf72d203dfb5eab60ba1` |
+
+旧 IR 重汇编首先与原 raw cmd128 逐字匹配；新命令除了 command ID、额外控制指令
+及已验证的绝对 descriptor 重定位外，算术、事件、地址相对偏移、参数与量化不变。
+重链接中的新增控制最初未分配 10-bit command ID，被 assembler 正确拒绝；修复为
+统一按 index%1024 分配后成功。新包位于远端
+`/tmp/npu_goal_20261024/prefill_entry_package/qwen25_static_full_q25ful2.bin`，
+结构报告为同目录 `prefill_entry_link.json`。
+
+远端新 SoC 任务前缀 `soc_overlap_prefill_chat_20261024_0035`，监督 PID 3671354，
+采用已提交的 PV 准备重叠与独立 ADD，以及本次 prefill/完成判断固件，O3、32 路
+构建、2 线程仿真、200 MHz/256-bit/DDR timing、三轮中文输入、每轮最多341 token。
+其 `.build.log`、纯对话 `.stdout`、UART/遥测 `.sim.log`、配置/源码
+`.manifest.json` 均在上述远端日志目录。启动构建时源码已冻结并检查摘要；仍需确认
+实际 simulator 启动、完整回答与周期。该模型保留 NPU argmax 诊断，并非官方 sampling
+验收包；不能将本次结构重链接或后台构建当作长对话语义、10 token/s 或 FPGA 时序通过。
