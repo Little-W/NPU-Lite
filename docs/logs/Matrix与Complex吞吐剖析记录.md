@@ -843,3 +843,37 @@ DSP/BRAM物理重排实验已完成post-place优化：估计setup +0.020ns、hol
 仍有10755个hold端点，不能与上一post-route的1173项直接作回退比较，也不能算
 最终时序通过。真实时钟/显式BRAM的新任务仍在综合中。原chat在23M周期错误0、
 处理49385条指令，尚无回答token；旧任务继续保留。
+
+### 接入四信用与BRAM映射后的新SoC对照
+
+功能提交 `00ca768`、信用提交 `c5db8bf` 已进入新的远端独立SoC二进制。
+前缀 `soc_bram_credit4_prefill_chat_20261024_0345`，监督PID3744364、实际模拟器
+PID **3745411**，03:48:21开始真实运行，32路-O3构建耗时65.307s，661项源码的
+构建前后摘要一致。仍复用同一安全prefill包SHA `9644e516…60ba1`，没有重传模型、
+没有固定前缀KV、没有终止旧任务；200MHz、NPU/系统256-bit、DDR timing、2线程、
+32K容量、三轮中文每轮341上限不变。
+
+首1M周期host96.319s，program_error_status=0，处理2109条指令，本地COPY活动
+17392拍。仍处于第0个真实ChatML输入位置，没有回答token；不能以启动成功认证
+推理正确、三轮语义或10 token/s。该包现仍是argmax诊断图，官方sampling未接入，
+manifest的release_acceptance保持false。
+
+远端可观察日志：
+
+- `soc_bram_credit4_prefill_chat_20261024_0345.stdout`：前端及解码后的UART文字；
+- 同前缀 `.sim.log`：原始UART和完整引擎/DDR/IRQ计数；
+- 同前缀 `.build.log`、`.manifest.json`：构建及源码/包/运行配置。
+
+显式BRAM+真实时钟父上下文已完成综合并进入布局，报告66562 LUT、48968 FF、
+LUT RAM 8 LUT、34块BRAM36等效、76 DSP。该核验包含父寄存器与真实IO，不能与
+裸核或旧源版作隔离面积A/B。其综合未布局setup=-1.583ns、hold=-0.282ns，尚未
+取得post-route结果，不能用已推断BRAM或已有真实BUFG代替时序通过。
+
+另用现有RoPE和mixed-FMA模块直接作寄存边界映射实验，没有新增DSP包装模块。
+只在私有源中保留乘法输入/输出FF、请求重构加法留在carry fabric；未改算式、
+流水级或生产RTL。归档基线c5db8bf，SHA
+`2ffedeaeef0a0f8fa5caba31778effe5097892fff133cda94ead3378b3ccfb93`。
+实际Vivado PID3746310，日志 `complex_arithmetic_register_boundary.log`；按两模块
+baseline/boundary分别记录DSP内部hold端点、setup及资源，叶级综合不构成完整
+Complex布局布线验收。此实验针对此前DSP寄存优化报告中实际移动寄存器数量为0，
+避免继续假定仅提高phys_opt力度就能消除DSP内部短路径。
