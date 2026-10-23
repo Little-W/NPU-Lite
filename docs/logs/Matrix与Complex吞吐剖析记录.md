@@ -422,3 +422,55 @@ SHA，不上传大模型。`.build.log`为构建、`.stdout`为对话UI、`.sim.
 `npu_soc_program_completion_runner`通过；测试分别证明前缀KV更新/旧包兼容以及
 BUSY屏障不可误当完成，不代替SoC中断及完整回答检查。新任务仍需确认实际启动与
 后续输出，不能用后台启动命令成功代替推理通过。
+
+## 2026-10-24：下一 score 准备与前一行向量退休重叠
+
+本轮修改 Online PV，最后一组四通道输入被接受即可开始下一 score 的 weight、SUM
+及 V 行准备；向量返回脱离 FSM 独立写回，在途计数归零后才开始下一行计算。沿用
+原 V 缓冲，保持逐通道 FMA 和 sum ADD 顺序。默认保留共享标量 ADD，避免 SUM 与
+PV 竞争 FMA lane 0；增加可关闭 ADD 的面积对照参数，不改变指令或模型参数。
+
+远端 `/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_timing_20261023/` 证据：
+
+- `complex_value_overlap_equivalence.log`：仅切换 `OVERLAP_VALUE_PREPARE`，共享
+  双 FMA、匹配任务反压相位；正常/反压各 **109 项任务、7043 个写回字**，写数据及
+  完成摘要逐项相同。唯一周期回退为第二行故障、物理 FMA 输出额外反压 80 拍的
+  测试：正常 238→296、反压 264→314 拍，均正确排空，故障地址 0x2080、进度 0。
+  随后不复位执行正常 INIT/FINAL，64 通道均正确，未发生跨任务残留。
+- `complex_value_overlap_full.log`：当前工作树完整 Complex 正常/反压与输入缓存通过。
+- `complex_overlap_clean_source.log`：从提交 `7022a65` 的 RTL 归档，仅覆盖本次四个
+  RTL/TB 文件，排除其他未提交实验。完整 Complex 正常/反压、Online 正常/反压、
+  **20,000 组 ADD/FMA 数值一致性**通过；另将 `ENABLE_SCALAR_ADD=0` 的独立临时
+  源码编译运行完整 Complex 正常/反压，全部通过。日志结束标志为
+  `COMPLEX_OVERLAP_CLEAN_SOURCE_ALL_PASS`。
+
+干净 RTL 归档 SHA-256 为
+`8acfc70c793efc9db11e17289bf3778ab910f7e636b6cb2186fe4bbc46f44080`，
+源码摘要为 `.work/vu13p_goal_20261024/overlap_clean_rtl.json`。
+
+| INT16、128 score 任务 | 准备串行，正常 | 准备重叠，正常 | 准备串行，反压 | 准备重叠，反压 |
+| --- | ---: | ---: | ---: | ---: |
+| INIT_UPDATE | 9963 | 7804 | 12585 | 10150 |
+| UPDATE | 10345 | 8186 | 12884 | 10596 |
+| FINAL | 626 | 626 | 796 | 796 |
+
+以上是同一个叶级夹具，正常 INIT/UPDATE 分别减少 **21.67%/20.87%**。不得与更早
+不同 ADD fabric、内存反压相位的绝对周期混作严格 A/B。FP32 长行与短路径保持相同
+数值和调度；全部成功任务均无周期回退，新增故障恢复任务也纳入本次 109 项比较。
+
+干净完整 Complex、默认独立 ADD 的内部状态统计为 INIT/UPDATE/FINAL
+**7805/8179/595 拍**；反压为 **8095/8482/619 拍**。正常 INIT 的 SUM 等待 1024 拍，
+向量 prime/issue/wait 为 128/3968/18 拍；UPDATE 多一个旧分子重缩放 pass。
+同一干净源关闭独立 ADD 后正常为 **9710/10095/639 拍**，说明全部标量共用 FMA
+确实重新引入等待，不能把“可复用”直接等同于“吞吐不受影响”。
+
+按叶级正常夹具，1024 历史 PV 服务外推为
+`(7804 + 7×8186 + 626)×24×14 = 22,085,952` 拍，200 MHz 下 **110.43 ms**。
+它只包含 PV 指令，不是完整 token 延迟，也不是完整对话验收；仍超过整 token
+100 ms 的 10 token/s 预算。当前硬件仍需减少行准备间隙、提高 FMA/本地 bank 服务
+能力并交错独立上下文，同时解决 Matrix group 缩放瓶颈。
+
+此前 SoC value-stream 任务 PID 3653008 与 weight-stream PID 3617054 均仍存活，
+分别观察到 18M/104M 周期、程序错误为 0；它们冻结于本次准备重叠之前，不用于
+声称本次整机加速。通用 Complex 物理任务 PID 3646205 已完成布局、正在 hold
+优化；未取得最终布线 setup/hold 与路由检查结果，不能标为 200 MHz 通过。

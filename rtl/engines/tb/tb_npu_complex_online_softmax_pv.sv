@@ -2,6 +2,7 @@ module tb_npu_complex_online_softmax_pv #(
   parameter bit SHARED_FMA = 1'b0,
   parameter bit WEIGHT_STREAM = 1'b1,
   parameter bit VALUE_STREAM = 1'b1,
+  parameter bit OVERLAP_PREPARE = 1'b1,
   parameter bit ISOLATE_TASK_STALL_PHASE = 1'b0
 );
   import npu_engine_pkg::*;
@@ -54,12 +55,22 @@ module tb_npu_complex_online_softmax_pv #(
   logic [63:0] rsp_rdata;
   logic [2:0] rsp_status, memory_rsp_status;
   logic inject_fault, fault_pending;
+  integer fault_row=0;
+  logic hold_on_fault=0;
+  integer hold_vector_cycles=0;
+  wire [19:0] fault_target=src1_base+
+      (int16_mode ? 20'(fault_row*128) : 20'(fault_row*256));
+  always @(posedge clk)
+    if(!reset_n)hold_vector_cycles<=0;
+    else if(inject_fault && hold_on_fault && req_valid && req_ready && req_addr==fault_target)
+      hold_vector_cycles<=80;
+    else if(hold_vector_cycles>0)hold_vector_cycles<=hold_vector_cycles-1;
   logic fault_tag_valid,fault_tag_ready;
   // 故障随已接受请求排队，不能用最近一次请求的地址代替响应归属。
   npu_sync_fifo #(.WIDTH(1),.DEPTH(16),.REGISTER_STORAGE(1)) fault_tags(
     .clk_i(clk),.reset_n,.clear_i(1'b0),
     .s_valid_i(req_valid && req_ready),.s_ready_o(fault_tag_ready),
-    .s_data_i(inject_fault && !req_write && req_addr==src1_base),
+    .s_data_i(inject_fault && !req_write && req_addr==fault_target),
     .m_valid_o(fault_tag_valid),.m_ready_i(rsp_valid && rsp_ready),
     .m_data_o(fault_pending),.empty_after_o());
   logic [7:0] expected_status;
@@ -121,7 +132,8 @@ module tb_npu_complex_online_softmax_pv #(
   logic [3:0] ext_req_ready, ext_rsp_valid;
   npu_complex_online_softmax_pv #(
     .EXTERNAL_FMA_MASK(SHARED_FMA ? 4'b1111 : 4'b0000),
-    .ENABLE_WEIGHT_STREAM(WEIGHT_STREAM),.ENABLE_VALUE_STREAM(VALUE_STREAM)
+    .ENABLE_WEIGHT_STREAM(WEIGHT_STREAM),.ENABLE_VALUE_STREAM(VALUE_STREAM),
+    .OVERLAP_VALUE_PREPARE(OVERLAP_PREPARE)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
@@ -158,6 +170,9 @@ module tb_npu_complex_online_softmax_pv #(
   // The scalar recipe remains separate in this leaf test; full-fabric timing is separate.
   generate if (SHARED_FMA) begin : g_shared_vector_fma
     logic [1:0] p_valid, p_ready, r_valid, r_ready, physical_ready;
+    logic [1:0] raw_valid,raw_ready;
+    assign r_valid=raw_valid & {2{hold_vector_cycles==0}};
+    assign raw_ready=r_ready & {2{hold_vector_cycles==0}};
     logic [127:0] p_a, p_b, p_c, r_result;
     logic [45:0] p_tag, r_tag;
     logic [7:0] phase_q=0;
@@ -183,7 +198,7 @@ module tb_npu_complex_online_softmax_pv #(
         .s_valid_i(p_valid[lane]), .s_ready_o(physical_ready[lane]), .s_fp16_i(1'b0),
         .s_a_i(p_a[lane*64+:64]), .s_b_i(p_b[lane*64+:64]), .s_c_i(p_c[lane*64+:64]),
         .s_a_i32_i(1'b0), .s_a_fraction_bits_i(5'd0), .s_tag_i(p_tag[lane*23+:23]),
-        .m_valid_o(r_valid[lane]), .m_ready_i(r_ready[lane]),
+        .m_valid_o(raw_valid[lane]), .m_ready_i(raw_ready[lane]),
         .m_result_o(r_result[lane*64+:64]), .m_tag_o(r_tag[lane*23+:23])
       );
     end
@@ -602,6 +617,25 @@ module tb_npu_complex_online_softmax_pv #(
       if(get32('h8010+index*4)!=32'h3f800000)
         $fatal(1,"post fault recovery lane=%0d",index);
     $display("ONLINE_PREFETCH_FAULT_DRAIN_RECOVERY_PASS");
+
+    // 下一行的错误发生时，旧行的FMA响应被外部反压80拍。完成必须等其排空。
+    reset_online_state();int16_mode=1;score_exponent=0;value_exponent=0;
+    length=4;valid_length=4;fault_row=1;
+    for(integer row=0;row<4;row++)begin
+      put16('h1000+row*2,16'd0);
+      for(integer lane=0;lane<64;lane++)put16('h2000+row*128+lane*2,16'd1);
+    end
+    inject_fault=1;hold_on_fault=1;expected_status=NPU_STATUS_BUS_DECERR;
+    launch(2'd0);
+    assert(l1.count_q==0 && dut.vector_pending_q==0 && math_accepted==math_retired &&
+        done_fault_addr==48'h2080 && done_progress==0)
+      else $fatal(1,"overlapped value fault returned before vector/math/read drain");
+    inject_fault=0;hold_on_fault=0;fault_row=0;expected_status=NPU_STATUS_SUCCESS;
+    launch(2'd0);launch(2'd2);
+    for(integer lane=0;lane<64;lane++)
+      assert(get32('h8010+lane*4)==32'h3f800000)
+        else $fatal(1,"overlapped fault contaminated following valid task");
+    $display("ONLINE_OVERLAP_FAULT_VECTOR_DRAIN_RECOVERY_PASS");
 
     // Independent libm fmaf oracle: exp(-0.25)=0x3f475f7d in the math recipe.
     // A separate rounded MUL followed by ADD gives zero; a true FMA preserves the residual.

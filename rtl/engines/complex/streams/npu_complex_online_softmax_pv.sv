@@ -14,7 +14,8 @@
 module npu_complex_online_softmax_pv #(
   parameter logic [3:0] EXTERNAL_FMA_MASK = 4'b0000,
   parameter bit ENABLE_WEIGHT_STREAM = 1'b1,
-  parameter bit ENABLE_VALUE_STREAM = 1'b1
+  parameter bit ENABLE_VALUE_STREAM = 1'b1,
+  parameter bit OVERLAP_VALUE_PREPARE = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -174,6 +175,9 @@ module npu_complex_online_softmax_pv #(
   logic pv_bank_read_valid;
   logic [5:0] vector_base_q;
   logic [4:0] vector_issue_count_q;
+  // 已接受但尚未返回的四通道事务；状态前进后仍必须接收写回。
+  logic [4:0] vector_pending_q;
+  logic next_value_prepared_q;
   logic score_cache_valid_q, cache_response_q;
   logic [63:0] score_cache_word_q;
   logic [7:0] score_cache_base_q;
@@ -202,6 +206,8 @@ module npu_complex_online_softmax_pv #(
   wire vec_fma_all_ready = &vec_fma_s_ready;
   wire vec_fma_all_valid = &vec_fma_m_valid;
   wire vec_fma_issue = state_q == ST_VEC_MUL_ISSUE && vector_issue_count_q < 5'd16;
+  wire vec_issue_fire = vec_fma_issue && vec_fma_all_ready;
+  wire vec_retire_fire = vec_fma_all_valid && vector_pending_q!=0;
 
   function automatic [31:0] int16_to_fp32_scaled(
     input logic signed [15:0] value,
@@ -477,8 +483,7 @@ module npu_complex_online_softmax_pv #(
 
     for (integer bank = 0; bank < 4; bank++) begin
       lane_num_bank_read_addr[bank] = lane_num_read_index[5:2];
-      if (vec_fma_all_valid &&
-          (state_q == ST_VEC_MUL_ISSUE || state_q == ST_VEC_MUL_WAIT)) begin
+      if (vec_retire_fire) begin
         lane_num_bank_write_valid[bank] = 1'b1;
         lane_num_bank_write_addr[bank] = vec_fma_m_tag[bank][5:2];
         lane_num_bank_write_data[bank] = vec_fma_m_result[bank][31:0];
@@ -632,6 +637,7 @@ module npu_complex_online_softmax_pv #(
       lane_num_bank_valid_q <= 4'd0;
       lane_num_output_index_q <= 2'd0;
       vector_issue_count_q <= 0;
+      vector_pending_q<=0;next_value_prepared_q<=0;
       vector_base_q <= 0;
     end else begin
       if (task_start) begin
@@ -660,6 +666,7 @@ module npu_complex_online_softmax_pv #(
         magic_check_pending_q <= 1'b0;
         vector_base_q <= 0;
         vector_issue_count_q <= 0;
+        vector_pending_q<=0;next_value_prepared_q<=0;
         running_max_q <= 32'hff80_0000; running_sum_q <= 0; old_scale_q <= 0;
         old_rescale_q <= 1'b0; final_scale_q <= 1'b0;
         progress_q <= 0;
@@ -673,7 +680,13 @@ module npu_complex_online_softmax_pv #(
       end else begin
         if(math_req_valid_o && math_req_ready_i) math_inflight_q <= 1'b1;
         if(math_rsp_valid_i && math_rsp_ready_o) math_inflight_q <= 1'b0;
-        if(state_q == ST_MATH_DRAIN && !math_inflight_q) state_q <= ST_DONE;
+        case({vec_issue_fire,vec_retire_fire})
+          2'b10:vector_pending_q<=vector_pending_q+1'b1;
+          2'b01:vector_pending_q<=vector_pending_q-1'b1;
+          default:begin end
+        endcase
+        if(state_q == ST_MATH_DRAIN && !math_inflight_q && vector_pending_q==0)
+          state_q <= ST_DONE;
         // Register each returned score before updating the running maximum.
         // READ_REQ provides the cycle needed to commit this candidate while
         // the next L1 request is issued, so steady-state score throughput is
@@ -920,7 +933,7 @@ module npu_complex_online_softmax_pv #(
           endcase
         end
 
-        if (state_q == ST_VALUE_WAIT && value_stage_q == VALUE_DONE) begin
+        if (state_q == ST_VALUE_WAIT && value_stage_q == VALUE_DONE && vector_pending_q==0) begin
           value_prefetch_q <= 1'b0;
           vector_base_q <= 6'd0;
           vector_issue_count_q <= 5'd0;
@@ -948,24 +961,33 @@ module npu_complex_online_softmax_pv #(
           state_q <= ST_WRITE_REQ;
         end
 
-        if (vec_fma_issue && vec_fma_all_ready) begin
+        if (vec_issue_fire) begin
           vector_issue_count_q <= vector_issue_count_q + 1'b1;
           if (vector_issue_count_q < 5'd15)
             vector_base_q <= vector_base_q + 6'd4;
           else begin
             vector_base_q <= 6'd0;
-            state_q <= ST_VEC_MUL_WAIT;
+            if(OVERLAP_VALUE_PREPARE && ENABLE_VALUE_STREAM && weight_stream_q &&
+                !old_rescale_q && index_q+1'b1<valid_length_q)begin
+              // 所有V输入已被FMA事务接收，现有缓冲可覆盖下一行。
+              // 旧分子仍在返回；下一轮计算必须等vector_pending归零。
+              next_value_prepared_q<=1;
+              index_q<=index_q+1'b1;lane_q<=0;
+              read_kind_q<=RD_LANE_SCORE;state_q<=ST_READ_REQ;
+            end else state_q <= ST_VEC_MUL_WAIT;
           end
         end
 
-        if (vec_fma_all_valid &&
-            (state_q == ST_VEC_MUL_ISSUE || state_q == ST_VEC_MUL_WAIT)) begin
+        if (vec_retire_fire) begin
           for (init_lane = 0; init_lane < 4; init_lane = init_lane + 1)
             lane_num_valid_q[vec_fma_m_tag[init_lane] + 6'(init_lane)] <= 1'b1;
           if (vec_fma_m_tag[0] == 6'd60) begin
             vector_base_q <= 6'd0;
             vector_issue_count_q <= 5'd0;
-            if (old_rescale_q) begin
+            if(next_value_prepared_q)begin
+              // 下一行的math/V准备可能仍在进行，不覆盖其控制状态。
+              next_value_prepared_q<=0;
+            end else if (old_rescale_q) begin
               if (final_scale_q) begin
                 state_q <= ST_NUM_OUT_PRIME;
               end else begin
@@ -1005,4 +1027,12 @@ module npu_complex_online_softmax_pv #(
       end
     end
   end
+`ifndef SYNTHESIS
+  always_ff @(posedge clk_i) if(reset_n)begin
+    if(vec_fma_all_valid)assert(vector_pending_q!=0)
+      else $fatal(1,"PV response without an accepted vector transaction");
+    if(done_valid_o)assert(vector_pending_q==0 && !math_inflight_q)
+      else $fatal(1,"PV completed with outstanding arithmetic");
+  end
+`endif
 endmodule

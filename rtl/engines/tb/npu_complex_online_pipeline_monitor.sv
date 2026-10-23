@@ -7,6 +7,8 @@ module npu_complex_online_pipeline_monitor (
   input wire [1:0] mode_q,
   input wire [3:0] math_context_q,
   input wire value_prefetch_q,
+  input wire [4:0] vector_pending_q,
+  input wire math_inflight_q,
   input wire vec_fma_issue, vec_fma_all_ready,
   input wire math_req_valid_o, math_req_ready_i,
   input wire l1_req_valid_o, l1_req_ready_i, l1_req_write_o
@@ -14,6 +16,7 @@ module npu_complex_online_pipeline_monitor (
   integer state_cycles [0:20];
   integer math_wait_cycles [0:9];
   integer total, vector_elements, math_requests, reads, writes, prefetch_cycles;
+  integer vector_pending_cycles,math_vector_overlap,value_vector_overlap;
   logic active;
   always @(posedge clk_i) begin
     if (!reset_n || task_start) begin
@@ -21,6 +24,7 @@ module npu_complex_online_pipeline_monitor (
       for (integer s=0; s<10; s++) math_wait_cycles[s]=0;
       total=0; vector_elements=0; math_requests=0;
       reads=0; writes=0; prefetch_cycles=0;
+      vector_pending_cycles=0;math_vector_overlap=0;value_vector_overlap=0;
       active=reset_n && task_start;
     end else if (active) begin
       if (state_q>=21) $fatal(1,"Online PV monitor state definition is stale");
@@ -36,6 +40,11 @@ module npu_complex_online_pipeline_monitor (
         if (l1_req_write_o) writes++; else reads++;
       end
       if (value_prefetch_q) prefetch_cycles++;
+      if(vector_pending_q!=0)begin
+        vector_pending_cycles++;
+        if(math_inflight_q)math_vector_overlap++;
+        if(value_prefetch_q)value_vector_overlap++;
+      end
       if (done_valid_o && done_ready_i) begin
         $display("ONLINE_PV_STATE_PROFILE mode=%0d length=%0d valid_length=%0d total=%0d read_req=%0d read_rsp=%0d math_req=%0d math_rsp=%0d write_req=%0d write_rsp=%0d vector_prime=%0d vector_issue=%0d vector_wait=%0d output_prime=%0d output_start=%0d max_drain=%0d merge_max=%0d done=%0d value_commit=%0d value_wait=%0d math_drain=%0d weight_prime=%0d weight_stream=%0d weight_use=%0d vector_elements=%0d math_requests=%0d l1_reads=%0d l1_writes=%0d concurrent_prefetch_cycles=%0d",
           mode_q,length_i,valid_length_q,total,
@@ -50,6 +59,8 @@ module npu_complex_online_pipeline_monitor (
           math_wait_cycles[1]+math_wait_cycles[3]+math_wait_cycles[6],
           math_wait_cycles[8],math_wait_cycles[5],math_wait_cycles[9],
           math_wait_cycles[0]);
+        $display("ONLINE_PV_OVERLAP_PROFILE mode=%0d valid_length=%0d vector_pending_cycles=%0d math_vector_overlap=%0d value_vector_overlap=%0d",
+          mode_q,valid_length_q,vector_pending_cycles,math_vector_overlap,value_vector_overlap);
         active=0;
       end
     end

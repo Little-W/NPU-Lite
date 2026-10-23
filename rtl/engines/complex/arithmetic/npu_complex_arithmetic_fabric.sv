@@ -1,5 +1,6 @@
 // 共享双 lane FMA、标量加法、数学请求路由及结果归属。保留原请求优先级、流水级和回压传播。
 module npu_complex_arithmetic_fabric #(
+  parameter bit ENABLE_SCALAR_ADD = 1'b1,
   parameter bit ENABLE_FP16_MIXED_PIPELINE = 1'b1
 ) (
   input logic clk_i,
@@ -357,14 +358,8 @@ module npu_complex_arithmetic_fabric #(
   assign sum_pair_rsp_ready = req_i.sum_pair_rsp_ready;
   assign sum_selected_q = req_i.sum_selected_q;
   assign task_active_q = req_i.task_active_q;
-  /*
-   * All Complex tasks are mutually exclusive, so two shared FP32 add lanes
-   * and two shared FP32 multiply lanes serve the streaming and microcoded
-   * paths. FP32_ADD and FP32_MAC use both lanes, FP32_SUM uses lane 0 for
-   * pair reduction and lane 1 for accumulation, and composite math uses
-   * lane 0. This preserves each path's issue rate without duplicating the
-   * arithmetic pipelines per opcode.
-   */
+  // 两条物理FMA处理向量，所有标量recipe共用一条ADD/SUB流水。
+  // 独立ADD允许sum与PV并行；关闭参数保留全部标量运算共用FMA的面积对照。
   localparam logic [1:0] FP_ALU_SUB = 2'd1;
   localparam logic [1:0] FP_ALU_MUL = 2'd2;
   wire slow_selected = task_active_q && !stream_selected_q &&
@@ -421,10 +416,10 @@ module npu_complex_arithmetic_fabric #(
   // the wrong client.
   logic scalar_add_flight_q, scalar_add_ready, scalar_add_valid;
   logic [31:0] scalar_add_result;
-  wire scalar_add_request = math_alu_selected && fp_alu_req_valid &&
+  wire scalar_add_request = ENABLE_SCALAR_ADD && math_alu_selected && fp_alu_req_valid &&
       fp_alu_operation != FP_ALU_MUL && !scalar_add_flight_q && !shared_alu_flight_q;
   wire math_alu_request = math_alu_selected && fp_alu_req_valid &&
-      fp_alu_operation == FP_ALU_MUL && !scalar_add_flight_q &&
+      (fp_alu_operation == FP_ALU_MUL || !ENABLE_SCALAR_ADD) && !scalar_add_flight_q &&
       !shared_alu_flight_q && (fma0_vector_outstanding_q == 0);
   wire [31:0] scalar_add_rhs_raw = fp_alu_operation == FP_ALU_SUB ?
       {~fp_alu_operand1[31],fp_alu_operand1[30:0]} : fp_alu_operand1;
@@ -432,6 +427,7 @@ module npu_complex_arithmetic_fabric #(
   wire [31:0] scalar_add_rhs = fp_alu_operand0[30:0] == 0 &&
       scalar_add_rhs_raw[30:0] == 0 ?
       {fp_alu_operand0[31] && scalar_add_rhs_raw[31],31'd0} : scalar_add_rhs_raw;
+  if(ENABLE_SCALAR_ADD)begin:g_scalar_add
   npu_fp32_add_pipeline #(.TAG_WIDTH(1)) u_scalar_add (
     .clk_i(clk_i),.reset_n(reset_n),.clear_i(fp_arith_clear),
     .s_valid_i(scalar_add_request),.s_ready_o(scalar_add_ready),
@@ -447,15 +443,17 @@ module npu_complex_arithmetic_fabric #(
     else if(scalar_add_request && scalar_add_ready) scalar_add_flight_q <= 1'b1;
     else if(scalar_add_valid && fp_alu_rsp_ready) scalar_add_flight_q <= 1'b0;
   end
+  end else begin:g_scalar_add_shared_fma
+    assign scalar_add_flight_q=1'b0;
+    assign scalar_add_ready=1'b0;assign scalar_add_valid=1'b0;
+    assign scalar_add_result=32'd0;
+  end
   wire slow_add_request = math_alu_request &&
       fp_alu_operation != FP_ALU_MUL;
   wire slow_mul_request = math_alu_request &&
       fp_alu_operation == FP_ALU_MUL;
 
-  wire [31:0] slow_c = fp_alu_operation == FP_ALU_MUL ? 32'd0 :
-      (fp_alu_operation == FP_ALU_SUB
-       ? {~fp_alu_operand1[31], fp_alu_operand1[30:0]}
-       : fp_alu_operand1);
+  wire [31:0] slow_c = fp_alu_operation == FP_ALU_MUL ? 32'd0 : scalar_add_rhs;
   wire [31:0] slow_b = fp_alu_operation == FP_ALU_MUL
       ? fp_alu_operand1 : 32'h3f80_0000;
 
@@ -658,7 +656,7 @@ module npu_complex_arithmetic_fabric #(
   assign dynamic_fma0_rsp_tag = fma0_m_tag;
   assign dynamic_fma1_rsp_tag = fma1_m_tag;
 
-  assign fp_alu_req_ready = fp_alu_operation != FP_ALU_MUL ?
+  assign fp_alu_req_ready = ENABLE_SCALAR_ADD && fp_alu_operation != FP_ALU_MUL ?
       math_alu_selected && !scalar_add_flight_q && !shared_alu_flight_q && scalar_add_ready :
       math_alu_selected && !scalar_add_flight_q && !shared_alu_flight_q &&
       (fma0_vector_outstanding_q == 0) && fma0_s_ready;
