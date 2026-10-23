@@ -54,6 +54,10 @@ rtl/memory/npu_mif_arbiter.sv
 rtl/memory/npu_l1buf.sv
 rtl/common/npu_byte_lookup_table.sv
 rtl/engines/complex/arithmetic/npu_complex_math_seq_pkg.sv
+rtl/engines/complex/arithmetic/npu_fp32_mul_pipeline.sv
+rtl/engines/complex/arithmetic/npu_complex_exp_reduce_pipeline.sv
+rtl/engines/complex/arithmetic/npu_complex_exp_polynomial_stage.sv
+rtl/engines/complex/arithmetic/npu_complex_exp_pipeline.sv
 rtl/engines/complex/control/npu_complex_controller_pkg.sv
 rtl/engines/complex/control/npu_complex_task_mode_registers.sv
 rtl/engines/complex/descriptor/npu_complex_desc_decode_pkg.sv

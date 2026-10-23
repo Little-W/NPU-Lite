@@ -3,6 +3,10 @@ rtl_snapshot/npu_rtl_pkg.sv
 rtl_snapshot/common/npu_memory_bus_pkg.sv
 rtl_snapshot/engines/npu_engine_pkg.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_math_seq_pkg.sv
+rtl_snapshot/engines/complex/arithmetic/npu_fp32_mul_pipeline.sv
+rtl_snapshot/engines/complex/arithmetic/npu_complex_exp_reduce_pipeline.sv
+rtl_snapshot/engines/complex/arithmetic/npu_complex_exp_polynomial_stage.sv
+rtl_snapshot/engines/complex/arithmetic/npu_complex_exp_pipeline.sv
 rtl_snapshot/engines/complex/control/npu_complex_controller_pkg.sv
 rtl_snapshot/engines/complex/control/npu_complex_task_mode_registers.sv
 rtl_snapshot/engines/complex/descriptor/npu_complex_desc_decode_pkg.sv

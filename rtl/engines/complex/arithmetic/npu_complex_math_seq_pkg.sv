@@ -129,7 +129,9 @@ package npu_complex_math_seq_pkg;
     ST_RSQRT_NEWTON_UPDATE_START,
     ST_RSQRT_NEWTON_UPDATE_DONE,
     ST_RSQRT_SCALE_CALL,
-    ST_RSQRT_AFTER_SCALE
+    ST_RSQRT_AFTER_SCALE,
+    ST_EXP_PIPE_REQ,
+    ST_EXP_PIPE_RSP
   } state_t;
 
   function automatic logic [31:0] exp_coefficient(

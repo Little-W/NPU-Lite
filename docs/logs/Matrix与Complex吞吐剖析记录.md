@@ -72,3 +72,39 @@ SHA-256=`8b4d8a6e968b1c04c8fa8cd6c6b862cf6520506bc3ca53b7c47f0d82ee453ee9`。
 该版本有独立共享标量ADD，工作树版本把ADD/SUB并入较深的FMA；对应每score EXP等待
 253→341，SUB与ADD各8→19周期。尚未把这个候选复制回生产，也未混入其他人的未提交
 修改；后续需要用实际综合成本评价恢复共享标量ADD的收益。
+
+## 2026-10-23：接入逐步RNE的EXP有效流
+
+新增EXP范围约简、Horner单阶和整体有效流三个小模块。将已验证的八级FP32乘法器
+从测试reference目录移动到公共arithmetic目录，算术没有重写，仅更新说明与源表；
+测试和生产EXP共用同一子模块，不保留重复模块定义。新Horner保持乘法/加法两次RNE，
+不是改变近似函数的fused Horner。数学sequencer在原调用栈中接入EXP，旧微程序可显式
+关闭新路径作对照；默认开启。指令、描述符、量化profile、CPU驱动与数值函数不变。
+
+远端`exp_pipeline_test.log`与公开`complex-exp-pipeline`目标，使用独立编译的CModel
+`npu_exp_approx`生成65569个黄金输入/输出，再与RTL package参考及新流水作三方检查。
+无停顿65569次发射跨度65569拍、总65689拍、首项延迟120拍；长反压总107389拍，
+结果/tag保持。NaN、正负无穷、正负零、次正规数、±16的相邻ULP及范围约简边界均覆盖。
+启动先写入不同tag域的64项请求，再clear并重新运行，禁止旧响应泄漏。
+
+`complex_exp_integration.log`从更新后的公开源表重建：公开EXP测试、完整Complex
+正常与`+stall`、输入缓存均通过，源文件前后SHA一致。Online无停顿128-score
+INIT/UPDATE/FINAL从56208/56810/642变为28432/28817/642；带停顿为28455/28850/665。
+INIT内部EXP等待43648→15872，其余SUB/ADD各2432仍未加速，未恢复私有标量ADD候选。
+`math_exp_dispatch.log`覆盖复合函数调用，87项数学参考通过。
+
+`complex_exp_ooc.log`为实际VU13P、5ns/.2ns/1ns IO、两线程独立OOC。综合10811 LUT、
+12039 FF、20 DSP，无LUT RAM/BRAM，setup=+1.795ns、hold=-0.123ns。实现仍在运行，
+未以综合setup代替完整setup/hold和布线验收。
+
+独立暂存树`4488186d678b442a8c189531a4911e1301bf117c`同时归档RTL与CModel黄金函数，
+tar SHA-256=`9564d407310784e78652e1440f4041e9d2c2d3873c90f76eae1184927816fd4c`。
+`exp_indexed.log`从独立目录通过公开EXP、完整Complex正常/停顿及输入缓存，最后输出
+`EXP_INDEXED_ALL_PASS`。它保留提交版独立标量ADD，Online无停顿为25616/25990/598，
+对应原同配置42128/42631/598；不与工作树“ADD复用FMA”的28432结果混称同一配置。
+新模块分别50/33/92行；sequencer去除注释和空行后988行，未超过1000行限制。
+
+独立EXP布局后setup=-0.294ns、hold=-2.870ns，不能当物理通过。最差setup来自
+`u_reduce/u_log2e/v2_q_reg`到抽象`s_ready_o`输出，数据延迟0.498ns、时钟偏斜-3.561ns；
+最差hold来自抽象`clear_i`到Horner有效位，数据延迟0.070ns、时钟偏斜+3.670ns。
+实现仍在按既有IO预算修复，未增加时序例外，也未把端口上下文问题当成自动通过。

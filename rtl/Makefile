@@ -591,8 +591,12 @@ math-reference-test:
 		-o Vtb_npu_math_reference \
 		engines/npu_engine_pkg.sv \
 		engines/complex/arithmetic/npu_fp32_add_pipeline.sv \
-		engines/tb/reference/npu_fp32_mul_pipeline.sv \
+		engines/complex/arithmetic/npu_fp32_mul_pipeline.sv \
 		engines/complex/arithmetic/npu_complex_math_seq_pkg.sv \
+		engines/complex/arithmetic/npu_complex_exp_reduce_pipeline.sv \
+		engines/complex/arithmetic/npu_complex_exp_polynomial_stage.sv \
+		engines/complex/arithmetic/npu_complex_exp_pipeline.sv \
+		common/npu_sync_sdp_ram.sv common/npu_sync_fifo.sv \
 		engines/complex/arithmetic/npu_complex_i32_to_fp32_seq.sv \
 		engines/complex/arithmetic/npu_complex_math_seq.sv \
 		tb/tb_npu_math_reference.sv

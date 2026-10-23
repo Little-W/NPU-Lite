@@ -17,6 +17,10 @@ export OBJCACHE :=
 
 PKG := npu_engine_pkg.sv
 MEM := tb/npu_single_beat_memory_model.sv
+EXP_SRCS := complex/arithmetic/npu_fp32_mul_pipeline.sv \
+	complex/arithmetic/npu_complex_exp_reduce_pipeline.sv \
+	complex/arithmetic/npu_complex_exp_polynomial_stage.sv \
+	complex/arithmetic/npu_complex_exp_pipeline.sv
 DMA_SRCS := \
 	dma/datapath/npu_dma_address_pkg.sv \
 	../common/npu_sync_sdp_ram.sv \
@@ -99,6 +103,7 @@ COMPLEX_SRCS := \
 	../common/npu_unsigned_round_shift.sv \
 	$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 	complex/arithmetic/npu_complex_math_seq_pkg.sv \
+	$(EXP_SRCS) \
 	complex/control/npu_complex_controller_pkg.sv \
 	complex/control/npu_complex_task_mode_registers.sv \
 	complex/descriptor/npu_complex_desc_decode_pkg.sv \
@@ -182,11 +187,27 @@ fp32-mul-pipeline:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_fp32_mul_pipeline \
 		--Mdir $(OBJ_ROOT)/fp32-mul-pipeline \
-		$(PKG) tb/reference/npu_fp32_mul_pipeline.sv \
+		$(PKG) complex/arithmetic/npu_fp32_mul_pipeline.sv \
 		tb/tb_npu_fp32_mul_pipeline.sv
 	$(OBJ_ROOT)/fp32-mul-pipeline/Vtb_npu_fp32_mul_pipeline
 
-.PHONY: complex-float-fixed-word
+.PHONY: complex-exp-pipeline complex-float-fixed-word
+complex-exp-pipeline:
+	mkdir -p $(OBJ_ROOT)/complex-exp-pipeline
+	$(CC) -O3 -std=c11 -ffp-contract=off -fno-fast-math -I$(PROJECT_ROOT)/cmodel/include \
+		tb/generate_exp_vectors.c $(PROJECT_ROOT)/cmodel/src/npu_math.c -lm \
+		-o $(OBJ_ROOT)/complex-exp-pipeline/generate_vectors
+	$(OBJ_ROOT)/complex-exp-pipeline/generate_vectors > $(OBJ_ROOT)/complex-exp-pipeline/vectors.hex
+	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 --top-module tb_npu_complex_exp_pipeline \
+		--Mdir $(OBJ_ROOT)/complex-exp-pipeline/obj \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/arithmetic/npu_complex_math_seq_pkg.sv complex/arithmetic/npu_fp32_add_pipeline.sv \
+		$(EXP_SRCS) tb/tb_npu_complex_exp_pipeline.sv
+	$(OBJ_ROOT)/complex-exp-pipeline/obj/Vtb_npu_complex_exp_pipeline \
+		+vectors=$(OBJ_ROOT)/complex-exp-pipeline/vectors.hex
+	$(OBJ_ROOT)/complex-exp-pipeline/obj/Vtb_npu_complex_exp_pipeline \
+		+vectors=$(OBJ_ROOT)/complex-exp-pipeline/vectors.hex +stall
+
 complex-float-fixed-word:
 	mkdir -p $(OBJ_ROOT)/complex-float-fixed-word
 	python3 $(PROJECT_ROOT)/compiler/tests/generate_float_to_fixed_vectors.py \
@@ -682,7 +703,9 @@ complex-input-cache:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert --top-module tb_npu_complex_input_cache \
 		--Mdir $(OBJ_ROOT)/complex-input-cache \
-		$(PKG) complex/arithmetic/npu_complex_math_seq_pkg.sv complex/arithmetic/npu_complex_i32_to_fp32_seq.sv complex/arithmetic/npu_complex_math_seq.sv \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/arithmetic/npu_complex_math_seq_pkg.sv complex/arithmetic/npu_fp32_add_pipeline.sv $(EXP_SRCS) \
+		complex/arithmetic/npu_complex_i32_to_fp32_seq.sv complex/arithmetic/npu_complex_math_seq.sv \
 		complex/arithmetic/npu_complex_datapath.sv tb/tb_npu_complex_input_cache.sv
 	$(OBJ_ROOT)/complex-input-cache/Vtb_npu_complex_input_cache
 
@@ -730,7 +753,9 @@ complex-online-softmax-pv:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_online_softmax_pv \
 		--Mdir $(OBJ_ROOT)/complex-online-softmax-pv \
-		$(PKG) ../common/npu_sync_sdp_ram.sv complex/arithmetic/npu_complex_math_seq_pkg.sv complex/arithmetic/npu_complex_i32_to_fp32_seq.sv complex/arithmetic/npu_complex_math_seq.sv \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/arithmetic/npu_complex_math_seq_pkg.sv complex/arithmetic/npu_fp32_add_pipeline.sv $(EXP_SRCS) \
+		complex/arithmetic/npu_complex_i32_to_fp32_seq.sv complex/arithmetic/npu_complex_math_seq.sv \
 		complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
 		complex/arithmetic/npu_mixed_fma_pipeline.sv \
 		complex/arithmetic/npu_complex_fma_pair_share.sv \

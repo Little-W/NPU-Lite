@@ -6,7 +6,10 @@
  * add and multiply pipelines.
  * The response is held until accepted.
  */
-module npu_complex_math_seq (
+module npu_complex_math_seq #(
+  // 保留原微程序作差分参考；正式EXP使用同近似、逐步RNE的有效流。
+  parameter bit ENABLE_EXP_PIPELINE=1'b1
+) (
   input  logic        clk_i,
   input  logic        reset_n,
 
@@ -74,6 +77,20 @@ module npu_complex_math_seq (
   logic [31:0] alu_operand1_q;
   logic i2f_req_ready, i2f_rsp_valid;
   logic [31:0] i2f_result;
+  logic exp_req_ready,exp_rsp_valid;
+  logic [31:0] exp_result;
+  generate if(ENABLE_EXP_PIPELINE) begin:g_exp_pipeline
+    npu_complex_exp_pipeline #(.TAG_WIDTH(1)) u_exp(
+      .clk_i,.reset_n,.clear_i(state_q==ST_IDLE),
+      .s_valid_i(state_q==ST_EXP_PIPE_REQ),.s_ready_o(exp_req_ready),
+      .s_value_i(x_q),.s_tag_i(1'b0),
+      .m_valid_o(exp_rsp_valid),.m_ready_i(state_q==ST_EXP_PIPE_RSP),
+      .m_result_o(exp_result),.m_tag_o());
+  end else begin:g_reference_exp
+    assign exp_req_ready=1'b0;
+    assign exp_rsp_valid=1'b0;
+    assign exp_result=32'd0;
+  end endgenerate
   task automatic launch_alu(
     input logic [1:0]  operation,
     input logic [31:0] operand0,
@@ -302,7 +319,8 @@ module npu_complex_math_seq (
           );
 
         ST_EXP_ENTRY: begin
-          if (x_is_nan || x_below_minus_16)
+          if (ENABLE_EXP_PIPELINE) state_q<=ST_EXP_PIPE_REQ;
+          else if (x_is_nan || x_below_minus_16)
             return_subroutine(32'd0);
           else begin
             work0_q <= clamped;
@@ -487,6 +505,11 @@ module npu_complex_math_seq (
 
         ST_EXP_RETURN:
           return_subroutine(temp_q);
+
+        ST_EXP_PIPE_REQ:
+          if(exp_req_ready)state_q<=ST_EXP_PIPE_RSP;
+        ST_EXP_PIPE_RSP:
+          if(exp_rsp_valid)return_subroutine(exp_result);
 
         ST_RECIP_ENTRY: begin
           recip_sign_q <= x_q[31];

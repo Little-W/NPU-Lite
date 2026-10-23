@@ -30,6 +30,10 @@ set sources [list \
   $root/rtl/common/npu_sync_fifo.sv \
   $root/rtl/common/npu_unsigned_round_shift.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_math_seq_pkg.sv \
+  $root/rtl/engines/complex/arithmetic/npu_fp32_mul_pipeline.sv \
+  $root/rtl/engines/complex/arithmetic/npu_complex_exp_reduce_pipeline.sv \
+  $root/rtl/engines/complex/arithmetic/npu_complex_exp_polynomial_stage.sv \
+  $root/rtl/engines/complex/arithmetic/npu_complex_exp_pipeline.sv \
   $root/rtl/engines/complex/control/npu_complex_controller_pkg.sv \
   $root/rtl/engines/complex/control/npu_complex_task_mode_registers.sv \
   $root/rtl/engines/complex/descriptor/npu_complex_desc_decode_pkg.sv \
@@ -67,7 +71,7 @@ set sources [list \
   $root/rtl/engines/complex/arithmetic/npu_complex_rope_pipeline.sv \
   $root/rtl/engines/complex/streams/npu_complex_rope_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_int8_lut_stream.sv \
-  $root/rtl/engines/complex/streams/npu_complex_int8_argmax_stream.sv \
+  $root/rtl/engines/complex/streams/npu_complex_integer_argmax_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_quant_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_online_softmax_pv.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv \

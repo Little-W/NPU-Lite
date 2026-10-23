@@ -1,4 +1,4 @@
-// 仅供数学参考与差分测试；生产 Complex 复用 FMA，故不实例化此独立乘法器。
+// 通用FP32乘法流水：EXP的独立RNE阶段与算术参考共同复用，不改变FP32乘法规则。
 /* IEEE-754 binary32 multiplier with one accepted operation per cycle.
  *
  * The eight elastic stages capture the request, prepare optional signed INT32

@@ -74,6 +74,31 @@ CPU 浮点 attention 的乘加和 CModel online PV 同步使用 fused 语义。�
 同宽 FP16 SUM 保留旧规则；宽模式独立于 FP16 FMA 是否启用。详细位宽证明和指令定义见
 [FP16宽归约数值与指令设计](FP16宽归约数值与指令设计.md)。
 
+### 4.3 EXP 的逐步 RNE 有效流
+
+EXP沿用现有近似。输入NaN或小于-16时输出零，大于16时先裁剪到16。对其余输入，
+用FP32乘法和最近偶数取整得到k，并执行两次分别舍入的范围约简：
+
+$$
+k=\operatorname{RNE}_{int}(\operatorname{RNE}_{32}(x\log_2e)),\quad
+r=\operatorname{RNE}_{32}\bigl(\operatorname{RNE}_{32}(x-
+\operatorname{RNE}_{32}(k\ln2_{hi}))-\operatorname{RNE}_{32}(k\ln2_{lo})\bigr).
+$$
+
+六阶Horner的每一阶先独立FP32乘法RNE，再FP32加法RNE；末端乘以2的k次幂。
+系数、范围约简常数和操作次序与CPU/CModel及原微程序相同，不合并为单次舍入FMA。
+
+范围约简、Horner阶和整体拼接分别由小模块实现。通用FP32乘法/加法流水处理算术，
+数据、裁剪标志、指数因子和不透明tag一起推进。阶段之间的两项寄存FIFO切断ready
+长链，反压时保持结果与tag。特殊值也沿相同流水经过，避免旁路抢先返回造成乱序。
+`clear`清除全部有效位和FIFO，在途旧载荷不发布。
+
+独立EXP支持II=1；当前数学sequencer在既有调用/返回栈中等待其结果，复合Sigmoid、
+SiLU等函数因此可以复用该实现。保留关闭流水的原微程序配置作为差分参考。当前
+Online仍逐score调用，尚未利用EXP的多在途能力；下一步需要权重预计算队列及V缓冲，
+不能把单组件II=1称作完整Softmax/PV每拍处理一个score。
+
+
 ## 5. 带宽、缓存与吞吐
 
 完整行 absmax 需要缓存或重复计算，浅 FIFO 只吸收握手抖动，不能替代行 RAM。输入和输出槽分别管理，最后读取后即可释放输入槽；计算与下块预取、上块写回并行。

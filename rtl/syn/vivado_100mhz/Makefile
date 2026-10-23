@@ -15,7 +15,7 @@ PERIOD_NS ?= 5.000
 JOBS ?= 2
 VIVADO_SESSION_INFO ?= $(PROJECT_ROOT)/.work/vivado_session:$(notdir $(BUILD_DIR))
 
-.PHONY: syn synth-only resume-route timing-dedup timing-dedup-synth \
+.PHONY: syn synth-only resume-route timing-dedup timing-dedup-synth complex-exp-ooc \
 	group-requant-final-rne-ooc group-requant-final-rne-ooc-ab clean
 
 syn:
@@ -31,6 +31,13 @@ syn:
 		2>&1 | tee vivado.log
 	$(MAKE) --no-print-directory timing-dedup \
 		BUILD_DIR="$(BUILD_DIR)" PYTHON="$(PYTHON)"
+
+complex-exp-ooc:
+	mkdir -p "$(BUILD_DIR)/complex_exp"
+	"$(VIVADO)" -mode batch -notrace -nojournal -nolog \
+		-source "$(abspath complex_exp_ooc.tcl)" \
+		-tclargs "$(BUILD_DIR)/complex_exp" "$(PART)" "$(PERIOD_NS)" "$(JOBS)" 16 \
+		2>&1 | tee "$(BUILD_DIR)/complex_exp/vivado.log"
 
 synth-only:
 	mkdir -p "$(BUILD_DIR)"
