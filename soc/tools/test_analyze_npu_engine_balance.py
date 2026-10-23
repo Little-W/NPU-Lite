@@ -1,7 +1,7 @@
 """Check the denominators and rejection of misleading live-run conclusions."""
 import unittest
 
-from analyze_npu_engine_balance import audit, measure
+from analyze_npu_engine_balance import audit, measure, interval_measure
 
 
 def snapshot(**overrides):
@@ -13,6 +13,40 @@ def snapshot(**overrides):
 
 
 class EngineBalanceTest(unittest.TestCase):
+    def test_interval_subtracts_activity_but_not_pc(self):
+        start = snapshot()
+        end = {k: v * 2 for k, v in start.items()}
+        start["pc"], end["pc"] = 1000, 800
+        result = interval_measure(start, end, axi_width=256, clock_mhz=200)
+        self.assertEqual(result["measurement"]["sim_cycles"], 100)
+        self.assertEqual(result["measurement"]["engine_residency_fraction"]["matrix"], .7)
+        self.assertEqual(result["start_sim_cycle"], 100)
+        self.assertEqual(result["end_sim_cycle"], 200)
+
+    def test_interval_rejects_missing_or_reset_counter(self):
+        start = snapshot()
+        end = {k: v * 2 for k, v in start.items()}
+        del end["soc_ddr_read_beats"]
+        with self.assertRaises(ValueError):
+            interval_measure(start, end, axi_width=256, clock_mhz=200)
+        end["soc_ddr_read_beats"] = 24
+        with self.assertRaises(ValueError):
+            interval_measure(start, end, axi_width=256, clock_mhz=200)
+
+    def test_audit_interval_requires_exact_sample_endpoints(self):
+        start = snapshot()
+        end = {k: v * 2 for k, v in start.items()}
+        log = "".join("_PROGRESS " + " ".join(f"{k}={v}" for k, v in s.items()) + "\n"
+                      for s in (start, end))
+        result = audit(log, axi_width=256, clock_mhz=200, start_cycle=100)
+        self.assertEqual(result["interval"]["measurement"]["sim_cycles"], 100)
+        self.assertEqual(result["generated_token_records"], 0)
+        self.assertFalse(result["acceptance_complete"])
+        for kwargs in (dict(start_cycle=101), dict(end_cycle=200),
+                       dict(start_cycle=200, end_cycle=100)):
+            with self.assertRaises(ValueError):
+                audit(log, axi_width=256, clock_mhz=200, **kwargs)
+
     def test_overlap_is_not_a_serial_stack(self):
         result = measure(snapshot(), axi_width=256, clock_mhz=200)
         self.assertEqual(sum(result["matrix_complex_partition_cycles"].values()), 100)

@@ -32,6 +32,14 @@ COMPLEX_DETAIL = (
     "complex_rope", "complex_f2i", "complex_add_rescale",
     "complex_mul_rescale", "complex_argmax",
 )
+INTERVAL_COUNTERS = (
+    "sim_cycles", "dma_active", "matrix_active", "complex_active",
+    "matrix_complex_overlap_cycles", "dma_matrix_overlap_cycles",
+    "matrix_compute_window_cycles", "matrix_active_pe_slots",
+    "matrix_available_pe_slots", "soc_ddr_read_beats", "soc_ddr_write_beats",
+    "dma_l1_l1_copy_active_cycles", *GROUP_DETAIL, *COMPLEX_PARTITION,
+    *COMPLEX_DETAIL,
+)
 
 
 def fields(line: str) -> dict[str, int | float]:
@@ -138,7 +146,33 @@ def measure(snapshot: dict, *, axi_width: int, clock_mhz: float) -> dict:
     return result
 
 
-def audit(text: str, *, axi_width: int, clock_mhz: float) -> dict:
+def interval_measure(start: dict, end: dict, *, axi_width: int, clock_mhz: float) -> dict:
+    """Subtract only known cumulative counters, never a PC or current state.
+
+    Exact sampled endpoints make the interval reproducible. An interval may
+    cross tasks or prompt tokens and does not by itself measure a decode token.
+    """
+    if end["sim_cycles"] <= start["sim_cycles"]:
+        raise ValueError("interval end must follow its start")
+    delta = {}
+    for key in INTERVAL_COUNTERS:
+        if (key in start) != (key in end):
+            raise ValueError(f"interval counter is missing at one endpoint: {key}")
+        if key in start:
+            delta[key] = end[key] - start[key]
+            if delta[key] < 0:
+                raise ValueError(f"interval counter decreased: {key}")
+    if "host_wall_seconds" in start and "host_wall_seconds" in end:
+        delta["host_wall_seconds"] = end["host_wall_seconds"] - start["host_wall_seconds"]
+        if delta["host_wall_seconds"] < 0:
+            raise ValueError("interval host clock decreased")
+    return dict(start_sim_cycle=start["sim_cycles"], end_sim_cycle=end["sim_cycles"],
+                measurement=measure(delta, axi_width=axi_width, clock_mhz=clock_mhz),
+                scope="sampled counter interval; not necessarily a complete token")
+
+
+def audit(text: str, *, axi_width: int, clock_mhz: float,
+          start_cycle: int | None = None, end_cycle: int | None = None) -> dict:
     snapshots = []
     turns = {}
     tokens = {}
@@ -182,7 +216,7 @@ def audit(text: str, *, axi_width: int, clock_mhz: float) -> dict:
         cycles = int(turn["wall_cycles"])
         completed.append(dict(turn, uart_turn_token_per_s=(
             turn["generated_tokens"] * clock_mhz * 1_000_000 / cycles if cycles else None)))
-    return {
+    report = {
         "schema": "transformer_npu.engine_balance.v1",
         "scope": "completed turns plus current live prefix" if turns else "incomplete live prefill/decode prefix",
         "axi_width_bits": axi_width,
@@ -198,6 +232,16 @@ def audit(text: str, *, axi_width: int, clock_mhz: float) -> dict:
             "A completed performance counter interval alone does not prove semantic correctness.",
         ],
     }
+    if end_cycle is not None and start_cycle is None:
+        raise ValueError("end cycle requires a start cycle")
+    if start_cycle is not None:
+        endpoints = {int(s["sim_cycles"]): s for s in snapshots}
+        end_cycle = end_cycle if end_cycle is not None else int(snapshots[-1]["sim_cycles"])
+        if start_cycle not in endpoints or end_cycle not in endpoints:
+            raise ValueError("interval endpoints must be exact complete progress snapshots")
+        report["interval"] = interval_measure(endpoints[start_cycle], endpoints[end_cycle],
+                                               axi_width=axi_width, clock_mhz=clock_mhz)
+    return report
 
 
 def main() -> None:
@@ -206,12 +250,19 @@ def main() -> None:
     parser.add_argument("--axi-width", type=int, required=True, choices=(64, 128, 256))
     parser.add_argument("--clock-mhz", type=float, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--start-cycle", type=int, help="exact sampled interval start")
+    parser.add_argument("--end-cycle", type=int, help="exact sampled end; defaults to last snapshot")
     args = parser.parse_args()
-    report = audit(args.log.read_text(errors="replace"), axi_width=args.axi_width, clock_mhz=args.clock_mhz)
+    report = audit(args.log.read_text(errors="replace"), axi_width=args.axi_width,
+                   clock_mhz=args.clock_mhz, start_cycle=args.start_cycle, end_cycle=args.end_cycle)
     report["log_path"] = str(args.log.resolve())
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-    print(json.dumps({"output": str(args.output), "cycles": report["cumulative"]["sim_cycles"],
-                      "completed_turns": len(report["completed_uart_turns"])}))
+    summary = {"output": str(args.output), "cycles": report["cumulative"]["sim_cycles"],
+               "cumulative_cycles": report["cumulative"]["sim_cycles"],
+               "completed_turns": len(report["completed_uart_turns"])}
+    if "interval" in report:
+        summary["interval_cycles"] = report["interval"]["measurement"]["sim_cycles"]
+    print(json.dumps(summary))
 
 
 if __name__ == "__main__":

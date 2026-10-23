@@ -241,3 +241,98 @@ setup +0.124ns；hold仍为49个失败端点、最差-1.351ns、TNS -32.19ns。�
 追加`exp_registered_clear_partpin.log`从相同候选综合DCP继续，监督PID3627601，
 明确SLR0与分区端口物理范围，继承原时钟/IO预算且记录DCP SHA；只改变物理上下文，
 没有加时序例外。最终报告待查，不能与无物理范围结果混称同一配置。
+
+## 2026-10-23：1024 MAC 配套吞吐预算与分区间剖析
+
+### 冻结样本与计数结果
+
+继续分析同一远端 `soc_weight_stream_chat_20261023_2220`，未重启仿真、未修改运行中
+的二进制。按已完成的49M周期进度行冻结日志：
+`/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_timing_20261023/weight_balance_49m.snapshot.log`，
+SHA-256为`c56017f3e450354cf49f3228eacd31573246cca24321c2ed147330bbea6481d2`。
+对应JSON为同目录`weight_balance_49m.snapshot.json`；其中还保存1M–41M差分。
+该样本为200 MHz、256-bit AXI、DDR时序开启、32K容量的真实prefill，初始KV全零。
+仍使用已记录SHA的通用循环程序与argmax诊断尾部；没有生成回答token，不报decode
+实测token/s，也不将首个prompt token的程序完成当成正确回答。
+
+49M周期等价245 ms硬件时间，互斥计算状态分区如下。
+
+| 状态 | 周期 | 占49M观察区间 | 等价硬件时间 |
+| --- | ---: | ---: | ---: |
+| 仅Matrix活动 | 28,089,679 | 57.33% | 140.45 ms |
+| 仅Complex活动 | 6,362,122 | 12.98% | 31.81 ms |
+| Matrix与Complex同时活动 | 436,731 | 0.89% | 2.18 ms |
+| 两个计算引擎均不活动 | 14,111,468 | 28.80% | 70.56 ms |
+
+前四行精确相加为49M。Matrix总活动58.22%、Complex总活动13.88%，仅6.42%的
+Complex活动被Matrix覆盖。DMA活动61.16%、DMA/Matrix交集32.19%，它们可与上表
+重叠，不能加入上表总和。DDR读beat占用19.62%，分配读带宽约1.256 GB/s；写beat
+占用0.00379%。L1→L1复制占28.83%的观察区间、47.14%的DMA活动，不是DDR流量。
+
+Matrix已退休任务的PE计算窗口仅占全区间4.75%、Matrix活动8.16%；窗口内物理PE
+槽有效率86.37%。ACCUM/REDUCE/FINAL分别占全区间32.26%/1.94%/12.94%；其中
+profile等待7.14%、ACCUM epilogue15.34%、FINAL datapath9.28%属于嵌套细分，不能
+再与阶段相加。按该窗口做局部预算，即使128→1024 MAC能将纯计算窗口缩至1/8，
+在其他服务完全不变时也只减少约4.16%的观察周期；这还没有还原计算与DMA重叠，
+且窗口按退休归属，不能作为严格的整图加速上界。
+
+Complex内部互斥大类中，整数REQUANT占自身22.95%，FP32_REQUANT19.88%，
+FP32缩放20.62%，动态A8占2.84%，其余33.71%。前三类合计63.45%；当前首先要
+缩短转换与缩放的服务过程。Online PV占全区间1.69%只是当前极短历史的结果，不
+代表历史1024时仍只有这一比例；`complex_norm=0`也不能解释成未执行RMSNorm，
+融合RMS/A8由其执行路由对应的其他计数记录。
+
+### 分区间工具与复核
+
+`analyze_npu_engine_balance.py`新增`--start-cycle/--end-cycle`，必须对应完整进度行。
+只差分已知累计周期/计数，不差分PC或当前状态；端点缺项、计数回落和反向区间均
+拒绝。原累计报告及完整回合记录保留，差分数据另存`interval`，不会把局部区间当成
+完成token。远端10项单元测试全部通过，包括原7项及3项区间检查。
+
+| 同一仿真区间 | Matrix活动 | Complex活动 | M/C交集 | DDR读beat | L1本地复制 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1M–41M，40M周期 | 58.92% | 13.61% | 0.88% | 20.09% | 28.56% |
+| 42M–49M，7M周期 | 56.21% | 15.10% | 1.02% | 17.12% | 33.66% |
+
+第二行执行在下一个prompt token的部分程序中，不能据此宣称KV增长使Complex耗时
+增加1.49个百分点。两个区间长度和层位置不同；后续逐层或完整输入token计数才可
+用于增长率比较。原始差分报告为同目录`weight_balance_1m_41m.json`与
+`weight_balance_42m_49m.json`。
+
+复算命令（远端工程根目录）：
+
+```bash
+python3 -m unittest discover -s soc/tools -p test_analyze_npu_engine_balance.py -v
+python3 soc/tools/analyze_npu_engine_balance.py \
+  .work/logs/vu13p_timing_20261023/weight_balance_49m.snapshot.log \
+  --axi-width 256 --clock-mhz 200 \
+  --start-cycle 1000000 --end-cycle 41000000 \
+  --output .work/logs/vu13p_timing_20261023/weight_balance_1m_41m_recheck.json
+```
+
+### 1024 MAC 与 Complex 的容量决定
+
+源码核实SoC仍为16个物理PE、128 W4A8 MAC/拍，1024 MAC仅是8×16独立tile。
+group-128需要平均8列缩放/拍，当前`SCALE_LANES=1`先于Complex成为吞吐限制。
+profile须在8个M行间广播，不能重复读取8份；8列缩放需吸收16列/拍的结果突发。
+
+实际历史1024时，仅PV为22,020,096次FP32 FMA；2/4/8条流水的纯算术下限分别为
+55.05/27.53/13.76 ms。当前INT16组件夹具的INIT/UPDATE/FINAL为15726/16111/642拍，
+按24层、14头、8个128-score chunk外推为43,392,720拍，即216.96 ms。这不是完整
+SoC测量，但已说明当前PV服务无法装进完整token的100 ms预算。
+
+128-score INIT内部15723拍中，向量prime/issue/wait占6400拍（40.70%），V完成等待
+5760拍（36.63%），分母ADD等待2432拍（15.47%），权重流253拍（1.61%），其他878拍
+（5.58%）；V预取活跃8320拍与这些状态重叠。连续EXP已解决旧的主要等待，下一步
+须处理V供数、逐score排空和相依sum，不能继续按EXP原77.66%占比安排工作。
+
+建议下一配置评估8条物理FP32流水，但必须配套128-bit/拍INT16 V供数、分子本地
+各256-bit/拍读写，以及不超过8拍的sum反馈或独立head交错。只保留64-bit读口时，
+4条FP32更符合供数能力；单在途请求还会使实际能力低于该上限。该决定记录在设计
+分析第7节；本轮没有修改RTL算术、量化参数或声称已实现8 lane/10 tokens/s。
+
+另以K=896、一对一Linear→REQUANT组合核算：阵列要求1.143输出/拍，现有256元素
+INT16 REQUANT夹具为0.281元素/拍，仅约24.6%的需求，差约4.07倍；不是全模型
+减速倍数。FP32三输入FMA在该速率下还需要13.71 byte/拍读取，超过普通64-bit口。
+因此缩放、转换有效流及系数驻留应与PV扩容同步，不能把全部Complex指令的性能
+问题简化为物理FMA不足。
