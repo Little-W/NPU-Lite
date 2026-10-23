@@ -112,6 +112,18 @@ def measure(snapshot: dict, *, axi_width: int, clock_mhz: float) -> dict:
             result["ddr"][f"{direction}_allocated_bus_bytes"] = beats * axi_width // 8
             result["ddr"][f"{direction}_allocated_GB_per_s"] = (
                 beats / total * axi_width / 8 * clock_mhz / 1000)
+    # DMA residency includes copies wholly within L1. It is not a DDR busy
+    # counter, even if the scheduler labels all these commands as DMA work.
+    copy_key = "dma_l1_l1_copy_active_cycles"
+    if copy_key in snapshot:
+        copies = int(snapshot[copy_key])
+        if not 0 <= copies <= total:
+            raise ValueError("L1 copy residency does not fit the observed interval")
+        result["dma_internal"] = {
+            "l1_copy_active_cycles": copies,
+            "l1_copy_fraction_of_total": copies / total,
+            "l1_copy_fraction_of_dma_residency": ratio(copies, dma),
+        }
     if all(k in snapshot for k in COMPLEX_PARTITION):
         result["complex_partition_residual_cycles"] = complex_ - sum(
             int(snapshot[k]) for k in COMPLEX_PARTITION)
@@ -121,6 +133,7 @@ def measure(snapshot: dict, *, axi_width: int, clock_mhz: float) -> dict:
         "Group phase/detail counters are nested; never sum this table as exclusive stages.",
         "PE window counters accumulate at Matrix completion and exclude unfinished commands.",
         "DDR occupancy counts physical beats, not useful payload bytes of narrow CPU transfers.",
+        "DMA L1-to-L1 copies consume local memory service, not DDR payload bandwidth.",
     ]
     return result
 

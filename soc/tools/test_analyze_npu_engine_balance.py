@@ -28,6 +28,17 @@ class EngineBalanceTest(unittest.TestCase):
         self.assertEqual(wide["read_allocated_bus_bytes"], 4 * narrow["read_allocated_bus_bytes"])
         self.assertEqual(wide["read_allocated_GB_per_s"], 1.6)
 
+    def test_l1_copy_residency_is_not_ddr_traffic(self):
+        result = measure(snapshot(dma_l1_l1_copy_active_cycles=40),
+                         axi_width=256, clock_mhz=200)
+        copies = result["dma_internal"]
+        self.assertEqual(copies["l1_copy_fraction_of_total"], 0.4)
+        self.assertEqual(copies["l1_copy_fraction_of_dma_residency"], 0.5)
+        self.assertEqual(result["ddr"]["read_beat_occupancy"], 0.25)
+        with self.assertRaises(ValueError):
+            measure(snapshot(dma_l1_l1_copy_active_cycles=101),
+                    axi_width=256, clock_mhz=200)
+
     def test_invalid_overlap_and_counter_reset_are_rejected(self):
         bad = snapshot()
         bad["matrix_complex_overlap_cycles"] = 41

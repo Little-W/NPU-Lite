@@ -108,3 +108,31 @@ tar SHA-256=`9564d407310784e78652e1440f4041e9d2c2d3873c90f76eae1184927816fd4c`�
 `u_reduce/u_log2e/v2_q_reg`到抽象`s_ready_o`输出，数据延迟0.498ns、时钟偏斜-3.561ns；
 最差hold来自抽象`clear_i`到Horner有效位，数据延迟0.070ns、时钟偏斜+3.670ns。
 实现仍在按既有IO预算修复，未增加时序例外，也未把端口上下文问题当成自动通过。
+
+### 86M周期快照与完整SoC接入任务
+
+固定原L1入口版本到86M周期，快照保存在下文相同日志目录的
+`soc_l1_ingress_86m.snapshot.log`，SHA-256为
+`4f2e435f555af9b7a296eb1e1694b47e3d5a51c4323d48696e679d3acbaad83c`。
+同目录`soc_l1_ingress_86m.balance.json`记录互斥Matrix/Complex分区以及DMA重叠：
+仅Matrix57.71%、仅Complex13.00%、共同活动0.88%、两者均不活动28.41%；DMA活动
+60.83%，DDR读beat占用19.98%。其中L1→L1普通复制24,321,705周期，占全区间28.28%，
+不能解释为外存忙。分析工具补充本地复制分母，远端7项测试通过；未用CPU退休指令
+估算CPU独占周期，也未把未结束prefill当作生成token。
+
+EXP实现提交`1bcc1bb`后，在远端直接同步工程源文件，重新构建独立SoC对话任务：
+`soc_exp_pipeline_chat_20261023_2150`。32路构建、2路仿真、200MHz、NPU/系统AXI256、
+DDR时序开启；32K容量、初始KV全零，三轮输入使用
+`compiler/tests/data/qwen25_open_three_turn_zh.txt`，每轮最多341 token。
+沿用现有远端840,965,568-byte包，SHA-256为
+`ba5dc1c8c9b718d33bc5ae4fe1ec4295ddd7002f56fc1885f7a8d9f29e7e3a0b`，
+没有重新上传模型或装载固定前缀KV。底层图仍为NPU argmax诊断，不能当作官方sampling
+语义验收。当前SoC阵列也仍为128 W4A8 MAC/拍，1024 tile尚未整合。
+
+日志前缀位于远端`/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_timing_20261023/`：
+`soc_exp_pipeline_chat_20261023_2150.stdout`只显示对话界面；`.sim.log`保存UART控制
+记录及性能计数；`.build.log`为构建和进程退出；`.manifest.json`保存完整源SHA与配置，
+并已验证构建前后源文件一致。旧仿真保留，不用重启丢弃其诊断进度。
+21:50实测新进程PID3604458，已出现32K `CHAT_READY`与`INPUT_READY index=0`；
+进度从1M增到2M周期，后者host wall127.726秒，`program_error_status=0`，尚无生成
+回答token。确认启动不等于对话语义或10 tokens/s验收完成。
