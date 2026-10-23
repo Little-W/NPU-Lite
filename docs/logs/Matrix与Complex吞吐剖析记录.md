@@ -136,3 +136,46 @@ DDR时序开启；32K容量、初始KV全零，三轮输入使用
 21:50实测新进程PID3604458，已出现32K `CHAT_READY`与`INPUT_READY index=0`；
 进度从1M增到2M周期，后者host wall127.726秒，`program_error_status=0`，尚无生成
 回答token。确认启动不等于对话语义或10 tokens/s验收完成。
+
+## 2026-10-23：Online 权重连续生成并共享 EXP
+
+新增68行的`npu_complex_math_dispatch`，标量recipe与连续SUB→EXP共用一条EXP。
+数学sequencer可选择外置EXP，默认独立实例仍保留内置流水；生产datapath切换为共享
+调度器。内部选择值13不是ISA opcode，未改变部署包、CPU驱动或量化数学合同。
+Online最大值扫描同步写入128×32 score RAM；扫描后连续生成有效权重，写入独立
+128×32 weight RAM；两者均使用`npu_sync_sdp_ram`并强制BRAM，不复位数据阵列。
+sum、旧分子重缩放、各score的FMA更新和FINAL顺序均不改变。
+
+远端`complex_weight_stream.log`覆盖原EXP黄金数据、完整Complex正常/停顿、输入缓存
+以及Online叶级测试，最终`COMPLEX_WEIGHT_STREAM_ALL_PASS`。工作树（标量ADD复用
+FMA）完整Complex的128-score INT16 INIT/UPDATE/FINAL无停顿为15726/16111/642拍，
+带停顿15787/16182/663；前一版同工作树为28432/28817/642。128项权重的批流253拍，
+INIT内部15723拍中，V完成等待5760、向量prime/issue/wait6400、sum ADD等待2432。
+V预取活跃8320拍与数学部分重叠，不能再加到总周期。
+
+`complex_math_stream_dispatch.log`对1029次连续与标量操作交替、长反压、在途复位
+全部通过；无停顿第一个512项请求跨度512拍，整套1908拍，停顿2668拍。
+`math_weight_dispatch.log`保留全部87项数学参考，通过Sigmoid/SiLU等复合函数检查。
+
+`complex_weight_equivalence.log`只切换`ENABLE_WEIGHT_STREAM`，其他源码与共享双物理
+FMA设置相同。正常和停顿两组均逐字比较3546次L1提交写，以及55项包含status/fault/
+progress的完成记录，全部相同。数据含非均匀FP32 score/V、37/127/128长度、最大值增长、
+INT16符号/指数、半拍对齐和FMA消去。叶级FP32 V读量更大，其长128任务从28109/28491
+降至23819/24201，改善约15%，不冒称所有数据格式都改善44.69%。完整对照在远端
+`/tmp/npu_goal_20261023/weight_equivalence/{0,1}.{normal,stall}.log`。
+
+暂存RTL树`87737d8d997eeaa36dcfd1ce374e11cbcb5971a9`的独立归档SHA-256为
+`d3f8c54cedca41808291a75d85e827750f9cd55389a08063bcaa4c501799f2e3`。
+`complex_weight_indexed.log`从该归档重建公开math-dispatch、完整Complex与输入缓存，
+最终`WEIGHT_INDEXED_ALL_PASS`。它不包含未提交的integer argmax或ADD fabric改变：
+无停顿15726/16100/598，停顿15787/16169/622。两配置INIT相同，说明新路径下分母ADD
+延迟已被V预取覆盖，不能继续按旧EXP recipe的25%差异估算恢复独立ADD的收益。
+随后只给测试数据生成的整数转换补充显式位宽，生产算术与控制不变；最终公开调度测试
+另存`complex_math_stream_dispatch_final.log`。
+
+EXP旧独立OOC进程3590438仍在布线hold修复，不因观察无新行而重启。
+`complex_exp_internal_place.log`读取其布局DCP，内部reg→reg setup最差+1.067ns，
+hold最差-0.345ns；顶层端口的setup/hold仍失败，不能视为200MHz物理通过。
+完整Complex generic综合首次因源表缺失`npu_rtl_pkg`而失败，已补入真实数值诊断包；
+同一200MHz/.2ns、VU13P、2线程重跑为`complex_weight_generic_ooc_v2.log`，保留全部
+通用功能，不使用模型专属裁剪。综合与后续物理时序尚待最终报告。

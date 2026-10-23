@@ -114,6 +114,7 @@ COMPLEX_SRCS := \
 	complex/memory/npu_complex_l1_route_pkg.sv \
 	complex/arithmetic/npu_complex_i32_to_fp32_seq.sv \
 	complex/arithmetic/npu_complex_math_seq.sv \
+	complex/arithmetic/npu_complex_math_dispatch.sv \
 	complex/arithmetic/npu_complex_datapath.sv \
 	complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
 	complex/arithmetic/npu_mixed_fma_pipeline.sv \
@@ -191,7 +192,19 @@ fp32-mul-pipeline:
 		tb/tb_npu_fp32_mul_pipeline.sv
 	$(OBJ_ROOT)/fp32-mul-pipeline/Vtb_npu_fp32_mul_pipeline
 
-.PHONY: complex-exp-pipeline complex-float-fixed-word
+.PHONY: complex-exp-pipeline complex-math-dispatch complex-float-fixed-word
+complex-math-dispatch:
+	mkdir -p $(OBJ_ROOT)/complex-math-dispatch
+	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 --top-module tb_npu_complex_math_dispatch \
+		--Mdir $(OBJ_ROOT)/complex-math-dispatch \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/arithmetic/npu_complex_math_seq_pkg.sv complex/arithmetic/npu_fp32_add_pipeline.sv \
+		$(EXP_SRCS) complex/arithmetic/npu_complex_i32_to_fp32_seq.sv \
+		complex/arithmetic/npu_complex_math_seq.sv complex/arithmetic/npu_complex_math_dispatch.sv \
+		tb/tb_npu_complex_math_dispatch.sv
+	$(OBJ_ROOT)/complex-math-dispatch/Vtb_npu_complex_math_dispatch
+	$(OBJ_ROOT)/complex-math-dispatch/Vtb_npu_complex_math_dispatch +stall
+
 complex-exp-pipeline:
 	mkdir -p $(OBJ_ROOT)/complex-exp-pipeline
 	$(CC) -O3 -std=c11 -ffp-contract=off -fno-fast-math -I$(PROJECT_ROOT)/cmodel/include \
@@ -706,6 +719,7 @@ complex-input-cache:
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/arithmetic/npu_complex_math_seq_pkg.sv complex/arithmetic/npu_fp32_add_pipeline.sv $(EXP_SRCS) \
 		complex/arithmetic/npu_complex_i32_to_fp32_seq.sv complex/arithmetic/npu_complex_math_seq.sv \
+		complex/arithmetic/npu_complex_math_dispatch.sv \
 		complex/arithmetic/npu_complex_datapath.sv tb/tb_npu_complex_input_cache.sv
 	$(OBJ_ROOT)/complex-input-cache/Vtb_npu_complex_input_cache
 
@@ -751,11 +765,12 @@ complex-fp32-mac-stream:
 
 complex-online-softmax-pv:
 	mkdir -p $(OBJ_ROOT)
-	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_online_softmax_pv \
+	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 $(ONLINE_PV_TEST_ARGS) --top-module tb_npu_complex_online_softmax_pv \
 		--Mdir $(OBJ_ROOT)/complex-online-softmax-pv \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/arithmetic/npu_complex_math_seq_pkg.sv complex/arithmetic/npu_fp32_add_pipeline.sv $(EXP_SRCS) \
 		complex/arithmetic/npu_complex_i32_to_fp32_seq.sv complex/arithmetic/npu_complex_math_seq.sv \
+		complex/arithmetic/npu_complex_math_dispatch.sv \
 		complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
 		complex/arithmetic/npu_mixed_fma_pipeline.sv \
 		complex/arithmetic/npu_complex_fma_pair_share.sv \

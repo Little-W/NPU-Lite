@@ -202,7 +202,7 @@ module npu_complex_datapath (
     end
   end
 
-  npu_complex_math_seq u_math_seq (
+  npu_complex_math_dispatch u_math_seq (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .req_valid_i(math_req_valid_i),

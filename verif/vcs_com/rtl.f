@@ -38,6 +38,10 @@
 /home/etc/FPGA/Transformer_NPU/rtl/memory/npu_l1buf.sv
 
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_math_seq_pkg.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_fp32_mul_pipeline.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_exp_reduce_pipeline.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_exp_polynomial_stage.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_exp_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_controller_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/descriptor/npu_complex_desc_decode_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/descriptor/npu_complex_validation_pkg.sv
@@ -50,6 +54,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/memory/npu_complex_mem_request_encode.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_i32_to_fp32_seq.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_math_seq.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_math_dispatch.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_datapath.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_mixed_fma_helpers_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_mixed_fma_pipeline.sv

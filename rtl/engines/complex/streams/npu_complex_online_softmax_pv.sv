@@ -12,7 +12,8 @@
  * and a single outstanding L1 request.
  */
 module npu_complex_online_softmax_pv #(
-  parameter logic [3:0] EXTERNAL_FMA_MASK = 4'b0000
+  parameter logic [3:0] EXTERNAL_FMA_MASK = 4'b0000,
+  parameter bit ENABLE_WEIGHT_STREAM = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -72,6 +73,8 @@ module npu_complex_online_softmax_pv #(
   localparam logic [3:0] MATH_ADD = 4'd8;
   localparam logic [3:0] MATH_SUB = 4'd9;
   localparam logic [3:0] MATH_RECIP = 4'd10;
+  localparam logic [3:0] MATH_WEIGHT =
+      npu_complex_math_seq_pkg::MATH_SUB_EXP_STREAM;
   localparam logic [1:0] ALU_SUB = 2'd1;
   localparam logic [1:0] ALU_MUL = 2'd2;
 
@@ -79,7 +82,8 @@ module npu_complex_online_softmax_pv #(
     ST_IDLE, ST_READ_REQ, ST_READ_RSP, ST_MATH_REQ, ST_MATH_RSP,
     ST_WRITE_REQ, ST_WRITE_RSP, ST_VEC_MUL_PRIME, ST_VEC_MUL_ISSUE,
     ST_VEC_MUL_WAIT, ST_NUM_OUT_PRIME, ST_NUM_OUT_START,
-    ST_MAX_DRAIN, ST_MERGE_MAX, ST_DONE, ST_VALUE_COMMIT, ST_VALUE_WAIT, ST_MATH_DRAIN
+    ST_MAX_DRAIN, ST_MERGE_MAX, ST_DONE, ST_VALUE_COMMIT, ST_VALUE_WAIT, ST_MATH_DRAIN,
+    ST_WEIGHT_PRIME, ST_WEIGHT_STREAM, ST_WEIGHT_USE
   } state_t;
   typedef enum logic [3:0] {
     RD_NONE, RD_MAGIC, RD_MAX, RD_SUM, RD_NUM, RD_SCORE,
@@ -123,6 +127,14 @@ module npu_complex_online_softmax_pv #(
   logic [31:0] score_max_fp32_q;
   logic signed [15:0] score_max_int16_q;
   logic [31:0] score_q, weight_q, recip_q;
+  // 每chunk暂存最多128项score和权重，使用标准同步BRAM，不清空数据阵列。
+  logic [7:0] weight_issue_q,weight_retire_q;
+  logic [31:0] score_buffer_rdata,weight_buffer_rdata;
+  wire weight_pass=ENABLE_WEIGHT_STREAM && state_q==ST_WEIGHT_STREAM;
+  wire weight_issue=weight_pass && math_req_valid_o && math_req_ready_i;
+  wire weight_retire=weight_pass && math_rsp_valid_i && math_rsp_ready_o;
+  wire weight_read=ENABLE_WEIGHT_STREAM && state_q==ST_READ_REQ &&
+      read_kind_q==RD_LANE_SCORE;
   logic [31:0] old_scale_q;
   logic old_rescale_q;
   logic final_scale_q;
@@ -296,7 +308,7 @@ module npu_complex_online_softmax_pv #(
       (cache_response_q || response_fire)) || value_response_event;
   wire num_cache_hit = num_cache_valid_q && num_read_kind &&
       num_cache_beat_q == read_addr[20:3];
-  wire request_cache_hit = score_cache_hit || num_cache_hit;
+  wire request_cache_hit = !weight_read && (score_cache_hit || num_cache_hit);
   wire [31:0] response_raw_value = response_byte_offset_q[2] ? l1_rsp_rdata_i[63:32] :
                                                          l1_rsp_rdata_i[31:0];
   wire [31:0] response_value = cache_response_q
@@ -316,6 +328,24 @@ module npu_complex_online_softmax_pv #(
       ? int16_to_fp32_scaled(chunk_max_i16_q,
                              {2'd0, score_exponent_q}, 1'b0)
       : chunk_max_q;
+
+  if(ENABLE_WEIGHT_STREAM) begin:g_weight_buffer
+    npu_sync_sdp_ram #(.WIDTH(32),.DEPTH(128),.BLOCK_RAM(1'b1)) u_score (
+      .clk_i,.write_valid_i(read_response_event && read_kind_q==RD_SCORE &&
+          (cache_response_q || l1_rsp_status_i==0)),
+      .write_addr_i(index_q[6:0]),.write_data_i(response_value),
+      .read_valid_i(state_q==ST_WEIGHT_PRIME ||
+          (weight_issue && weight_issue_q+1'b1<valid_length_q)),
+      .read_addr_i(state_q==ST_WEIGHT_PRIME ? 7'd0 : weight_issue_q[6:0]+7'd1),
+      .read_data_o(score_buffer_rdata));
+    npu_sync_sdp_ram #(.WIDTH(32),.DEPTH(128),.BLOCK_RAM(1'b1)) u_weight (
+      .clk_i,.write_valid_i(weight_retire),.write_addr_i(weight_retire_q[6:0]),
+      .write_data_i(math_result_i),.read_valid_i(weight_read),
+      .read_addr_i(index_q[6:0]),.read_data_o(weight_buffer_rdata));
+  end else begin:g_scalar_weight
+    assign score_buffer_rdata=32'd0;
+    assign weight_buffer_rdata=32'd0;
+  end
 
   // Gather all elements of a returned physical beat into the four existing
   // banks. Head/tail beats may start halfway through the 64-element row.
@@ -443,7 +473,7 @@ module npu_complex_online_softmax_pv #(
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_addr_q;
   assign done_progress_o = progress_q;
-  assign l1_req_valid_o = (state_q == ST_READ_REQ && !request_cache_hit) ||
+  assign l1_req_valid_o = (state_q == ST_READ_REQ && !request_cache_hit && !weight_read) ||
                           state_q == ST_WRITE_REQ ||
                           (value_prefetch_q && value_stage_q == VALUE_REQ);
   assign l1_req_write_o = state_q == ST_WRITE_REQ;
@@ -475,11 +505,12 @@ module npu_complex_online_softmax_pv #(
     endcase
   end
 
-  assign math_req_valid_o = state_q == ST_MATH_REQ;
-  assign math_rsp_ready_o = state_q == ST_MATH_RSP || state_q == ST_MATH_DRAIN;
-  assign math_operation_o = math_operation;
-  assign math_operand0_o = math_operand0;
-  assign math_operand1_o = math_operand1;
+  assign math_req_valid_o = state_q == ST_MATH_REQ ||
+      (weight_pass && weight_issue_q<valid_length_q);
+  assign math_rsp_ready_o = state_q == ST_MATH_RSP || state_q == ST_MATH_DRAIN || weight_pass;
+  assign math_operation_o = weight_pass ? MATH_WEIGHT : math_operation;
+  assign math_operand0_o = weight_pass ? score_buffer_rdata : math_operand0;
+  assign math_operand1_o = weight_pass ? merged_max_q : math_operand1;
 
   genvar vec_lane;
   generate
@@ -538,6 +569,7 @@ module npu_complex_online_softmax_pv #(
       score_max_valid_q <= 1'b0; score_max_i16_q <= 1'b0;
       score_max_fp32_q <= 32'd0; score_max_int16_q <= -16'sd32768;
       score_q <= 0; weight_q <= 0;
+      weight_issue_q<=0;weight_retire_q<=0;
       old_scale_q <= 0;
       old_rescale_q <= 1'b0; final_scale_q <= 1'b0; recip_q <= 0;
       math_result_q <= 0; magic_response_q <= 0;
@@ -587,6 +619,7 @@ module npu_complex_online_softmax_pv #(
         running_max_q <= 32'hff80_0000; running_sum_q <= 0; old_scale_q <= 0;
         old_rescale_q <= 1'b0; final_scale_q <= 1'b0;
         progress_q <= 0;
+        weight_issue_q<=0;weight_retire_q<=0;
         read_kind_q <= stats_mode_i == 2 ? RD_MAGIC :
                        stats_mode_i == 1 ? RD_MAGIC : RD_SCORE;
         lane_num_valid_q <= 64'd0;
@@ -632,6 +665,13 @@ module npu_complex_online_softmax_pv #(
         end else if (state_q == ST_READ_REQ && request_fire) begin
           response_byte_offset_q <= read_addr[2:0];
           state_q <= ST_READ_RSP;
+        end
+        if(weight_read) state_q<=ST_WEIGHT_USE;
+        if(state_q==ST_WEIGHT_USE) begin
+          weight_q<=weight_buffer_rdata;math_result_q<=weight_buffer_rdata;
+          math_context_q<=MC_SUM_ADD;state_q<=ST_MATH_REQ;
+          lane_q<=0;read_kind_q<=RD_VALUE;
+          value_prefetch_q<=1'b1;value_stage_q<=VALUE_REQ;
         end
         if (state_q == ST_WRITE_REQ && request_fire) state_q <= ST_WRITE_RSP;
 
@@ -768,7 +808,9 @@ module npu_complex_online_softmax_pv #(
         if (state_q == ST_MERGE_MAX) begin
           merged_max_q <= fp32_less_than_local(running_max_q, chunk_max_value_q)
               ? chunk_max_value_q : running_max_q;
-          if (mode_q == 0 || running_sum_q == 0) begin
+          if(ENABLE_WEIGHT_STREAM) begin
+            weight_issue_q<=0;weight_retire_q<=0;state_q<=ST_WEIGHT_PRIME;
+          end else if (mode_q == 0 || running_sum_q == 0) begin
             lane_q <= 0;
             index_q <= 0;
             old_scale_q <= 32'h3f80_0000;
@@ -777,6 +819,17 @@ module npu_complex_online_softmax_pv #(
           end else begin
             math_context_q <= MC_OLD_DIFF;
             state_q <= ST_MATH_REQ;
+          end
+        end
+        if(state_q==ST_WEIGHT_PRIME) state_q<=ST_WEIGHT_STREAM;
+        if(weight_issue) weight_issue_q<=weight_issue_q+1'b1;
+        if(weight_retire) begin
+          weight_retire_q<=weight_retire_q+1'b1;
+          if(weight_retire_q+1'b1==valid_length_q) begin
+            if(mode_q==0 || running_sum_q==0) begin
+              lane_q<=0;index_q<=0;old_scale_q<=32'h3f80_0000;
+              read_kind_q<=RD_LANE_SCORE;state_q<=ST_READ_REQ;
+            end else begin math_context_q<=MC_OLD_DIFF;state_q<=ST_MATH_REQ;end
           end
         end
         if (state_q == ST_MATH_RSP && math_rsp_valid) begin

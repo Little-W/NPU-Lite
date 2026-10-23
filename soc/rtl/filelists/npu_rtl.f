@@ -119,6 +119,7 @@ rtl/engines/complex/control/npu_complex_task_router.sv
 rtl/engines/complex/memory/npu_complex_l1_fabric.sv
 rtl/engines/complex/npu_complex_engine.sv
 rtl/engines/complex/arithmetic/npu_complex_math_seq.sv
+rtl/engines/complex/arithmetic/npu_complex_math_dispatch.sv
 rtl/engines/dma/datapath/npu_dma_address_pkg.sv
 rtl/engines/dma/datapath/npu_dma_l1_copy_pipeline.sv
 rtl/engines/dma/control/npu_dma_controller.sv

@@ -8,7 +8,8 @@
  */
 module npu_complex_math_seq #(
   // 保留原微程序作差分参考；正式EXP使用同近似、逐步RNE的有效流。
-  parameter bit ENABLE_EXP_PIPELINE=1'b1
+  parameter bit ENABLE_EXP_PIPELINE=1'b1,
+  parameter bit EXTERNAL_EXP_PIPELINE=1'b0
 ) (
   input  logic        clk_i,
   input  logic        reset_n,
@@ -30,7 +31,12 @@ module npu_complex_math_seq #(
   output logic [31:0] alu_operand1_o,
   input  logic        alu_rsp_valid_i,
   output logic        alu_rsp_ready_o,
-  input  logic [31:0] alu_rsp_result_i
+  input  logic [31:0] alu_rsp_result_i,
+  // 可由上一级调度器共享同一EXP流水；普通独立实例仍使用内置流水。
+  output logic exp_req_valid_o, input logic exp_req_ready_i,
+  output logic [31:0] exp_operand_o,
+  input logic exp_rsp_valid_i, output logic exp_rsp_ready_o,
+  input logic [31:0] exp_result_i
 );
 
   import npu_engine_pkg::*;
@@ -79,7 +85,14 @@ module npu_complex_math_seq #(
   logic [31:0] i2f_result;
   logic exp_req_ready,exp_rsp_valid;
   logic [31:0] exp_result;
-  generate if(ENABLE_EXP_PIPELINE) begin:g_exp_pipeline
+  assign exp_req_valid_o=state_q==ST_EXP_PIPE_REQ;
+  assign exp_operand_o=x_q;
+  assign exp_rsp_ready_o=state_q==ST_EXP_PIPE_RSP;
+  generate if(EXTERNAL_EXP_PIPELINE) begin:g_external_exp
+    assign exp_req_ready=exp_req_ready_i;
+    assign exp_rsp_valid=exp_rsp_valid_i;
+    assign exp_result=exp_result_i;
+  end else if(ENABLE_EXP_PIPELINE) begin:g_exp_pipeline
     npu_complex_exp_pipeline #(.TAG_WIDTH(1)) u_exp(
       .clk_i,.reset_n,.clear_i(state_q==ST_IDLE),
       .s_valid_i(state_q==ST_EXP_PIPE_REQ),.s_ready_o(exp_req_ready),

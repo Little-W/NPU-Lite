@@ -599,6 +599,7 @@ math-reference-test:
 		common/npu_sync_sdp_ram.sv common/npu_sync_fifo.sv \
 		engines/complex/arithmetic/npu_complex_i32_to_fp32_seq.sv \
 		engines/complex/arithmetic/npu_complex_math_seq.sv \
+		engines/complex/arithmetic/npu_complex_math_dispatch.sv \
 		tb/tb_npu_math_reference.sv
 	mkdir -p $(BUILD_DIR)/math_reference
 	cp -a $(GEN_DIR)/math_reference/. $(BUILD_DIR)/math_reference/

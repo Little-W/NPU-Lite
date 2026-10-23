@@ -13,6 +13,8 @@ package npu_complex_math_seq_pkg;
   localparam logic [3:0] MATH_RECIP    = 4'd10;
   localparam logic [3:0] MATH_I2F_MUL  = 4'd11;
   localparam logic [3:0] MATH_DIV_APRX = 4'd12;
+  // Complex内部流接口；不是ISA opcode。先逐步RNE减去共同最大值，再计算EXP。
+  localparam logic [3:0] MATH_SUB_EXP_STREAM = 4'd13;
 
   localparam logic [1:0] ALU_ADD = 2'd0;
   localparam logic [1:0] ALU_SUB = 2'd1;

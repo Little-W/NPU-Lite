@@ -24,6 +24,7 @@ set_param general.maxThreads $jobs
 file mkdir $build_dir
 
 set sources [list \
+  $root/rtl/npu_rtl_pkg.sv \
   $root/rtl/engines/npu_engine_pkg.sv \
   $root/rtl/common/npu_sync_sdp_ram.sv \
   $root/rtl/common/npu_byte_lookup_table.sv \
@@ -47,6 +48,7 @@ set sources [list \
   $root/rtl/engines/complex/memory/npu_complex_mem_request_encode.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_i32_to_fp32_seq.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_math_seq.sv \
+  $root/rtl/engines/complex/arithmetic/npu_complex_math_dispatch.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_datapath.sv \
   $root/rtl/engines/complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
   $root/rtl/engines/complex/arithmetic/npu_mixed_fma_pipeline.sv \

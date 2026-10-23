@@ -11,19 +11,19 @@ module npu_complex_online_pipeline_monitor (
   input wire math_req_valid_o, math_req_ready_i,
   input wire l1_req_valid_o, l1_req_ready_i, l1_req_write_o
 );
-  integer state_cycles [0:17];
+  integer state_cycles [0:20];
   integer math_wait_cycles [0:9];
   integer total, vector_elements, math_requests, reads, writes, prefetch_cycles;
   logic active;
   always @(posedge clk_i) begin
     if (!reset_n || task_start) begin
-      for (integer s=0; s<18; s++) state_cycles[s]=0;
+      for (integer s=0; s<21; s++) state_cycles[s]=0;
       for (integer s=0; s<10; s++) math_wait_cycles[s]=0;
       total=0; vector_elements=0; math_requests=0;
       reads=0; writes=0; prefetch_cycles=0;
       active=reset_n && task_start;
     end else if (active) begin
-      if (state_q>=18) $fatal(1,"Online PV monitor state definition is stale");
+      if (state_q>=21) $fatal(1,"Online PV monitor state definition is stale");
       state_cycles[state_q]++;
       if (state_q==4) begin
         if (math_context_q>=10) $fatal(1,"Online PV math context definition is stale");
@@ -37,13 +37,13 @@ module npu_complex_online_pipeline_monitor (
       end
       if (value_prefetch_q) prefetch_cycles++;
       if (done_valid_o && done_ready_i) begin
-        $display("ONLINE_PV_STATE_PROFILE mode=%0d length=%0d valid_length=%0d total=%0d read_req=%0d read_rsp=%0d math_req=%0d math_rsp=%0d write_req=%0d write_rsp=%0d vector_prime=%0d vector_issue=%0d vector_wait=%0d output_prime=%0d output_start=%0d max_drain=%0d merge_max=%0d done=%0d value_commit=%0d value_wait=%0d math_drain=%0d vector_elements=%0d scalar_math_requests=%0d l1_reads=%0d l1_writes=%0d concurrent_prefetch_cycles=%0d",
+        $display("ONLINE_PV_STATE_PROFILE mode=%0d length=%0d valid_length=%0d total=%0d read_req=%0d read_rsp=%0d math_req=%0d math_rsp=%0d write_req=%0d write_rsp=%0d vector_prime=%0d vector_issue=%0d vector_wait=%0d output_prime=%0d output_start=%0d max_drain=%0d merge_max=%0d done=%0d value_commit=%0d value_wait=%0d math_drain=%0d weight_prime=%0d weight_stream=%0d weight_use=%0d vector_elements=%0d math_requests=%0d l1_reads=%0d l1_writes=%0d concurrent_prefetch_cycles=%0d",
           mode_q,length_i,valid_length_q,total,
           state_cycles[1],state_cycles[2],state_cycles[3],state_cycles[4],
           state_cycles[5],state_cycles[6],state_cycles[7],state_cycles[8],
           state_cycles[9],state_cycles[10],state_cycles[11],state_cycles[12],
           state_cycles[13],state_cycles[14],state_cycles[15],state_cycles[16],
-          state_cycles[17],vector_elements,math_requests,reads,writes,prefetch_cycles);
+          state_cycles[17],state_cycles[18],state_cycles[19],state_cycles[20],vector_elements,math_requests,reads,writes,prefetch_cycles);
         $display("ONLINE_PV_MATH_PROFILE mode=%0d valid_length=%0d exp_wait=%0d sub_wait=%0d sum_add_wait=%0d sum_scale_wait=%0d reciprocal_wait=%0d unclassified_wait=%0d",
           mode_q,valid_length_q,
           math_wait_cycles[2]+math_wait_cycles[4]+math_wait_cycles[7],

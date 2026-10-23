@@ -104,6 +104,7 @@ rtl_snapshot/engines/context/npu_mv_bypass_cache.sv
 rtl_snapshot/engines/context/npu_mv_memory_path.sv
 rtl_snapshot/engines/context/npu_matrix_vector_engine.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_math_seq.sv
+rtl_snapshot/engines/complex/arithmetic/npu_complex_math_dispatch.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_math_request_decode.sv
 rtl_snapshot/engines/complex/descriptor/npu_complex_desc_decode.sv
 rtl_snapshot/engines/complex/memory/npu_complex_mem_request_encode.sv

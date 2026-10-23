@@ -1,4 +1,7 @@
-module tb_npu_complex_online_softmax_pv #(parameter bit SHARED_FMA = 1'b0);
+module tb_npu_complex_online_softmax_pv #(
+  parameter bit SHARED_FMA = 1'b0,
+  parameter bit WEIGHT_STREAM = 1'b1
+);
   import npu_engine_pkg::*;
   // Literal independent IEEE-754 oracles, not DUT conversion helpers.
   localparam logic signed [15:0] INTAKE_CODES [0:7] = '{16'h0000,16'h0001,16'hffff,16'h7fff,16'h8000,16'h000f,16'hff01,16'h1000};
@@ -86,10 +89,30 @@ module tb_npu_complex_online_softmax_pv #(parameter bit SHARED_FMA = 1'b0);
   integer launch_reads;
   integer launch_math_cycles;
   integer launch_read_cycles;
+  logic [63:0] write_digest;
+  integer write_count;
+  always @(posedge clk) begin
+    if(!reset_n || (task_valid && task_ready))begin
+      write_digest=64'hcbf29ce484222325;write_count=0;
+    end else begin
+      if(req_valid && req_ready && req_write)begin
+        if($test$plusargs("trace-writes"))
+          $display("ONLINE_PV_RETIRE_WORD addr=%h data=%h strb=%h",req_addr,req_wdata,req_wstrb);
+        write_digest=(write_digest ^ {44'd0,req_addr})*64'h100000001b3;
+        write_digest=(write_digest ^ req_wdata)*64'h100000001b3;
+        write_digest=(write_digest ^ {56'd0,req_wstrb})*64'h100000001b3;
+        write_count++;
+      end
+      if(done_valid && done_ready)
+        $display("ONLINE_PV_RETIRE_DIGEST mode=%0d length=%0d valid=%0d int16=%0d status=%0d fault=%h progress=%0d writes=%0d digest=%h",
+          stats_mode,length,valid_length,int16_mode,done_status,done_fault_addr,done_progress,write_count,write_digest);
+    end
+  end
 
   logic [3:0] ext_req_ready, ext_rsp_valid;
   npu_complex_online_softmax_pv #(
-    .EXTERNAL_FMA_MASK(SHARED_FMA ? 4'b1111 : 4'b0000)
+    .EXTERNAL_FMA_MASK(SHARED_FMA ? 4'b1111 : 4'b0000),
+    .ENABLE_WEIGHT_STREAM(WEIGHT_STREAM)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
@@ -160,7 +183,7 @@ module tb_npu_complex_online_softmax_pv #(parameter bit SHARED_FMA = 1'b0);
     assign unused_ext_fma_rsp_tag='0;
   end endgenerate
 
-  npu_complex_math_seq shared_math_seq (
+  npu_complex_math_dispatch shared_math_seq (
     .clk_i(clk), .reset_n(reset_n),
     .req_valid_i(math_req_valid), .req_ready_o(math_req_ready),
     .operation_i(math_operation), .operand0_i(math_operand0),
@@ -421,6 +444,24 @@ module tb_npu_complex_online_softmax_pv #(parameter bit SHARED_FMA = 1'b0);
     launch(2'd2);
     if (get32('hd010) != 32'h3f80_0000)
       $fatal(1, "128-score normalized PV output mismatch: %h", get32('hd010));
+
+    // 有限非均匀score/V、增长的chunk最大值和非整块尾部；A/B逐字比较所有提交写。
+    reset_online_state();int16_mode=0;src0_base=20'h1000;src1_base=20'h2000;dst_base=20'hd000;
+    for(integer chunk=0;chunk<3;chunk++)begin
+      length=128;valid_length=chunk==0 ? 37 : chunk==1 ? 127 : 128;
+      for(integer row=0;row<128;row++)begin
+        put32('h1000+row*4,fp32_mul(fp32_from_int(64'($signed((row*37%79)-39+chunk*16))),32'h3e000000));
+        for(integer lane=0;lane<64;lane++)
+          put32('h2000+row*256+lane*4,
+            fp32_mul(fp32_from_int(64'($signed(((row*17+lane*29+chunk)%113)-56))),32'h3d800000));
+      end
+      launch(chunk==0 ? 2'd0 : 2'd1);
+    end
+    launch(2'd2);
+    for(integer lane=0;lane<64;lane++)
+      if(fp32_is_nan(get32('hd010+lane*4)) || fp32_is_inf(get32('hd010+lane*4)))
+        $fatal(1,"nonuniform PV output is not finite lane=%0d",lane);
+    $display("ONLINE_PV_NONUNIFORM_CHUNKS_PASS");
 
     // A single score has exact unit probability. Alternate value lanes to
     // check every 4-lane gather/compute/store position independently.

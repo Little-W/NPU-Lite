@@ -25,7 +25,7 @@ module tb_npu_math_reference;
   logic unused_add_tag, unused_mul_tag;
   wire use_mul = alu_operation == 2'd2;
 
-  npu_complex_math_seq u_dut (
+  npu_complex_math_dispatch u_dut (
     .clk_i(clk_q),
     .reset_n(reset_n),
     .req_valid_i(req_valid),
