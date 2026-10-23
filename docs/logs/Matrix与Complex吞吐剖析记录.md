@@ -664,3 +664,41 @@ RTL增加请求反压期间A/B/C/tag稳定断言。主Online模块943条非空�
 日志均位于远端 `.work/logs/vu13p_timing_20261023/`。上一OOC和真实prefill任务确认
 仍存活，未因无回答或观察超时重启。本轮独立寄存上下文200MHz物理任务另行启动，
 日志 `complex_continuous_registered_impl.log`；功能门禁通过不代表物理时序已通过。
+
+### 连续换行的故障位置扩展与整机接入
+
+扩展故障位置到预取第1/2行的首、中、末beat，尤其覆盖已直接衔接到下一行后再
+发生错误；每次均检查L1/数学/FMA全部排空及原始故障地址，并在不复位的情况下
+执行INIT/FINAL验证恢复。`pv_continuous_fault_positions.log` 正常/反压分别
+**138项完成、8484个写回字**全部同源逐字一致，周期回退列表均为空。归档基线
+`11758b6`、仅增加TB门禁，SHA-256为
+`a80fdbff27abb016fa407d6b88790b884f33d98466d378835018509bb8cf5689`；DUT摘要仍为
+`b9a1b2066ef670d77eab9a139678fa6e19ee786b3fb5323d1fc12f21fa5899d8`。
+
+最新整机前缀为 `soc_continuous_pv_prefill_chat_20261024_0209`，监督PID3707900、
+实际模拟器PID **3708898**。02:13:52实际进入运行；32路远端构建耗时约70.52s，
+源码659项的构建前后摘要检查通过。200MHz/双侧256-bit/DDR时序/32K容量、2线程、
+零初始KV、真实ChatML prefill、三轮中文、每轮341生成token不变，复用原安全
+prefill包SHA `9644e5160c2f2de5eb29f3a9c758e34804ecc56eade1bf72d203dfb5eab60ba1`。
+300万周期时错误0、处理5343条指令，但仍在首个prefill位置，没有回答token。
+该图仍为argmax诊断，官方sampling及完整长对话语义/速度验收尚未完成。
+
+远端日志目录 `/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_timing_20261023/`：
+
+- `soc_continuous_pv_prefill_chat_20261024_0209.stdout`：对话UI及解码后的UART文字；
+- `soc_continuous_pv_prefill_chat_20261024_0209.sim.log`：原始UART与周期/引擎遥测；
+- 同前缀 `.build.log` / `.manifest.json`：构建记录、源码/模型摘要与仿真配置。
+
+首次源码传输SSH终止，导致第一次尝试缺少临时运行脚本而未启动；确认该失败后
+以压缩rsync重传、检查文件和源表依赖存在，才启动上述新进程。旧SoC任务没有被
+终止或重置。当前连续行OOC实际PID **3706273**，独立冻结干净源码、200MHz、
+5ns/.2ns、1ns输出预算、2线程、通用算子，已完成lint并进入综合时序优化；上一
+寄存上下文PID3699992已进入布局。两者均尚无最终路由setup/hold通过结论。
+
+下一瓶颈的静态IR审计区分了搬运与类型转换：安全prefill前缀内有1248条
+INT16→INT32和1248条INT32→INT16的COPY_1D，各处理304128元素；另有240条
+同类型INT8复制、7584元素，无源/目标同基址的明显空复制。它们全部位于Transformer
+主体而非LM-head。现有L1流水COPY准入要求同dtype，因此这些拓宽/收窄只能走普通
+逐元素控制；不能把L1复制驻留全部解释为重复DDR读取。静态条数不是精确周期或
+动态循环次数，仍需按指令归属测量；后续优先评估类型转换流水或消除相邻算子间
+不必要的中间格式，保持截断/饱和和量化数学合同，不盲目增加PE。

@@ -71,10 +71,11 @@ module tb_npu_complex_online_softmax_pv #(
   logic [2:0] rsp_status, memory_rsp_status;
   logic inject_fault, fault_pending;
   integer fault_row=0;
+  integer fault_byte_offset=0;
   logic hold_on_fault=0;
   integer hold_vector_cycles=0;
   wire [19:0] fault_target=src1_base+
-      (int16_mode ? 20'(fault_row*128) : 20'(fault_row*256));
+      (int16_mode ? 20'(fault_row*128) : 20'(fault_row*256))+20'(fault_byte_offset);
   always @(posedge clk)
     if(!reset_n)hold_vector_cycles<=0;
     else if(inject_fault && hold_on_fault && req_valid && req_ready && req_addr==fault_target)
@@ -692,6 +693,25 @@ module tb_npu_complex_online_softmax_pv #(
       assert(get32('h8010+lane*4)==32'h3f800000)
         else $fatal(1,"cancelled background SUM contaminated next task");
     $display("ONLINE_UNACCEPTED_SUM_FAULT_IDLE_RECOVERY_PASS");
+
+    // 错误也覆盖直接换行后的下一预取行，以及中间/最后beat；必须排空后恢复。
+    for(integer failing_row=1;failing_row<=2;failing_row++)begin
+      for(integer fault_position=0;fault_position<3;fault_position++)begin
+        reset_online_state();fault_row=failing_row;
+        fault_byte_offset=fault_position==0 ? 0 : fault_position==1 ? 64 : 120;
+        inject_fault=1;hold_on_fault=1;hold_sum_response=1;
+        expected_status=NPU_STATUS_BUS_DECERR;launch(2'd0);
+        assert(l1.count_q==0 && dut.vector_pending_q==0 && math_accepted==math_retired &&
+            done_fault_addr==48'(32'h2000+failing_row*128+fault_byte_offset) && done_progress==0)
+          else $fatal(1,"continuous fault did not drain row=%0d offset=%0d",failing_row,fault_byte_offset);
+        inject_fault=0;hold_on_fault=0;hold_sum_response=0;fault_row=0;fault_byte_offset=0;
+        expected_status=NPU_STATUS_SUCCESS;launch(2'd0);launch(2'd2);
+        for(integer lane=0;lane<64;lane++)
+          assert(get32('h8010+lane*4)==32'h3f800000)
+            else $fatal(1,"continuous fault contaminated following task");
+      end
+    end
+    $display("ONLINE_CONTINUOUS_FAULT_POSITION_RECOVERY_PASS");
 
     // Independent libm fmaf oracle: exp(-0.25)=0x3f475f7d in the math recipe.
     // A separate rounded MUL followed by ADD gives zero; a true FMA preserves the residual.
