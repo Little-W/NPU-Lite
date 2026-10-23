@@ -240,10 +240,9 @@ if {$implement} {
   set fd [open $build_dir/route_status_post_route.rpt w]
   puts $fd $route_report
   close $fd
-  set route_errors -1
-  set route_gaps -1
-  regexp {# of nets with routing errors[. ]*:[[:space:]]*([0-9]+)} $route_report _ route_errors
-  regexp {# of nets with explicit gaps[. ]*:[[:space:]]*([0-9]+)} $route_report _ route_gaps
+  set route_metrics [npu_ooc_parse_route_status $route_report]
+  set route_errors [dict get $route_metrics errors]
+  set route_gaps [dict get $route_metrics explicit_gaps]
   report_utilization -file $build_dir/utilization_post_route.rpt
   report_timing_summary -delay_type min_max -report_unconstrained -file $build_dir/timing_post_route.rpt
   set metrics [dict create]

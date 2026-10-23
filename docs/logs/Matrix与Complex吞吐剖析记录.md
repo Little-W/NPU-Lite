@@ -1115,3 +1115,22 @@ V6独立叶通过，但完整核长行出现completion timeout，没有接受为
 双路14,207,760拍、71.0388ms，降低39.06%。不含QK、Matrix、DMA及其他Complex，
 仍不是整模型10 token/s证据。数值运算与ISA未变，CPU/CModel的数学参考无需
 另换算法；其当前粗粒度周期模型不用于认证该RTL吞吐。
+
+### 完整物理 hold 闭合与 route 报告校验
+
+保留算术寄存边界版本的完整通用核物理任务已终止：5ns、0.2ns uncertainty、
+真实时钟/IO父上下文、SLR0，post-route hold最差`+0.010ns`、THS=0、失败端点0。
+setup仍为`-1.208ns`、TNS=-140.291ns、670端点，整体依然FAIL。进一步分类为
+76项父输出、417项核内、177项其他边界；核内最差`-0.325ns`，从task_router的
+descriptor length bit4（desc_route[548]）到标量控制器state寄存器，路径16级，
+其中路由3.414ns、约69.87%。不能把全部setup归为核验壳或将hold通过宣称为
+整个200MHz时序通过。日志 `complex_all_register_boundaries_impl.log`、
+`complex_all_boundaries_setup_audit.log`，此版本还不包含后续四路/连续chunk修改。
+
+同一实际route报告列出106297条routable nets、106297条fully routed nets、
+routing errors=0；零缺口时Vivado省略explicit gaps行。原解析器把省略读作-1，
+造成额外的“未知缺口”错误。新增`npu_ooc_parse_route_status`：仅在两项总数齐全
+相等且routing errors为0时推断零缺口，部分/缺失报告仍未知，显式非零缺口及
+routing error仍失败。未修改冻结报告、时钟或任何例外，setup失败结论不变。
+远端 `ooc_route_status_parse_test.log` 覆盖完整/部分/缺失/显式缺口/路由错误、
+原setup/hold拒绝门禁及两种生产OOC脚本综合前时钟/器件/指令配置，全部通过。

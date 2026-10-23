@@ -80,6 +80,22 @@ foreach value {SLR4 SLR-1 all {SLR0;exit}} {
 unset ::env(NPU_OOC_PARTPIN_SLR)
 puts "PASS: OOC port context is optional and rejects invalid regions"
 
+set full_report {
+  # of routable nets..................... : 106297 :
+  # of fully routed nets................. : 106297 :
+  # of nets with routing errors.......... : 0 :
+}
+require {[dict get [npu_ooc_parse_route_status $full_report] explicit_gaps]==0} "fully routed report omitted gaps"
+set partial_report [string map {106297 106298} $full_report]
+set partial_report [string replace $partial_report \
+  [string first {fully routed nets} $partial_report] end {fully routed nets : 106297 :
+  # of nets with routing errors : 0 :}]
+require {[dict get [npu_ooc_parse_route_status $partial_report] explicit_gaps]==-1} "partial routing was accepted"
+require {[dict get [npu_ooc_parse_route_status "$full_report\n# of nets with explicit gaps : 1 :"] explicit_gaps]==1} "explicit gap was hidden"
+require {[dict get [npu_ooc_parse_route_status {# of nets with routing errors : 0 :}] explicit_gaps]==-1} "missing routing counts were accepted"
+require {[dict get [npu_ooc_parse_route_status [string map {{errors.......... : 0} {errors.......... : 1}} $full_report]] explicit_gaps]==-1} "routing errors were hidden"
+puts "PASS: route status requires complete routing evidence when gaps are omitted"
+
 # Parse the production scripts with Vivado commands recorded instead of run.
 # This verifies both scripts use the same pre-synthesis XDC and directive.
 foreach command {set_param create_project read_verilog opt_design report_utilization report_timing_summary report_timing write_checkpoint close_project} {

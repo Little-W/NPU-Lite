@@ -102,3 +102,23 @@ proc npu_ooc_axi_data_width {} {
   if {$width ni {64 128 256}} {error "NPU_OOC_AXI_DATA_W must be 64, 128 or 256"}
   return $width
 }
+
+# Vivado在全布线时可能省略explicit gaps一行。只有routable/fully routed总数
+# 齐全且相等、routing errors为0时才可证明零缺口；缺失/部分报告仍返回未知。
+proc npu_ooc_parse_route_status {report} {
+  set result [dict create errors -1 explicit_gaps -1 routable -1 fully_routed -1]
+  foreach {key pattern} {
+    errors {# of nets with routing errors[. ]*:[[:space:]]*([0-9]+)}
+    explicit_gaps {# of nets with explicit gaps[. ]*:[[:space:]]*([0-9]+)}
+    routable {# of routable nets[. ]*:[[:space:]]*([0-9]+)}
+    fully_routed {# of fully routed nets[. ]*:[[:space:]]*([0-9]+)}
+  } {
+    if {[regexp -nocase $pattern $report _ value]} {dict set result $key $value}
+  }
+  if {[dict get $result explicit_gaps]==-1 && [dict get $result errors]==0 &&
+      [dict get $result routable]>=0 &&
+      [dict get $result routable]==[dict get $result fully_routed]} {
+    dict set result explicit_gaps 0
+  }
+  return $result
+}
