@@ -179,3 +179,27 @@ hold最差-0.345ns；顶层端口的setup/hold仍失败，不能视为200MHz物�
 完整Complex generic综合首次因源表缺失`npu_rtl_pkg`而失败，已补入真实数值诊断包；
 同一200MHz/.2ns、VU13P、2线程重跑为`complex_weight_generic_ooc_v2.log`，保留全部
 通用功能，不使用模型专属裁剪。综合与后续物理时序尚待最终报告。
+
+### 共享权重流版本的SoC任务
+
+功能优化提交`cdbbdc8`后，远端新增`run_soc_weight_stream_chat.sh`独立任务：监督进程
+3616121、实际仿真3617054，22:18:12开始运行；32路构建、2线程仿真、200MHz、256-bit
+NPU/系统AXI、DDR时序、32K容量、全零初始KV及相同三轮中文输入。源SHA已验证构建
+前后稳定，底层包保持上述SHA，不重发模型，不启用固定前缀缓存。
+
+远端日志目录仍为`/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_timing_20261023/`，
+前缀`soc_weight_stream_chat_20261023_2220`：`.stdout`为对话UI、`.sim.log`为UART及
+性能计数、`.build.log`为构建/退出、`.manifest.json`为完整配置与源身份。已看到
+32K `CHAT_READY`和真实`INPUT_READY index=0`，3M→4M周期推进；4M时host wall278.234s、
+`program_error_status=0`。尚未生成回答token，图仍为argmax诊断，不能宣称长对话或
+10 tokens/s已经通过。旧仿真均保留。
+
+为排查独立EXP的端口hold扇出，新增仅在`.work`的clear入口寄存候选：保持5ns/.2ns/
+1ns IO及相同tag宽度，不放宽约束；flush期间停止接受/发布载荷，内部clear由寄存器
+驱动。65,569个CModel/RTL逐位样例及反压/在途clear通过，日志
+`exp_registered_clear_test.log`。物理候选任务为`exp_registered_clear_ooc.log`，尚未
+得到物理正向结论，因此未替换生产源，也未把私有候选写入上述SoC任务。
+
+软件排查另确认：现有`emit_uart=0`只抑制输出，仍执行完整含LM-head的图。后续应
+由编译器导出经过依赖/FENCE校验的prefill入口，消除中间prompt token的无用投影；
+不能以隐藏输出或预加载固定KV替代真实prefill优化。
