@@ -216,6 +216,43 @@ def _fused_rms_a8_binding(
     return True
 
 
+def _bind_fused_norm_parameter_dependencies(
+    operations: list[dict[str, Any]], *, layer: int,
+) -> None:
+    """Keep fused RMS readers behind the DMA publishing their parameters.
+
+    The old ordered NORM command provided this join. Replacing it with an
+    event-driven RMS_A8 removes that barrier: the state DMA can finish while
+    the gamma/QNorm DMA is still pending. Instruction order, even between two
+    DMA commands, does not establish completion order for other engines.
+    Bind after prefetch rewrites so they cannot discard the parameter edge.
+    """
+    by_name = {str(item["name"]): item for item in operations}
+    for projection, producer_suffix in (
+        ("q_proj", "input_norm.parameters"),
+        ("gate_proj", "post_attention_norm.constants"),
+    ):
+        consumer = by_name.get(
+            f"full.layer{layer}.mqr4.{projection}.{projection}_dynamic_a8"
+        )
+        if consumer is None or consumer.get("opcode") != "RMS_A8":
+            continue
+        producer_name = f"full.layer{layer}.{producer_suffix}"
+        producer = by_name.get(producer_name)
+        if producer is None or producer.get("engine") != "dma":
+            raise Qwen25StaticFullTokenError(
+                f"{consumer['name']} has no parameter DMA {producer_name}"
+            )
+        dependencies = list(consumer.get("depends_on", []))
+        if producer_name not in dependencies:
+            dependencies.append(producer_name)
+        if len(dependencies) > 2:
+            raise Qwen25StaticFullTokenError(
+                f"{consumer['name']} parameter join exceeds two event waits"
+            )
+        consumer["depends_on"] = dependencies
+
+
 class Qwen25StaticFullTokenError(ValueError):
     """The composition cannot form an auditable full-token structure."""
 
@@ -2304,6 +2341,7 @@ def _replace_layer_linears_with_mqr4(
         )
     _overlap_mqr4_down_state_with_swiglu(result, layer)
     _overlap_mqr4_down_weight_prefetch(tensors, result, layer)
+    _bind_fused_norm_parameter_dependencies(result, layer=layer)
     referenced_tensors: set[str] = set()
     for operation in result:
         referenced_tensors.update(_referenced_names(operation.get("fields", {})))

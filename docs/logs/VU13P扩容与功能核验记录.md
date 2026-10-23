@@ -629,3 +629,27 @@ cmd128、Complex 描述符及任务开始/结束的 2 MiB L1 快照。不注入�
 `rms_capture_stable_before.log`、`rms_capture_stable_after.log`；原始快照只保留远端
 `/tmp/npu_goal_20261023/`，不经源码同步传输。小型层输出检查器另通过正常、单元素篡改及
 缺失快照检查。这些诊断不能替代完整聊天和最终 UART 文字计时。
+
+### 融合 RMS_A8 保留参数 DMA 的完成依赖
+
+原先有序 NORM 提供了参数发布屏障；替换成仅等待动态 state DMA 的 RMS_A8 后，这个条件
+丢失。参数 DMA 即使位于指令流前方，也不能据此假定跨引擎消费者会等它完成。编译器现于
+预取改写完成后，为 Q 和 gate 的融合 RMS_A8 增加各自 gamma/QNorm DMA 的完成事件，
+并保留原 state 依赖。只等待两个必需事件，不增加全局串行屏障；缺少发布者或超过两个等待
+事件时拒绝导出。
+
+远端新增三项测试覆盖两种 Norm、层 0/1/23、事件编号、幂等、旧 DYNAMIC_A8 不变及非法图
+拒绝；`test_qwen25_static_full_token` 的 33 项回归亦通过。日志为
+`fused_norm_dependency_tests.log`、`full_token_dependency_regression.log`。
+对原导出图重新汇编，核对旧源码与原命令逐 byte 相同后补充 48 条依赖；逐条确认所有算术字段、
+地址、dtype、描述符和 76476 条命令数量保持不变，仅重分配等待/完成事件及对应 rearm 范围。
+权重、常量、tokenizer、零初始化 KV 保持原 SHA-256；包重建仍执行目录约束和摘要校验，未放宽
+公共 chat 的结构包限制。
+
+新包 SHA-256 为 `ba5dc1c8c9b718d33bc5ae4fe1ec4295ddd7002f56fc1885f7a8d9f29e7e3a0b`，
+位于远端 `/tmp/npu_goal_20261023/norm_dependency_package/qwen25_static_full_q25ful2.bin`。
+32K 容量、DDR 延时开启、200 MHz、两线程的真实 ChatML“你好”prefill 已启动；独立两层
+数值检查同时运行。日志分别为远端工程下
+`.work/logs/vu13p_timing_20261023/soc_norm_dependency_full.chat.stdout` 和
+`soc_norm_dependency_layers.chat.stdout`，硬件进展另见同目录各自的 `_nihao.sim.log`。
+这仍是诊断包，不是完整对话、官方采样或 10 tokens/s 已验收。
