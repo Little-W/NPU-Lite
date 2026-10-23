@@ -18,7 +18,8 @@ module npu_complex_online_softmax_pv #(
   parameter bit OVERLAP_VALUE_PREPARE = 1'b1,
   parameter bit PREFETCH_VALUE_DURING_VECTOR = 1'b1,
   parameter bit PIPELINE_SCORE_ROWS = 1'b1,
-  parameter bit CONTINUOUS_SCORE_ROWS = 1'b1
+  parameter bit CONTINUOUS_SCORE_ROWS = 1'b1,
+  parameter bit CONTINUOUS_VALUE_CHUNK = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -114,13 +115,13 @@ module npu_complex_online_softmax_pv #(
   wire value_response_event = !ENABLE_VALUE_STREAM && value_prefetch_q &&
       value_stage_q == VALUE_RSP && response_fire;
   wire value_commit_event = !ENABLE_VALUE_STREAM && value_prefetch_q && value_stage_q == VALUE_COMMIT;
-  wire value_stream_owner = ENABLE_VALUE_STREAM && value_prefetch_q;
+  wire value_frontend_busy;
+  wire value_stream_owner = ENABLE_VALUE_STREAM && (value_prefetch_q || value_frontend_busy);
   wire value_stream_start = value_stream_owner && value_stage_q==VALUE_REQ;
   wire value_stream_ready, value_stream_req_valid, value_stream_rsp_ready;
   wire value_stream_beat, value_stream_done;
   wire [20:0] value_stream_addr,value_stream_fault;
-  wire [2:0] value_stream_offset,value_stream_status;
-  wire [8:0] value_stream_index;
+  wire [2:0] value_stream_status;
   wire value_store_ready, value_store_pending;
   state_t state_q;
   read_kind_t read_kind_q;
@@ -355,36 +356,14 @@ module npu_complex_online_softmax_pv #(
 
   // Gather all elements of a returned physical beat into the four existing
   // banks. Head/tail beats may start halfway through the 64-element row.
-  wire [2:0] value_byte_offset = value_stream_owner ? value_stream_offset : response_byte_offset_q;
-  wire [5:0] value_first_lane = value_stream_owner ?
-      (int16_mode_q ? value_stream_index[6:1] : value_stream_index[7:2]) : lane_q;
+  wire [2:0] value_byte_offset = response_byte_offset_q;
   wire [2:0] value_count_in_beat = int16_mode_q
       ? 3'd4 - {1'b0, value_byte_offset[2:1]}
       : 3'd2 - {2'b0, value_byte_offset[2]};
-  wire [6:0] value_lanes_left = 7'd64 - {1'b0, value_first_lane};
+  wire [6:0] value_lanes_left = 7'd64 - {1'b0, lane_q};
   wire [2:0] value_intake_count = value_lanes_left < {4'd0, value_count_in_beat}
       ? value_lanes_left[2:0] : value_count_in_beat;
   wire [6:0] value_next_lane = {1'b0, lane_q} + {4'd0, value_intake_count};
-  wire value_intake = (value_stream_beat && l1_rsp_status_i==0) ||
-      (read_response_event && read_kind_q==RD_VALUE && l1_rsp_status_i==0);
-  if(ENABLE_VALUE_STREAM)begin:g_value_reader
-    npu_complex_l1_row_reader u_reader(
-      .clk_i,.reset_n,.start_valid_i(value_stream_start),.start_ready_o(value_stream_ready),
-      .base_i(src1_base_q+(int16_mode_q ? {6'd0,value_index_q,7'd0} : {5'd0,value_index_q,8'd0})),
-      .byte_count_i(int16_mode_q ? 9'd128 : 9'd256),
-      .req_valid_o(value_stream_req_valid),.req_ready_i(l1_req_ready_i && value_stream_owner),
-      .req_addr_o(value_stream_addr),.rsp_valid_i(l1_rsp_valid_i && value_stream_owner),
-      .rsp_ready_o(value_stream_rsp_ready),.rsp_status_i(l1_rsp_status_i),
-      .beat_valid_o(value_stream_beat),.beat_ready_i(value_store_ready),
-      .beat_byte_offset_o(value_stream_offset),.beat_row_byte_index_o(value_stream_index),
-      .done_valid_o(value_stream_done),.done_ready_i(1'b1),
-      .done_status_o(value_stream_status),.done_fault_addr_o(value_stream_fault));
-  end else begin:g_legacy_value_reader
-    assign {value_stream_ready,value_stream_req_valid,value_stream_rsp_ready,
-        value_stream_beat,value_stream_done}=5'd0;
-    assign {value_stream_addr,value_stream_fault}=42'd0;
-    assign {value_stream_offset,value_stream_status,value_stream_index}=15'd0;
-  end
   always_comb begin
     pv_bank_read_addr = '0;
     // 同步RAM只在依赖已退休时读取；不能把同拍read-first写回当作新数据。
@@ -436,12 +415,25 @@ module npu_complex_online_softmax_pv #(
   end
 
   wire [3:0][31:0] value_store_rdata;
-  npu_complex_pv_value_store u_value_store(
+  npu_complex_pv_value_frontend u_value_frontend(
     .clk_i,.reset_n,.clear_i(task_start),.int16_i(int16_mode_q),.exponent_i(value_exponent_q),
-    .beat_valid_i(value_intake),.beat_ready_o(value_store_ready),.beat_data_i(l1_rsp_rdata_i),
-    .beat_byte_offset_i(value_byte_offset),.beat_first_lane_i(value_first_lane),
+    .stream_enable_i(ENABLE_VALUE_STREAM),
+    .continuous_i(CONTINUOUS_VALUE_CHUNK && weight_stream_q && CONTINUOUS_SCORE_ROWS &&
+        PIPELINE_SCORE_ROWS && PREFETCH_VALUE_DURING_VECTOR && OVERLAP_VALUE_PREPARE),
+    .start_valid_i(value_stream_start),.start_ready_o(value_stream_ready),
+    .source_base_i(src1_base_q),.requested_row_i(value_index_q),.consumer_row_i(index_q),
+    .row_count_i(valid_length_q),.busy_o(value_frontend_busy),
+    .row_done_o(value_stream_done),.status_o(value_stream_status),.fault_addr_o(value_stream_fault),
+    .req_valid_o(value_stream_req_valid),.req_ready_i(l1_req_ready_i && value_stream_owner),
+    .req_addr_o(value_stream_addr),.rsp_valid_i(l1_rsp_valid_i && value_stream_owner),
+    .rsp_ready_o(value_stream_rsp_ready),.rsp_data_i(l1_rsp_rdata_i),.rsp_status_i(l1_rsp_status_i),
+    .beat_valid_o(value_stream_beat),.beat_ready_o(value_store_ready),
+    .legacy_intake_i(read_response_event && read_kind_q==RD_VALUE && l1_rsp_status_i==0),
+    .legacy_offset_i(value_byte_offset),.legacy_lane_i(lane_q),
     .overwrite_guard_i(early_value_q && state_q==ST_VEC_MUL_ISSUE),
-    .consumed_quads_i(CONTINUOUS_SCORE_ROWS ? value_read_quads_q : vector_issue_count_q),
+    // index在旧行最后一组发射时前进；等待新行期间不能沿用旧行的16项覆盖信用。
+    .consumed_quads_i(state_q==ST_VEC_MUL_PRIME || state_q==ST_VEC_MUL_ISSUE ?
+        (CONTINUOUS_SCORE_ROWS ? value_read_quads_q : vector_issue_count_q) : 5'd0),
     .scalar_write_valid_i(read_response_event && (read_kind_q==RD_NUM || read_kind_q==RD_FINAL_NUM)),
     .scalar_write_lane_i(lane_q),.scalar_write_data_i(response_value),
     .read_valid_i(pv_bank_read_valid),.read_addr_i(pv_bank_read_addr[0]),

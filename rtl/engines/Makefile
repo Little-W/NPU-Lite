@@ -147,6 +147,7 @@ COMPLEX_SRCS := \
 	complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
 	complex/control/npu_complex_pv_sum_prepare.sv \
 	complex/memory/npu_complex_pv_value_store.sv \
+	complex/memory/npu_complex_pv_value_frontend.sv \
 	complex/streams/npu_complex_online_softmax_pv.sv \
 	complex/arithmetic/npu_complex_math_request_decode.sv \
 	complex/descriptor/npu_complex_desc_decode.sv \
@@ -772,7 +773,7 @@ complex-fp32-mac-stream:
 .PHONY: complex-l1-row-reader
 complex-l1-row-reader:
 	mkdir -p $(OBJ_ROOT)
-	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 --top-module tb_npu_complex_l1_row_reader \
+	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 $(ROW_READER_TEST_ARGS) --top-module tb_npu_complex_l1_row_reader \
 		--Mdir $(OBJ_ROOT)/complex-l1-row-reader \
 		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/memory/npu_complex_l1_row_reader.sv \
@@ -802,6 +803,7 @@ complex-online-softmax-pv:
 		complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
 		complex/control/npu_complex_pv_sum_prepare.sv \
 		complex/memory/npu_complex_pv_value_store.sv \
+		complex/memory/npu_complex_pv_value_frontend.sv \
 		complex/streams/npu_complex_online_softmax_pv.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv
 	$(OBJ_ROOT)/complex-online-softmax-pv/Vtb_npu_complex_online_softmax_pv
