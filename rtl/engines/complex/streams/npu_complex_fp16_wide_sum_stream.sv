@@ -28,7 +28,8 @@ module npu_complex_fp16_wide_sum_stream (
   import npu_engine_pkg::*;
   typedef enum logic [3:0] {IDLE,ROW_START,SCAN,DRAIN,RESULT,WRITE_REQ,WRITE_WAIT,DONE} state_t;
   state_t state_q;
-  logic [19:0] src_q,dst_q,src_stride_q,dst_stride_q;
+  // 与 L1 端口保持同宽，源、目的和跨行递增均覆盖完整 2 MiB。
+  logic [20:0] src_q,dst_q,src_stride_q,dst_stride_q;
   logic [8:0] length_q;
   logic [5:0] rows_q,row_q;
   logic [6:0] beats_q,issued_q;
@@ -117,7 +118,7 @@ module npu_complex_fp16_wide_sum_stream (
           if(read_fire) issued_q<=issued_q+1'b1;
           if(read_error) begin
             status_q<=memory_status_to_task(l1_rsp_status_i);
-            fault_q<={28'd0,src_q+{11'd0,tag_index,3'b000}};
+            fault_q<={27'd0,src_q+{12'd0,tag_index,3'b000}};
             slice_active_q<=0;slice_count_q<=0;
             pending_read_q<=issue&&!l1_req_ready_i;
             state_q<=tag_empty_after&&!(issue&&!l1_req_ready_i)?DONE:DRAIN;
@@ -137,7 +138,7 @@ module npu_complex_fp16_wide_sum_stream (
         WRITE_REQ: if(l1_req_ready_i) state_q<=WRITE_WAIT;
         WRITE_WAIT: if(response_fire) begin
           if(l1_rsp_status_i!=0) begin
-            status_q<=memory_status_to_task(l1_rsp_status_i);fault_q<={28'd0,dst_q};
+            status_q<=memory_status_to_task(l1_rsp_status_i);fault_q<={27'd0,dst_q};
             slice_active_q<=0;slice_count_q<=0;state_q<=DONE;
           end else begin
             progress_q<=progress_q+1'b1;

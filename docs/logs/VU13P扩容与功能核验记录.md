@@ -494,3 +494,34 @@ L1 为 512 个 RAMB36、零 L1 LUT RAM，L1 存储数组未转为 FF；整核合
 32 RAMB18，其他存储仍有 5471 个 LUT RAM primitive。该数量不是 L1 占用，也不是 LUT
 总数。功能已通过和 200 MHz 时序尚未通过是两项独立结论；当前不能宣称达到 200 MHz
 部署或 10 tokens/s。
+
+### Complex 完整 2 MiB 行地址修复
+
+三条 Complex 流水的端口已是 21-bit byte 地址，但 mixed FMA、FP16 同宽 SUM 和
+FP16 精确宽 SUM 的行地址及 stride 寄存器仍为 20 bit。访问 `0x110000` 等上半区地址时
+会折回下半区，跨行越过 1 MiB 时也会回绕。现保持全部行地址/stride 为 21 bit，并修正
+任务路由中的两处 stride 截断；算术格式、舍入方式和数据流水级数不变。
+
+新增经正式 Complex descriptor 路由的上半区测试：下半区别名填入 NaN/哨兵，上半区执行
+三行、每行 17 元素，核对逐元素结果、SUM 的逐行输出、尾部 strobe 以及下半区未被改写。
+另检查源行从 `0xffff0` 递增到 `0x100000`。未修改 RTL 时第一项 FP32 mixed FMA 即失败，
+证据 `complex_upper_baseline.log`；修复后四种运算与跨界检查均通过：
+
+| 模式 | 无反压任务周期 | 反压任务周期 |
+| --- | ---: | ---: |
+| FP32 mixed FMA，三行 × 17 元素 | 117 | 123 |
+| FP16 mixed FMA，三行 × 17 元素 | 85 | 92 |
+| FP16 同宽 SUM，三行 × 17 元素 | 679 | 683 |
+| FP16→FP32 精确 SUM，三行 × 17 元素 | 58 | 60 |
+
+日志在远端主工程 `.work/logs/vu13p_timing_20261023/`：`complex_upper_fixed_retry.log`、
+`complex_upper_stall.log`。第一次修复验证中，测试把 SUM 的 padded row stride 写成 40 而
+不是规定的 48，描述符被正确拒绝；已修正测试后重跑，未放宽硬件合法性检查。
+原完整 Complex 回归与精确宽 SUM 的正常/反压回归仍通过，见 `complex_full_compat.log`、
+`complex_wide_compat.log` 和 `complex_wide_compat_stall.log`。
+
+这证明 2 MiB 地址能力的一项真实缺陷已修复，不能代替 SoC 对话数值验收。现有真实 ChatML
+诊断包的声明区域不超过 1 MiB，因此尚不能用本项解释该包的 SoC/CModel token 差异。
+
+仅导出 Git 暂存源码的独立构建也通过全部上述上半区检查，见
+`complex_upper_index_retry.log`；没有把工作区其他尚未提交的 Argmax/LM Head 改动混入这项修复。

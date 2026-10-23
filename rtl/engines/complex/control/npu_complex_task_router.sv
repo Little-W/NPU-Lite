@@ -485,8 +485,8 @@ module npu_complex_task_router #(
             route_decode.mac_opcode ? route_decode.route_mac_stride :
             route_decode.sum_opcode ? route_decode.route_mixed_stride :
             route_decode.fp32_opcode ? route_decode.route_fp32_stride :
-            route_decode.route_src0_stride[19:0];
-        launch_src1_stride_q <= route_decode.route_src1_stride[19:0];
+            route_decode.route_src0_stride[20:0];
+        launch_src1_stride_q <= route_decode.route_src1_stride[20:0];
         launch_length_q <= route_decode.route_length[8:0];
         launch_dynamic_length_q <= route_decode.route_dynamic_length;
         launch_dynamic_source_int8_q <= route_decode.route_dynamic_source_int8;

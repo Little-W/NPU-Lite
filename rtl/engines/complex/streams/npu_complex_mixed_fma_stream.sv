@@ -99,7 +99,8 @@ module npu_complex_mixed_fma_stream #(
   logic input_fixed_q, output_fixed_q;
   logic [4:0] input_fraction_bits_q, output_fraction_bits_q;
   logic alloc_done_q, error_q;
-  logic [19:0] src0_row_q, src1_row_q, dst_row_q, row_stride_q;
+  // 2 MiB L1 的 byte 地址和行步长必须保留 bit20，不能在上半区回绕。
+  logic [20:0] src0_row_q, src1_row_q, dst_row_q, row_stride_q;
   logic [5:0] rows_q, alloc_row_q;
   logic [8:0] length_q;
   logic [2:0] reads_per_block_q;
@@ -166,7 +167,7 @@ module npu_complex_mixed_fma_stream #(
   logic [20:0] read_addr;
   always_comb begin
     read_valid = 1'b0; read_slot = '0; read_stream = 3'd0;
-    read_addr = 20'd0;
+    read_addr = 21'd0;
     for (int unsigned slot = 0; slot < RESIDENT_SLOTS; slot++) begin
       if (!read_valid && slot_state_q[slot] == SLOT_FILL &&
           slot_issue_q[slot] < reads_per_block_q) begin
@@ -583,7 +584,7 @@ module npu_complex_mixed_fma_stream #(
               slot_issue_q[slot_index] <= slot_issue_q[slot_index] + 1'b1;
               if (slot_issue_q[slot_index] + 1'b1 < reads_per_block_q) begin
                 if (fp16_q && !slot_issue_q[slot_index][0])
-                  slot_read_addr_q[slot_index] <= slot_read_addr_q[slot_index] + 20'd8;
+                  slot_read_addr_q[slot_index] <= slot_read_addr_q[slot_index] + 21'd8;
                 else if ((fp16_q && slot_issue_q[slot_index] == 3'd1) ||
                          (!fp16_q && slot_issue_q[slot_index] == 3'd0))
                   slot_read_addr_q[slot_index] <= slot_src1_q[slot_index];
@@ -595,16 +596,16 @@ module npu_complex_mixed_fma_stream #(
         if (write_req_admit) begin
           if (fp16_q && !write_second && slot_count_q[write_slot] > 4) begin
             slot_state_q[write_slot] <= SLOT_WRITE1;
-            slot_dst_q[write_slot] <= slot_dst_q[write_slot] + 20'd8;
+            slot_dst_q[write_slot] <= slot_dst_q[write_slot] + 21'd8;
           end else slot_state_q[write_slot] <= SLOT_FREE;
         end
         if (read_response_fire && l1_rsp_status_i != 0 && !error_q) begin
           error_q <= 1'b1; status_q <= memory_status_to_task(l1_rsp_status_i);
-          fault_addr_q <= {28'd0, read_tag_addr};
+          fault_addr_q <= {27'd0, read_tag_addr};
         end
         if (write_response_fire && l1_write_rsp_status_i != 0 && !error_q) begin
           error_q <= 1'b1; status_q <= memory_status_to_task(l1_write_rsp_status_i);
-          fault_addr_q <= {28'd0, write_tag_addr};
+          fault_addr_q <= {27'd0, write_tag_addr};
         end
         if (read_response_fire && l1_rsp_status_i == 0) begin
           slot_received_q[read_tag_slot] <= slot_received_q[read_tag_slot] + 1'b1;

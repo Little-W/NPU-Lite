@@ -78,7 +78,8 @@ module npu_complex_fp16_narrow_sum_stream (
   } state_t;
 
   state_t state_q;
-  logic [19:0] src_row_q, dst_row_q, src_stride_q, dst_stride_q;
+  // 行地址与接口同为 21 位，避免访问 1 MiB 以上时折回下半区。
+  logic [20:0] src_row_q, dst_row_q, src_stride_q, dst_stride_q;
   logic [8:0] length_q;
   logic [5:0] rows_q, row_q;
   logic [5:0] blocks_q, block_q;
@@ -121,7 +122,7 @@ module npu_complex_fp16_narrow_sum_stream (
   assign l1_req_addr_o = state_q == ST_WRITE_REQ ? dst_row_q :
       src_row_q + {10'd0, block_q, 4'b0000} +
       ((state_q == ST_READ1_REQ || state_q == ST_READ1_WAIT)
-          ? 20'd8 : 20'd0);
+          ? 21'd8 : 21'd0);
   assign l1_req_wdata_o = {48'd0, row_sum_q};
   assign l1_req_wstrb_o = state_q == ST_WRITE_REQ ? 8'h03 : 8'd0;
   assign write_intent_o = l1_req_valid_o && l1_req_write_o;
@@ -241,7 +242,7 @@ module npu_complex_fp16_narrow_sum_stream (
             if (l1_rsp_valid_i && l1_rsp_ready_o) begin
               if (l1_rsp_status_i != 0) begin
                 status_q <= memory_status_to_task(l1_rsp_status_i);
-                fault_addr_q <= {28'd0, l1_req_addr_o}; state_q <= ST_DONE;
+                fault_addr_q <= {27'd0, l1_req_addr_o}; state_q <= ST_DONE;
               end else begin beat0_q <= l1_rsp_rdata_i; state_q <= ST_READ1_REQ; end
             end
           ST_READ1_REQ:
@@ -250,7 +251,7 @@ module npu_complex_fp16_narrow_sum_stream (
             if (l1_rsp_valid_i && l1_rsp_ready_o) begin
               if (l1_rsp_status_i != 0) begin
                 status_q <= memory_status_to_task(l1_rsp_status_i);
-                fault_addr_q <= {28'd0, l1_req_addr_o}; state_q <= ST_DONE;
+                fault_addr_q <= {27'd0, l1_req_addr_o}; state_q <= ST_DONE;
               end else begin beat1_q <= l1_rsp_rdata_i; state_q <= ST_PAIR_REQ; end
             end
           ST_PAIR_REQ:
@@ -320,7 +321,7 @@ module npu_complex_fp16_narrow_sum_stream (
             if (l1_rsp_valid_i && l1_rsp_ready_o) begin
               if (l1_rsp_status_i != 0) begin
                 status_q <= memory_status_to_task(l1_rsp_status_i);
-                fault_addr_q <= {28'd0, dst_row_q}; state_q <= ST_DONE;
+                fault_addr_q <= {27'd0, dst_row_q}; state_q <= ST_DONE;
               end else begin
                 progress_q <= progress_q + 1'b1;
                 if (slice_role_q == SLICE_FINAL) begin

@@ -509,6 +509,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
 `ifdef COMPLEX_PIPELINED_TEST
   `include "tb_npu_complex_engine_stream_cases.svh"
   `include "tb_npu_complex_fp16_wide_sum_cases.svh"
+  `include "tb_npu_complex_l1_upper_half_cases.svh"
   `include "tb_npu_rope_numeric_cases.svh"
 `endif
 
@@ -528,6 +529,9 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
     if($test$plusargs("rope_numeric_only")) begin
       check_rope_numeric_events();
       $finish;
+    end
+    if($test$plusargs("l1_upper_half_only")) begin
+      check_complex_l1_upper_half(); $finish;
     end
     if($test$plusargs("wide_only")) begin
       check_fp16_wide_sum();
