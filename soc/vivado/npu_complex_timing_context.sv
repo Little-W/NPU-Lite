@@ -1,0 +1,91 @@
+// 仅用于OOC物理核验：用真实同域FF提供父模块时钟/数据上下文。
+// 不是协议仿真器，不进入SoC生产文件表；不允许凭此替代完整SoC时序验收。
+module npu_complex_timing_context #(
+  parameter bit ENABLE_GENERIC_SUM_STREAMS=1,
+  parameter bit ENABLE_GENERIC_SOFTMAX_STAT=1,
+  parameter bit ENABLE_LEGACY_SLOW_CONTROLLER=1,
+  parameter bit ENABLE_QWEN_NORM_ONLY_CONTROLLER=0,
+  parameter bit ENABLE_FP16_MIXED_PIPELINE=1,
+  parameter bit ENABLE_MIXED_FMA_STREAM=1,
+  parameter int unsigned RMS_A8_CACHE_DEPTH=2048
+)(input logic clk_i,reset_n,output logic [63:0] activity_o);
+  typedef struct packed {
+    logic external_write_hazard,task_valid;
+    logic [7:0] opcode;
+    logic [11:0] command_id;
+    logic [2047:0] desc;
+    logic done_ready,l1_req_ready,l1_rsp_valid;
+    logic [63:0] l1_rsp_rdata;
+    logic [2:0] l1_rsp_status;
+    logic l1_write_req_ready,l1_write_rsp_valid;
+    logic [2:0] l1_write_rsp_status;
+  } stimulus_t;
+  typedef struct packed {
+    logic write_intent;
+    logic [20:0] write_intent_addr;
+    logic task_ready,done_valid;
+    logic [7:0] done_status;
+    logic [47:0] done_fault_addr;
+    logic [63:0] done_progress;
+    npu_rtl_pkg::npu_numeric_event_t numeric_event;
+    logic l1_req_valid,l1_req_write;
+    logic [20:0] l1_req_addr;
+    logic [63:0] l1_req_wdata;
+    logic [7:0] l1_req_wstrb;
+    logic l1_rsp_ready,l1_write_req_valid;
+    logic [20:0] l1_write_req_addr;
+    logic [63:0] l1_write_req_wdata;
+    logic [7:0] l1_write_req_wstrb;
+    logic l1_write_rsp_ready;
+  } response_t;
+  localparam int INPUT_BITS=$bits(stimulus_t);
+  localparam int OUTPUT_BITS=$bits(response_t);
+  // 每个输入位有独立FF；禁止合并为少量广播源而改变边界扇出/时钟关系。
+  (* dont_touch="true" *) logic [INPUT_BITS-1:0] input_q;
+  logic [63:0] seed_q;
+  stimulus_t i;
+  response_t o;
+  logic [63:0] digest;
+  wire [OUTPUT_BITS-1:0] result_bits=o;
+  assign i=stimulus_t'(input_q);
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if(!reset_n)begin input_q<='0;seed_q<=64'h13579bdf2468ace1;activity_o<=0;end
+    else begin
+      seed_q<={seed_q[62:0],seed_q[63]^seed_q[62]^seed_q[60]^seed_q[59]};
+      for(integer b=0;b<INPUT_BITS;b=b+1)
+        input_q[b]<=input_q[(b+1)%INPUT_BITS]^seed_q[b%64];
+      activity_o<={activity_o[62:0],activity_o[63]}^digest;
+    end
+  end
+  always_comb begin
+    digest=0;
+    for(integer b=0;b<OUTPUT_BITS;b=b+1)digest[b%64]^=result_bits[b];
+  end
+  // 保留完整通用核，不能用测试激励的相关性跨层折叠未触发的算子。
+  (* dont_touch="true" *) npu_complex_engine #(
+    .ENABLE_GENERIC_SUM_STREAMS(ENABLE_GENERIC_SUM_STREAMS),
+    .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT),
+    .ENABLE_LEGACY_SLOW_CONTROLLER(ENABLE_LEGACY_SLOW_CONTROLLER),
+    .ENABLE_QWEN_NORM_ONLY_CONTROLLER(ENABLE_QWEN_NORM_ONLY_CONTROLLER),
+    .ENABLE_FP16_MIXED_PIPELINE(ENABLE_FP16_MIXED_PIPELINE),
+    .ENABLE_MIXED_FMA_STREAM(ENABLE_MIXED_FMA_STREAM),
+    .RMS_A8_CACHE_DEPTH(RMS_A8_CACHE_DEPTH)
+  ) u_complex (
+    .clk_i,.reset_n,.external_write_hazard_i(i.external_write_hazard),
+    .write_intent_o(o.write_intent),.write_intent_addr_o(o.write_intent_addr),
+    .task_valid_i(i.task_valid),.task_ready_o(o.task_ready),.opcode_i(i.opcode),
+    .command_id_i(i.command_id),.desc_i(i.desc),.done_valid_o(o.done_valid),
+    .done_ready_i(i.done_ready),.done_status_o(o.done_status),
+    .done_fault_addr_o(o.done_fault_addr),.done_progress_o(o.done_progress),
+    .numeric_event_o(o.numeric_event),.l1_req_valid_o(o.l1_req_valid),
+    .l1_req_ready_i(i.l1_req_ready),.l1_req_write_o(o.l1_req_write),
+    .l1_req_addr_o(o.l1_req_addr),.l1_req_wdata_o(o.l1_req_wdata),
+    .l1_req_wstrb_o(o.l1_req_wstrb),.l1_rsp_valid_i(i.l1_rsp_valid),
+    .l1_rsp_ready_o(o.l1_rsp_ready),.l1_rsp_rdata_i(i.l1_rsp_rdata),
+    .l1_rsp_status_i(i.l1_rsp_status),.l1_write_req_valid_o(o.l1_write_req_valid),
+    .l1_write_req_ready_i(i.l1_write_req_ready),.l1_write_req_addr_o(o.l1_write_req_addr),
+    .l1_write_req_wdata_o(o.l1_write_req_wdata),.l1_write_req_wstrb_o(o.l1_write_req_wstrb),
+    .l1_write_rsp_valid_i(i.l1_write_rsp_valid),.l1_write_rsp_ready_o(o.l1_write_rsp_ready),
+    .l1_write_rsp_status_i(i.l1_write_rsp_status)
+  );
+endmodule

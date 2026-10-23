@@ -474,3 +474,31 @@ PV 竞争 FMA lane 0；增加可关闭 ADD 的面积对照参数，不改变指�
 分别观察到 18M/104M 周期、程序错误为 0；它们冻结于本次准备重叠之前，不用于
 声称本次整机加速。通用 Complex 物理任务 PID 3646205 已完成布局、正在 hold
 优化；未取得最终布线 setup/hold 与路由检查结果，不能标为 200 MHz 通过。
+
+### 物理布局复核与寄存器边界核验任务
+
+远端独立打开上述 `post_place.dcp`，保留原运行，报告写入
+`/tmp/npu_goal_20261024/complex_placed_{hold_paths,setup_paths,timing}.rpt`，
+检查日志为 `complex_placed_timing_inspection.log`。布局后 setup 为 **-0.082 ns/1端点**，
+最差来自结果 FIFO 到 `l1_rsp_ready_o`；hold 为 **-1.535 ns/47456端点**，其中前20条
+最差路径均为 desc 输入端口直达 task router FF，数据 net 延迟0、捕获时钟插入约
+2.273 ns、输入预算1 ns。不能因此把全部47456条都归因于边界；内部短路径仍需
+hold优化和最终报告。原 Vivado PID3646205 仍执行 hold 优化，不终止或重启。
+
+另增加仅 OOC 使用的 `soc/vivado/npu_complex_timing_context.sv`，所有核输入由同域
+独立 FF 驱动、全部输出由摘要寄存器消费，保留通用核且不进入生产RTL文件表。
+它不是合法 ready/valid 激励仿真；用途仅为建立物理父模块上下文，不能据此宣称
+功能或整体 SoC 时序通过。新增输入 FF 与摘要开销须在层级面积报告中单列。
+
+远端 lint 通过，日志 `complex_registered_context_generic_impl.log` 已进入综合，
+实际 Vivado PID **3674599**，输出目录
+`/tmp/npu_goal_20261024/complex_registered_context_generic_impl`。配置为通用全算子、
+VU13P-2、5ns/0.2ns、SLR0、2线程；禁用抽象PARTPIN范围，外部输出仍为1ns预算。
+核数据输入变成同域FF边界，故其 IO 上下文与裸核不同；这不是放宽核频率或新增
+false path。当前仅确认启动，最终 setup/hold、路由与实现面积尚无结论。
+
+新版 SoC overlap+prefill 任务也已确认实际 simulator PID **3672520**，持续使用
+约两核；1M周期/72.620宿主秒，程序错误0，UART已接收第一轮46个ChatML输入token，
+正在处理第0个真实prefill位置，KV初值为0。完整回答尚未产生，不能从这一采样计算
+输出token/s。其纯UART对话UI为 `soc_overlap_prefill_chat_20261024_0035.stdout`，
+不是混入全部遥测的 `.sim.log`。

@@ -8,6 +8,8 @@ set jobs [lindex $argv 1]
 set profile [expr {$argc >= 3 ? [lindex $argv 2] : "generic"}]
 set implement [expr {$argc == 4}]
 if {$implement && [lindex $argv 3] ne "impl"} {error "fourth argument must be impl"}
+set registered_context [expr {[info exists ::env(NPU_COMPLEX_REGISTERED_CONTEXT)] &&
+  $::env(NPU_COMPLEX_REGISTERED_CONTEXT) eq "1"}]
 set root [file normalize [file join [file dirname [info script]] ../..]]
 source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
 set ooc_config [npu_ooc_config]
@@ -104,6 +106,9 @@ set sources [list \
   $root/rtl/engines/complex/control/npu_complex_task_router.sv \
   $root/rtl/engines/complex/memory/npu_complex_l1_fabric.sv \
   $root/rtl/engines/complex/npu_complex_engine.sv]
+if {$registered_context} {
+  lappend sources $root/soc/vivado/npu_complex_timing_context.sv
+}
 foreach source $sources {
   if {![file exists $source]} { error "missing source $source" }
 }
@@ -116,6 +121,7 @@ close $manifest
 set config [open [file join $build_dir configuration.txt] w]
 puts $config "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive profile=$profile threads=$jobs"
 puts $config "implementation=$implement"
+puts $config "registered_parent_context=$registered_context"
 close $config
 
 create_project -in_memory -part $part_name
@@ -129,12 +135,14 @@ if {$implement} {
   # 物理核验在综合前建立完整预算，不与原clock-only综合报告混为同一配置。
   puts $clock_file "set_property HD.CLK_SRC [npu_fpga_clock_source $part_name] \[get_ports clk_i\]"
   puts $clock_file {set_false_path -from [get_ports reset_n]}
-  puts $clock_file {set_input_delay 1.000 -clock core_clk [get_ports -filter {DIRECTION == IN && NAME != clk_i && NAME != reset_n}]}
+  puts $clock_file {set io_inputs [get_ports -filter {DIRECTION == IN && NAME != clk_i && NAME != reset_n}]}
+  puts $clock_file {if {[llength $io_inputs]} {set_input_delay 1.000 -clock core_clk $io_inputs}}
   puts $clock_file {set_output_delay 1.000 -clock core_clk [all_outputs]}
 }
 close $clock_file
 read_xdc $clock_xdc
-set synth_args [list -top npu_complex_engine -part $part_name \
+set top_name [expr {$registered_context ? "npu_complex_timing_context" : "npu_complex_engine"}]
+set synth_args [list -top $top_name -part $part_name \
   -mode out_of_context -flatten_hierarchy rebuilt -directive $synth_directive]
 if {$profile eq "qwen_base" || $profile eq "qwen"} {
   # The production Qwen command graph has no generic SUM opcodes.
@@ -227,7 +235,7 @@ if {$implement} {
     append reason " routing_errors=$route_errors explicit_gaps=$route_gaps"
   }
   set fd [open $build_dir/implementation_summary.txt w]
-  puts $fd "part=$part_name clock_ns=$period_ns profile=$profile region=$region port_context=$port_context"
+  puts $fd "part=$part_name clock_ns=$period_ns profile=$profile region=$region port_context=$port_context registered_parent_context=$registered_context"
   puts $fd "metrics=$metrics timing_check=$status reason=$reason"
   puts $fd "routing_errors=$route_errors explicit_gaps=$route_gaps"
   close $fd

@@ -351,6 +351,24 @@ Complex各opcode和Online内部状态、重叠周期。通过时序的1024独立
 分析工具为`soc/tools/analyze_npu_engine_balance.py`；远端执行记录及JSON位置见
 [吞吐剖析记录](logs/Matrix与Complex吞吐剖析记录.md)。
 
+## 9. Complex 物理核验的边界上下文
+
+裸核 OOC 的外部输入没有父模块寄存器。若输入直连核内 FF，抽象输入 net 的布线
+长度可能为零，而核内捕获时钟已有插入延迟；因此必须区分这类边界 hold 和内部
+FF→FF hold。仅给抽象端口指定 PARTPIN 范围也不能证明它有真实驱动，路由报告
+仍可能出现 islands、routing errors 和 explicit gaps，均不得作为完成结果。
+
+可选 `NPU_COMPLEX_REGISTERED_CONTEXT=1` 在同一器件、5 ns 时钟和 0.2 ns uncertainty
+下综合 `npu_complex_timing_context`。该核验壳用独立、保留的同域输入 FF 驱动所有
+Complex 端口，并消费全部输出；核内保持通用算子和层级，避免测试激励相关性跨层
+裁剪算子。它不进入生产 SoC，也不是协议或数值仿真器，不提供功能通过证据。
+面积须区分核本身与输入 FF/输出摘要的核验开销。
+
+核验壳的非时钟输入只有 reset，沿用原 reset 例外；其余内部数据路径成为真实
+父 FF→核 FF 或核 FF→父 FF 路径，外部输出仍受 1 ns 预算约束。不得将这种父模块
+上下文与裸核抽象输入 1 ns 报告当作相同 IO 条件的性能 A/B。setup、hold 和路由
+完整性仍须全部检查，最终 SoC 放置布线才证明真实集成上下文下的时序。
+
 ## 7. 200 MHz 下的服务速率约束
 
 ### 7.1 Complex 并行规模与本地存储端口配套
