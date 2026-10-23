@@ -934,3 +934,31 @@ RTL存在 `npu_dma_dispatch → npu_dma_burst_copy → L1 native wide` 的256-bi
 64-bit `npu_dma_engine`是其他格式的兼容通路。不能只看到后者就断言整个SoC DMA
 都受64-bit限制；后续带宽分析必须按真实准入与宽/窄路径分别计数。没有因为CModel
 周期过高而修改估计常数来制造目标达标。
+
+### SoC chat 前端的跨 token UTF-8 修复
+
+使用同一包的真实tokenizer和原生CModel生成序列
+`[108386,0,6567,60757,52801,30,220,14880]` 复现了显示层缺陷：第三个token
+只有后续中文的部分UTF-8字节，decode暂时产生U+FFFD；旧前端立即输出它，第四个
+token补齐“您”后，前缀一致性检查报错。这是确定的流式终端问题，不是采样或
+量化算法的正确性证明。
+
+`IncrementalDecoder` 现将尾部替代字符暂存，完整字符一旦可解码立即输出；回合
+结束再flush真正不完整的尾部。已输出前缀的其他改写仍报错，EOS过滤和token计数
+不变，返回给持久会话的assistant文本也不再包含中间乱码。未改NPU算子、量化
+参数或性能周期计数。已启动的旧前端进程不会自动获得本次Python修改；新启动
+的chat终端才使用新版本，没有为了更新显示层而重启长SoC仿真。
+
+远端 `soc_chat_utf8_decoder_test.log` 的28项测试通过，包含分三token的中文、EOS、
+真实替代字符、截断尾部、非法前缀改写及完整模拟UART回合。真实tokenizer对照
+确认旧实现第4个token失败，新实现逐片输出 `你好! 您好? 请`，与整段decode一致。
+此前37个位置的KV审计记录已实际检查，首尾均为24层写回，未加载固定前缀KV。
+
+同一冻结CModel库已启动第二个独立数值检查，私有驱动仅增加SoC EOS `151645`
+停止和实际输出长度记录，从零KV重新处理完整30-token ChatML“你好”，最多生成
+64token。原runner SHA `fba9464fa347fd86172393c2c42cec20980eaf5645258c424ccd355baf238476`，
+EOS私有驱动 SHA `ad41bee1abcdd5b18dc4da688da60db860d54e2f880f42814c9a40d957ee1ffe`。
+实际runner PID3763023已确认活跃。日志前缀
+`native_cmodel_same_package_nihao_eos`，`.raw.log`保存位置/指令/KV计数，`.stdout`
+仅保存解码回答，`.log`保存配置与终止结果；均位于上述远端日志目录。该检查
+仍是argmax数值诊断，不代表官方sampling、三轮语义或SoC吞吐验收。

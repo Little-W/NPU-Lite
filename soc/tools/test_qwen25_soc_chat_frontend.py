@@ -1,10 +1,14 @@
 import unittest
 import struct
 import tempfile
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 from soc.tools.qwen25_soc_chat_frontend import (
     ConversationState,
+    IncrementalDecoder,
     DEFAULT_CONTEXT_TOKENS,
     HARDWARE_CONTEXT_MAX_TOKENS,
     build_parser,
@@ -18,7 +22,66 @@ from soc.tools.qwen25_soc_chat_frontend import (
     turn_generation_limit,
     validate_requested_context,
     format_turn_performance,
+    _run_turn,
 )
+
+
+class IncrementalDecoderTest(unittest.TestCase):
+    class ByteTokenizer:
+        pieces = {1: b"\xe6", 2: b"\x82", 3: b"\xa8", 4: b"\xe5\xa5\xbd",
+                  5: b"!", 6: b"", 7: b"\xef\xbf\xbd"}
+
+        def decode(self, tokens, **_kwargs):
+            return b"".join(self.pieces[token] for token in tokens).decode(
+                "utf-8", errors="replace")
+
+    def test_chinese_bytes_are_emitted_only_when_complete(self):
+        decoder = IncrementalDecoder(self.ByteTokenizer())
+        pieces = [decoder.push(token) for token in [1, 2, 3, 4, 5, 6]]
+        self.assertEqual(pieces, ["", "", "您", "好", "!", ""])
+        self.assertEqual(decoder.finish(), "")
+        self.assertEqual(decoder.text, "您好!")
+
+    def test_truncated_final_character_is_flushed_at_turn_end(self):
+        decoder = IncrementalDecoder(self.ByteTokenizer())
+        self.assertEqual(decoder.push(1), "")
+        self.assertEqual(decoder.finish(), "\ufffd")
+        self.assertEqual(decoder.text, "\ufffd")
+
+    def test_literal_replacement_character_is_preserved(self):
+        decoder = IncrementalDecoder(self.ByteTokenizer())
+        self.assertEqual(decoder.push(7), "")
+        self.assertEqual(decoder.push(5), "\ufffd!")
+        self.assertEqual(decoder.finish(), "")
+
+    def test_rewriting_an_emitted_prefix_still_fails(self):
+        class RewritingTokenizer:
+            def decode(self, tokens, **_kwargs):
+                return "hello" if len(tokens) == 1 else "different"
+        decoder = IncrementalDecoder(RewritingTokenizer())
+        self.assertEqual(decoder.push(1), "hello")
+        with self.assertRaises(SocChatError):
+            decoder.push(2)
+
+    def test_uart_turn_preserves_split_chinese_and_session_text(self):
+        ids = [1, 2, 3, 4, 5, 6]
+        lines = [f"SOC_QWEN25_CHAT_TOKEN index={i} token={token}\n"
+                 for i, token in enumerate(ids)]
+        lines.append("SOC_QWEN25_CHAT_TURN_END generated_tokens=6 "
+                     "wall_cycles=200000000 retained_context=35\n")
+        process = SimpleNamespace(stdin=StringIO(), stdout=StringIO("".join(lines)),
+                                  poll=lambda: 0)
+        screen, raw_log = StringIO(), StringIO()
+        with redirect_stdout(screen):
+            generated, answer, summary = _run_turn(
+                process, raw_log, [42], 6, self.ByteTokenizer())
+        self.assertEqual(generated, ids)
+        self.assertEqual(answer, "您好!")
+        self.assertIn("Qwen> 您好!\n", screen.getvalue())
+        self.assertNotIn("\ufffd", screen.getvalue())
+        self.assertEqual(summary["retained_context"], 35)
+        self.assertEqual(process.stdin.getvalue(), "T 6 1 42\n")
+        self.assertIn("SOC_QWEN25_CHAT_TURN_END", raw_log.getvalue())
 
 
 class _Tokenizer:

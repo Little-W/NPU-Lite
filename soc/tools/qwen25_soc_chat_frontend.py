@@ -468,6 +468,21 @@ class IncrementalDecoder:
             skip_special_tokens=True,
             clean_up_tokenization_spaces=False,
         )
+        # Byte-level token 的末尾可能只是一个中文字符的前几个 UTF-8 字节。
+        # tokenizer 暂以 U+FFFD 表示它；完整字节到达前不能把它发往终端，
+        # 否则下次正确解码会改写已经显示的前缀，也会污染后续会话文本。
+        return self._emit(decoded.rstrip("\ufffd"))
+
+    def finish(self) -> str:
+        """Flush a genuinely incomplete final character only at turn end."""
+
+        return self._emit(self.tokenizer.decode(
+            self.tokens,
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        ))
+
+    def _emit(self, decoded: str) -> str:
         if decoded.startswith(self.text):
             suffix = decoded[len(self.text) :]
         else:
@@ -535,6 +550,9 @@ def _run_turn(
             summary = parse_integer_fields(line)
         elif line.startswith(ERROR_PREFIXES):
             raise SocChatError(line)
+    tail = decoder.finish()
+    if tail:
+        print(tail, end="", flush=True)
     print()
     wall_cycles = summary.get("wall_cycles", 0)
     token_count = summary.get("generated_tokens", len(generated))
