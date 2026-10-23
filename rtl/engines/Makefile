@@ -32,6 +32,8 @@ DMA_SRCS := \
 	dma/streams/npu_dma_axis_rx_stream.sv \
 	dma/streams/npu_dma_system_to_l1_stream.sv \
 	dma/datapath/npu_dma_l1_copy_pipeline.sv \
+	dma/datapath/npu_dma_l1_convert_admission.sv \
+	dma/datapath/npu_dma_l1_convert_pipeline.sv \
 	dma/control/npu_dma_controller.sv \
 	dma/npu_dma_engine.sv
 MATRIX_SRCS := \
@@ -307,7 +309,7 @@ dma: dma-engine dma-stream dma-axis-rx-stream
 
 dma-engine:
 	mkdir -p $(OBJ_ROOT)
-	$(VERILATOR) $(VFLAGS) --top-module tb_npu_dma_engine \
+	$(VERILATOR) $(VFLAGS) $(DMA_TEST_ARGS) --top-module tb_npu_dma_engine \
 		--Mdir $(OBJ_ROOT)/dma \
 		$(PKG) $(DMA_SRCS) $(MEM) tb/tb_npu_dma_engine.sv
 	$(OBJ_ROOT)/dma/Vtb_npu_dma_engine
@@ -1008,3 +1010,19 @@ complex-parallel-fma:
 		complex/arithmetic/npu_mixed_fma_pipeline.sv complex/arithmetic/npu_mixed_fma_word_pipeline.sv \
 		complex/arithmetic/npu_complex_shared_fma_pipeline.sv tb/tb_npu_complex_parallel_fma.sv
 	$(OBJ_ROOT)/complex-parallel-fma/Vtb_npu_complex_parallel_fma
+
+.PHONY: dma-l1-convert-banked
+dma-l1-convert-banked:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) $(DMA_TEST_ARGS) --top-module tb_npu_dma_l1_convert_banked \
+		--Mdir $(OBJ_ROOT)/dma-l1-convert-banked ../npu_rtl_pkg.sv $(PKG) $(DMA_SRCS) \
+		../memory/npu_l1buf.sv tb/tb_npu_dma_l1_convert_banked.sv
+	$(OBJ_ROOT)/dma-l1-convert-banked/Vtb_npu_dma_l1_convert_banked
+
+.PHONY: dma-l1-convert-admission
+dma-l1-convert-admission:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_dma_l1_convert_admission \
+		--Mdir $(OBJ_ROOT)/dma-l1-convert-admission $(PKG) \
+		dma/datapath/npu_dma_l1_convert_admission.sv tb/tb_npu_dma_l1_convert_admission.sv
+	$(OBJ_ROOT)/dma-l1-convert-admission/Vtb_npu_dma_l1_convert_admission

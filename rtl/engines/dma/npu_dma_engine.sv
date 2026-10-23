@@ -1,4 +1,4 @@
-module npu_dma_engine (
+module npu_dma_engine #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -211,7 +211,7 @@ module npu_dma_engine (
   logic axis_rx_mif_rsp_ready;
   logic axis_rx_start;
 
-  npu_dma_controller u_controller (
+  npu_dma_controller #(.ENABLE_L1_CONVERT_PIPELINE(ENABLE_L1_CONVERT_PIPELINE)) u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(task_valid_i && !axis_rx_active && !axis_rx_start),

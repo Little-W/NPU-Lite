@@ -115,6 +115,9 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/streams/npu_eth_dma_axis_frontend.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/streams/npu_eth_udp_axis_parser.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/streams/npu_dma_system_to_l1_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_copy_pipeline.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_convert_admission.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_convert_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/control/npu_dma_controller.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/array/npu_matrix_base_mul4x8.sv

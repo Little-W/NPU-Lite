@@ -1,4 +1,4 @@
-module tb_npu_dma_engine;
+module tb_npu_dma_engine #(parameter bit ENABLE_CONVERT=1'b1, parameter bit MEMORY_STALL=1'b0);
   import npu_engine_pkg::*;
 
   logic clk;
@@ -24,6 +24,15 @@ module tb_npu_dma_engine;
   logic l1_rsp_ready;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
+  logic memory_read_ready,memory_write_ready;
+  integer memory_phase_q;
+  wire read_allow=!MEMORY_STALL || memory_phase_q%11>=3;
+  wire write_allow=!MEMORY_STALL || memory_phase_q%97>=48;
+  assign l1_req_ready=memory_read_ready && read_allow;
+  assign l1_copy_write_req_ready=memory_write_ready && write_allow;
+  always @(posedge clk)
+    if(!reset_n || (task_valid && task_ready))memory_phase_q<=0;
+    else memory_phase_q<=memory_phase_q+1;
   logic l1_copy_write_req_valid;
   logic l1_copy_write_req_ready;
   logic [20:0] l1_copy_write_req_addr;
@@ -71,7 +80,7 @@ module tb_npu_dma_engine;
   logic l1_trace_clear;
   integer l1_read_trace_count;
 
-  npu_dma_engine dut (
+  npu_dma_engine #(.ENABLE_L1_CONVERT_PIPELINE(ENABLE_CONVERT)) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .task_valid_i(task_valid),
@@ -137,8 +146,8 @@ module tb_npu_dma_engine;
   ) l1 (
     .clk_i(clk),
     .reset_n(reset_n),
-    .req_valid_i(l1_req_valid),
-    .req_ready_o(l1_req_ready),
+    .req_valid_i(l1_req_valid && read_allow),
+    .req_ready_o(memory_read_ready),
     .req_write_i(l1_req_write),
     .req_addr_i(l1_req_addr),
     .req_wdata_i(l1_req_wdata),
@@ -148,8 +157,8 @@ module tb_npu_dma_engine;
     .rsp_ready_i(l1_rsp_ready),
     .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status),
-    .write2_valid_i(l1_copy_write_req_valid),
-    .write2_ready_o(l1_copy_write_req_ready),
+    .write2_valid_i(l1_copy_write_req_valid && write_allow),
+    .write2_ready_o(memory_write_ready),
     .write2_addr_i(l1_copy_write_req_addr),
     .write2_data_i(l1_copy_write_req_data),
     .write2_strb_i(l1_copy_write_req_strb),
@@ -328,6 +337,8 @@ module tb_npu_dma_engine;
   task automatic submit_and_expect(input logic [7:0] expected_status);
     submit_and_expect_fault(expected_status, 48'd0);
   endtask
+
+  `include "tb/tb_npu_dma_l1_convert_cases.svh"
 
   initial begin
     clk = 1'b0;
@@ -1113,12 +1124,13 @@ module tb_npu_dma_engine;
       $fatal(1, "DMA empty-tensor progress %0d expected 0",
              done_progress);
 
+    test_l1_conversion_cases();
     $display("tb_npu_dma_engine PASS");
     $finish;
   end
 
   initial begin
-    #2ms;
+    #10ms;
     $fatal(1, "tb_npu_dma_engine global timeout");
   end
 endmodule
