@@ -142,6 +142,8 @@ COMPLEX_SRCS := \
 	complex/streams/npu_complex_int8_argmax_stream.sv \
 	complex/streams/npu_complex_quant_stream.sv \
 	complex/memory/npu_complex_l1_row_reader.sv \
+	complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
+	complex/control/npu_complex_pv_sum_prepare.sv \
 	complex/memory/npu_complex_pv_value_store.sv \
 	complex/streams/npu_complex_online_softmax_pv.sv \
 	complex/arithmetic/npu_complex_math_request_decode.sv \
@@ -779,7 +781,7 @@ complex-pv-value-store:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert -O3 -j 32 --top-module tb_npu_complex_pv_value_store \
 		--Mdir $(OBJ_ROOT)/complex-pv-value-store \
-		../common/npu_sync_sdp_ram.sv complex/memory/npu_complex_pv_value_store.sv \
+		../common/npu_sync_sdp_ram.sv complex/arithmetic/npu_complex_scaled_i16_pkg.sv complex/memory/npu_complex_pv_value_store.sv \
 		tb/tb_npu_complex_pv_value_store.sv $(abspath tb/npu_pv_value_store_reference.cpp)
 	$(OBJ_ROOT)/complex-pv-value-store/Vtb_npu_complex_pv_value_store
 
@@ -795,6 +797,8 @@ complex-online-softmax-pv:
 		complex/arithmetic/npu_mixed_fma_pipeline.sv \
 		complex/arithmetic/npu_complex_fma_pair_share.sv \
 		complex/memory/npu_complex_l1_row_reader.sv \
+		complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
+		complex/control/npu_complex_pv_sum_prepare.sv \
 		complex/memory/npu_complex_pv_value_store.sv \
 		complex/streams/npu_complex_online_softmax_pv.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv

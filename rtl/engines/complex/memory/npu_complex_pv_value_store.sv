@@ -36,21 +36,6 @@ module npu_complex_pv_value_store (
       {1'b0,last_lane[5:2]}<consumed_quads_i);
   assign write_pending_o=pending_q;
 
-  // INT16只有16个有效位，加六位有符号2的幂指数后仍为正规FP32，转换无需舍入。
-  function automatic [31:0] convert_i16(input logic [15:0] value,input logic [5:0] exponent);
-    logic [15:0] magnitude;
-    logic [3:0] highest;
-    logic [31:0] shifted;
-    logic signed [8:0] exp_field;
-    begin
-      magnitude=value[15] ? ~value+16'd1 : value;
-      highest=0;
-      for(integer b=0;b<16;b=b+1)if(magnitude[b])highest=4'(b);
-      shifted={16'd0,magnitude} << (23-highest);
-      exp_field=9'sd127+$signed({5'd0,highest})+$signed({{3{exponent[5]}},exponent});
-      convert_i16=value==0 ? 32'd0 : {value[15],exp_field[7:0],shifted[22:0]};
-    end
-  endfunction
   always_comb begin
     for(integer bank=0;bank<4;bank=bank+1)begin
       logic [1:0] delta;
@@ -75,7 +60,7 @@ module npu_complex_pv_value_store (
       .clk_i,.write_valid_i(!clear_i && (scalar_write || (pending_q && valid_q[bank]))),
       .write_addr_i(scalar_write ? scalar_write_lane_i[5:2] : lane_q[bank][5:2]),
       .write_data_i(scalar_write ? scalar_write_data_i :
-          (int16_i ? convert_i16(raw_q[bank][15:0],exponent_i) : raw_q[bank])),
+          (int16_i ? npu_complex_scaled_i16_pkg::scaled_i16_to_fp32(raw_q[bank][15:0],exponent_i) : raw_q[bank])),
       .read_valid_i,.read_addr_i,.read_data_o(read_data_o[bank]));
   end
 `ifndef SYNTHESIS

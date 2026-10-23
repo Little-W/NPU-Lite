@@ -99,6 +99,8 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_legacy_path.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_task_router.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/memory/npu_complex_l1_row_reader.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_scaled_i16_pkg.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/control/npu_complex_pv_sum_prepare.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/memory/npu_complex_pv_value_store.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/memory/npu_complex_l1_fabric.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_engine.sv

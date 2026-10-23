@@ -9,6 +9,10 @@ module npu_complex_online_pipeline_monitor (
   input wire value_prefetch_q,
   input wire [4:0] vector_pending_q,
   input wire math_inflight_q,
+  input wire sum_req,sum_rsp_ready,vec_retire_fire,old_rescale_q,
+  input wire vector_operands_valid_q,value_store_ready,value_stream_beat,value_stream_owner,
+  input wire [15:0] numerator_pending_q,
+  input wire [5:0] vector_base_q,
   input wire vec_fma_issue, vec_fma_all_ready,
   input wire math_req_valid_o, math_req_ready_i,
   input wire l1_req_valid_o, l1_req_ready_i, l1_req_write_o
@@ -17,6 +21,8 @@ module npu_complex_online_pipeline_monitor (
   integer math_wait_cycles [0:9];
   integer total, vector_elements, math_requests, reads, writes, prefetch_cycles;
   integer vector_pending_cycles,math_vector_overlap,value_vector_overlap;
+  integer sum_background_requests,sum_background_wait,value_guard_stalls,value_beats;
+  integer operand_wait,numerator_wait,pv_first_issue,pv_last_retire,pv_elements;
   logic active;
   always @(posedge clk_i) begin
     if (!reset_n || task_start) begin
@@ -25,6 +31,8 @@ module npu_complex_online_pipeline_monitor (
       total=0; vector_elements=0; math_requests=0;
       reads=0; writes=0; prefetch_cycles=0;
       vector_pending_cycles=0;math_vector_overlap=0;value_vector_overlap=0;
+      sum_background_requests=0;sum_background_wait=0;value_guard_stalls=0;value_beats=0;
+      operand_wait=0;numerator_wait=0;pv_first_issue=-1;pv_last_retire=-1;pv_elements=0;
       active=reset_n && task_start;
     end else if (active) begin
       if (state_q>=21) $fatal(1,"Online PV monitor state definition is stale");
@@ -35,6 +43,19 @@ module npu_complex_online_pipeline_monitor (
       end
       total++;
       if (vec_fma_issue && vec_fma_all_ready) vector_elements+=4;
+      if(vec_fma_issue && vec_fma_all_ready && !old_rescale_q)begin
+        if(pv_first_issue<0)pv_first_issue=total;
+        pv_elements+=4;
+      end
+      if(vec_retire_fire && !old_rescale_q)pv_last_retire=total;
+      if(sum_req && math_req_ready_i)sum_background_requests++;
+      if(sum_rsp_ready)sum_background_wait++;
+      if(value_stream_owner && value_stream_beat)begin
+        if(value_store_ready)value_beats++;else value_guard_stalls++;
+      end
+      if(state_q==8 && !vector_operands_valid_q)operand_wait++;
+      if((state_q==7 || (state_q==8 && !vector_operands_valid_q)) &&
+          numerator_pending_q[vector_base_q[5:2]])numerator_wait++;
       if (math_req_valid_o && math_req_ready_i) math_requests++;
       if (l1_req_valid_o && l1_req_ready_i) begin
         if (l1_req_write_o) writes++; else reads++;
@@ -61,6 +82,10 @@ module npu_complex_online_pipeline_monitor (
           math_wait_cycles[0]);
         $display("ONLINE_PV_OVERLAP_PROFILE mode=%0d valid_length=%0d vector_pending_cycles=%0d math_vector_overlap=%0d value_vector_overlap=%0d",
           mode_q,valid_length_q,vector_pending_cycles,math_vector_overlap,value_vector_overlap);
+        $display("ONLINE_PV_ROW_PIPELINE_PROFILE mode=%0d valid_length=%0d sum_background_requests=%0d sum_background_wait=%0d value_beats=%0d value_guard_stalls=%0d operand_wait=%0d numerator_wait=%0d pv_elements=%0d pv_window_cycles=%0d",
+          mode_q,valid_length_q,sum_background_requests,sum_background_wait,value_beats,
+          value_guard_stalls,operand_wait,numerator_wait,pv_elements,
+          pv_first_issue<0 ? 0 : pv_last_retire-pv_first_issue+1);
         active=0;
       end
     end

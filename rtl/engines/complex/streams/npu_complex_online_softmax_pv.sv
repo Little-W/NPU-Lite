@@ -16,7 +16,8 @@ module npu_complex_online_softmax_pv #(
   parameter bit ENABLE_WEIGHT_STREAM = 1'b1,
   parameter bit ENABLE_VALUE_STREAM = 1'b1,
   parameter bit OVERLAP_VALUE_PREPARE = 1'b1,
-  parameter bit PREFETCH_VALUE_DURING_VECTOR = 1'b1
+  parameter bit PREFETCH_VALUE_DURING_VECTOR = 1'b1,
+  parameter bit PIPELINE_SCORE_ROWS = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -177,6 +178,24 @@ module npu_complex_online_softmax_pv #(
   // 已接受但尚未返回的四通道事务；状态前进后仍必须接收写回。
   logic [4:0] vector_pending_q;
   logic next_value_prepared_q;
+  logic [15:0] numerator_pending_q;
+  logic vector_operands_valid_q;
+  wire sum_active,sum_ready,sum_req,sum_rsp_ready,sum_update;
+  wire [31:0] sum_weight,sum_operand,sum_rhs,sum_result;
+  wire next_row_eligible=OVERLAP_VALUE_PREPARE && ENABLE_VALUE_STREAM && weight_stream_q &&
+      !old_rescale_q && index_q+1'b1<valid_length_q;
+  wire sum_start=PIPELINE_SCORE_ROWS && PREFETCH_VALUE_DURING_VECTOR && next_row_eligible &&
+      state_q==ST_VEC_MUL_PRIME;
+  wire vector_launch=state_q==ST_VALUE_WAIT && value_stage_q==VALUE_DONE &&
+      (!sum_active || sum_ready) &&
+      (PIPELINE_SCORE_ROWS ? !numerator_pending_q[0] : vector_pending_q==0);
+  npu_complex_pv_sum_prepare u_next_sum(
+    .clk_i,.reset_n,.clear_i(task_start || vector_launch),.start_i(sum_start),
+    .allow_request_i(state_q!=ST_IDLE && state_q!=ST_MATH_DRAIN && state_q!=ST_DONE),
+    .weight_i(weight_buffer_rdata),.sum_i(running_sum_q),.active_o(sum_active),.ready_o(sum_ready),
+    .weight_o(sum_weight),.req_valid_o(sum_req),.req_ready_i(math_req_ready_i),
+    .req_sum_o(sum_operand),.req_weight_o(sum_rhs),.rsp_valid_i(math_rsp_valid_i),
+    .rsp_ready_o(sum_rsp_ready),.rsp_sum_i(math_result_i),.sum_valid_o(sum_update),.sum_o(sum_result));
   logic score_cache_valid_q, cache_response_q;
   logic [63:0] score_cache_word_q;
   logic [7:0] score_cache_base_q;
@@ -204,47 +223,9 @@ module npu_complex_online_softmax_pv #(
 
   wire vec_fma_all_ready = &vec_fma_s_ready;
   wire vec_fma_all_valid = &vec_fma_m_valid;
-  wire vec_fma_issue = state_q == ST_VEC_MUL_ISSUE && vector_issue_count_q < 5'd16;
+  wire vec_fma_issue = state_q == ST_VEC_MUL_ISSUE && vector_issue_count_q < 5'd16 && vector_operands_valid_q;
   wire vec_issue_fire = vec_fma_issue && vec_fma_all_ready;
   wire vec_retire_fire = vec_fma_all_valid && vector_pending_q!=0;
-
-  function automatic [31:0] int16_to_fp32_scaled(
-    input logic signed [15:0] value,
-    input logic [5:0] scale_exponent,
-    input logic exponent_is_six_bit
-  );
-    logic [15:0] magnitude;
-    logic [22:0] fraction;
-    logic [31:0] shifted;
-    integer bit_index;
-    integer highest_bit;
-    integer unbiased_exponent;
-    integer exponent_field;
-    begin
-      if (value == 0) begin
-        int16_to_fp32_scaled = 32'd0;
-      end else begin
-        magnitude = value[15] ? (~value[15:0] + 16'd1) : value[15:0];
-        highest_bit = 0;
-        for (bit_index = 0; bit_index < 16; bit_index = bit_index + 1)
-          if (magnitude[bit_index]) highest_bit = bit_index;
-        unbiased_exponent = highest_bit +
-            (exponent_is_six_bit
-              ? $signed({{26{scale_exponent[5]}}, scale_exponent})
-              : $signed({{28{scale_exponent[3]}}, scale_exponent[3:0]}));
-        if (unbiased_exponent < -126)
-          int16_to_fp32_scaled = {value[15], 31'd0};
-        else if (unbiased_exponent > 127)
-          int16_to_fp32_scaled = {value[15], 8'hff, 23'd0};
-        else begin
-          shifted = {16'd0, magnitude} << (23 - highest_bit);
-          fraction = shifted[22:0];
-          exponent_field = unbiased_exponent + 127;
-          int16_to_fp32_scaled = {value[15], exponent_field[7:0], fraction};
-        end
-      end
-    end
-  endfunction
 
   function automatic signed [15:0] response_int16(
     input logic [63:0] word,
@@ -295,9 +276,9 @@ module npu_complex_online_softmax_pv #(
   wire [2:0] cache_score_byte_offset = int16_mode_q
       ? {index_q[1:0],1'b0} : {index_q[0],2'b00};
   wire [31:0] cached_score_value = int16_mode_q
-      ? int16_to_fp32_scaled(
+      ? npu_complex_scaled_i16_pkg::scaled_i16_to_fp32(
           response_int16(score_cache_word_q,cache_score_byte_offset),
-          {2'd0,score_exponent_q},1'b0)
+          {{2{score_exponent_q[3]}},score_exponent_q})
       : (cache_score_byte_offset[2]
           ? score_cache_word_q[63:32] : score_cache_word_q[31:0]);
   wire [20:0] read_addr =
@@ -331,18 +312,17 @@ module npu_complex_online_softmax_pv #(
       ? cache_response_value_q : int16_mode_q &&
       (read_kind_q == RD_SCORE || read_kind_q == RD_LANE_SCORE ||
        read_kind_q == RD_SUM_SCORE || read_kind_q == RD_VALUE)
-      ? int16_to_fp32_scaled(
+      ? npu_complex_scaled_i16_pkg::scaled_i16_to_fp32(
           response_int16(l1_rsp_rdata_i, response_byte_offset_q),
           read_kind_q == RD_VALUE ? value_exponent_q :
-            {2'd0, score_exponent_q},
-          read_kind_q == RD_VALUE)
+            {{2{score_exponent_q[3]}}, score_exponent_q})
       : response_raw_value;
   wire signed [15:0] response_score_i16 = cache_response_q
       ? response_int16(score_cache_word_q, cache_score_byte_offset)
       : response_int16(l1_rsp_rdata_i, response_byte_offset_q);
   wire [31:0] chunk_max_value = int16_mode_q
-      ? int16_to_fp32_scaled(chunk_max_i16_q,
-                             {2'd0, score_exponent_q}, 1'b0)
+      ? npu_complex_scaled_i16_pkg::scaled_i16_to_fp32(chunk_max_i16_q,
+                             {{2{score_exponent_q[3]}}, score_exponent_q})
       : chunk_max_q;
 
   if(ENABLE_WEIGHT_STREAM) begin:g_weight_buffer
@@ -356,8 +336,8 @@ module npu_complex_online_softmax_pv #(
       .read_data_o(score_buffer_rdata));
     npu_sync_sdp_ram #(.WIDTH(32),.DEPTH(128),.BLOCK_RAM(1'b1)) u_weight (
       .clk_i,.write_valid_i(weight_retire),.write_addr_i(weight_retire_q[6:0]),
-      .write_data_i(math_result_i),.read_valid_i(weight_read),
-      .read_addr_i(index_q[6:0]),.read_data_o(weight_buffer_rdata));
+      .write_data_i(math_result_i),.read_valid_i(weight_read || sum_start),
+      .read_addr_i(sum_start ? index_q[6:0]+7'd1 : index_q[6:0]),.read_data_o(weight_buffer_rdata));
   end else begin:g_scalar_weight
     assign score_buffer_rdata=32'd0;
     assign weight_buffer_rdata=32'd0;
@@ -397,15 +377,15 @@ module npu_complex_online_softmax_pv #(
   end
   always_comb begin
     pv_bank_read_addr = '0;
-    pv_bank_read_valid = state_q == ST_VEC_MUL_PRIME ||
-                         (state_q == ST_VEC_MUL_ISSUE &&
-                          vector_issue_count_q < 5'd15 && vec_fma_all_ready);
-    if (state_q == ST_VEC_MUL_PRIME) begin
-      for (integer bank = 0; bank < 4; bank++)
-        pv_bank_read_addr[bank] = 4'd0;
-    end else if (pv_bank_read_valid) begin
-      for (integer bank = 0; bank < 4; bank++)
-        pv_bank_read_addr[bank] = vector_base_q[5:2] + 4'd1;
+    // 同步RAM只在依赖已退休时读取；不能把同拍read-first写回当作新数据。
+    pv_bank_read_valid=(state_q==ST_VEC_MUL_PRIME ||
+        (state_q==ST_VEC_MUL_ISSUE && !vector_operands_valid_q)) &&
+        !numerator_pending_q[vector_base_q[5:2]];
+    for(integer bank=0;bank<4;bank++)pv_bank_read_addr[bank]=vector_base_q[5:2];
+    if(vec_issue_fire && vector_issue_count_q<15 &&
+        !numerator_pending_q[vector_base_q[5:2]+4'd1])begin
+      pv_bank_read_valid=1;
+      for(integer bank=0;bank<4;bank++)pv_bank_read_addr[bank]=vector_base_q[5:2]+4'd1;
     end
 
     lane_num_bank_write_valid = 4'b0;
@@ -418,8 +398,7 @@ module npu_complex_online_softmax_pv #(
     // V 与分子各自的 bank 同步预取，为融合乘加同时提供输入。
     if (!old_rescale_q && (state_q == ST_VEC_MUL_PRIME || state_q == ST_VEC_MUL_ISSUE)) begin
       lane_num_bank_read_valid = pv_bank_read_valid;
-      lane_num_read_index = state_q == ST_VEC_MUL_PRIME
-          ? 6'd0 : {vector_base_q[5:2] + 4'd1, 2'b00};
+      lane_num_read_index = {pv_bank_read_addr[0],2'b00};
     end else if (state_q == ST_NUM_OUT_PRIME) begin
       lane_num_bank_read_valid = 1'b1;
       lane_num_read_index = 6'd0;
@@ -505,12 +484,12 @@ module npu_complex_online_softmax_pv #(
     endcase
   end
 
-  assign math_req_valid_o = state_q == ST_MATH_REQ ||
+  assign math_req_valid_o = sum_req || state_q == ST_MATH_REQ ||
       (weight_pass && weight_issue_q<valid_length_q);
-  assign math_rsp_ready_o = state_q == ST_MATH_RSP || state_q == ST_MATH_DRAIN || weight_pass;
-  assign math_operation_o = weight_pass ? MATH_WEIGHT : math_operation;
-  assign math_operand0_o = weight_pass ? score_buffer_rdata : math_operand0;
-  assign math_operand1_o = weight_pass ? merged_max_q : math_operand1;
+  assign math_rsp_ready_o = state_q == ST_MATH_RSP || state_q == ST_MATH_DRAIN || weight_pass || sum_rsp_ready;
+  assign math_operation_o = sum_req ? MATH_ADD : weight_pass ? MATH_WEIGHT : math_operation;
+  assign math_operand0_o = sum_req ? sum_operand : weight_pass ? score_buffer_rdata : math_operand0;
+  assign math_operand1_o = sum_req ? sum_rhs : weight_pass ? merged_max_q : math_operand1;
 
   genvar vec_lane;
   generate
@@ -591,6 +570,7 @@ module npu_complex_online_softmax_pv #(
       lane_num_output_index_q <= 2'd0;
       vector_issue_count_q <= 0;
       vector_pending_q<=0;next_value_prepared_q<=0;
+      numerator_pending_q<=0;vector_operands_valid_q<=0;
       vector_base_q <= 0;
     end else begin
       if (task_start) begin
@@ -621,6 +601,7 @@ module npu_complex_online_softmax_pv #(
         vector_base_q <= 0;
         vector_issue_count_q <= 0;
         vector_pending_q<=0;next_value_prepared_q<=0;
+      numerator_pending_q<=0;vector_operands_valid_q<=0;
         running_max_q <= 32'hff80_0000; running_sum_q <= 0; old_scale_q <= 0;
         old_rescale_q <= 1'b0; final_scale_q <= 1'b0;
         progress_q <= 0;
@@ -634,6 +615,11 @@ module npu_complex_online_softmax_pv #(
       end else begin
         if(math_req_valid_o && math_req_ready_i) math_inflight_q <= 1'b1;
         if(math_rsp_valid_i && math_rsp_ready_o) math_inflight_q <= 1'b0;
+        if(sum_update)running_sum_q<=sum_result;
+        if(vec_retire_fire)numerator_pending_q[vec_fma_m_tag[0][5:2]]<=0;
+        if(vec_issue_fire)numerator_pending_q[vector_base_q[5:2]]<=1;
+        if(vec_issue_fire)vector_operands_valid_q<=pv_bank_read_valid && vector_issue_count_q<15;
+        else if(pv_bank_read_valid)vector_operands_valid_q<=1;
         case({vec_issue_fire,vec_retire_fire})
           2'b10:vector_pending_q<=vector_pending_q+1'b1;
           2'b01:vector_pending_q<=vector_pending_q-1'b1;
@@ -889,7 +875,7 @@ module npu_complex_online_softmax_pv #(
           endcase
         end
 
-        if (state_q == ST_VALUE_WAIT && value_stage_q == VALUE_DONE && vector_pending_q==0) begin
+        if (vector_launch) begin
           value_prefetch_q <= 1'b0;early_value_q<=0;
           vector_base_q <= 6'd0;
           vector_issue_count_q <= 5'd0;
@@ -907,7 +893,7 @@ module npu_complex_online_softmax_pv #(
           end
         end
 
-        if (state_q == ST_VEC_MUL_PRIME) begin
+        if (state_q == ST_VEC_MUL_PRIME && pv_bank_read_valid) begin
           state_q <= ST_VEC_MUL_ISSUE;
           if(PREFETCH_VALUE_DURING_VECTOR && OVERLAP_VALUE_PREPARE && ENABLE_VALUE_STREAM &&
               weight_stream_q && !old_rescale_q && index_q+1'b1<valid_length_q)begin
@@ -937,7 +923,9 @@ module npu_complex_online_softmax_pv #(
               // 旧分子仍在返回；下一轮计算必须等vector_pending归零。
               next_value_prepared_q<=1;
               index_q<=index_q+1'b1;lane_q<=0;
-              read_kind_q<=RD_LANE_SCORE;state_q<=ST_READ_REQ;
+              if(sum_active)begin
+                weight_q<=sum_weight;state_q<=ST_VALUE_WAIT;
+              end else begin read_kind_q<=RD_LANE_SCORE;state_q<=ST_READ_REQ;end
             end else state_q <= ST_VEC_MUL_WAIT;
           end
         end
@@ -946,8 +934,7 @@ module npu_complex_online_softmax_pv #(
           for (init_lane = 0; init_lane < 4; init_lane = init_lane + 1)
             lane_num_valid_q[vec_fma_m_tag[init_lane] + 6'(init_lane)] <= 1'b1;
           if (vec_fma_m_tag[0] == 6'd60) begin
-            vector_base_q <= 6'd0;
-            vector_issue_count_q <= 5'd0;
+            if(!next_value_prepared_q)begin vector_base_q<=0;vector_issue_count_q<=0;end
             if(next_value_prepared_q)begin
               // 下一行的math/V准备可能仍在进行，不覆盖其控制状态。
               next_value_prepared_q<=0;
@@ -993,7 +980,11 @@ module npu_complex_online_softmax_pv #(
   end
 `ifndef SYNTHESIS
   always_ff @(posedge clk_i) if(reset_n)begin
-    if(vec_fma_all_valid)assert(vector_pending_q!=0)
+    if(state_q==ST_IDLE || state_q==ST_DONE)assert(!math_req_valid_o)
+      else $fatal(1,"PV emitted a math request outside an active task");
+    if(vec_issue_fire)assert(!numerator_pending_q[vector_base_q[5:2]])
+      else $fatal(1,"PV numerator reissued before its previous writeback");
+    if(vec_fma_all_valid)assert(vector_pending_q!=0 && numerator_pending_q[vec_fma_m_tag[0][5:2]])
       else $fatal(1,"PV response without an accepted vector transaction");
     if(done_valid_o)assert(vector_pending_q==0 && !math_inflight_q && !value_store_pending)
       else $fatal(1,"PV completed with outstanding arithmetic");

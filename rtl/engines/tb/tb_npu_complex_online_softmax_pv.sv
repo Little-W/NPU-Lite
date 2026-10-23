@@ -4,6 +4,7 @@ module tb_npu_complex_online_softmax_pv #(
   parameter bit VALUE_STREAM = 1'b1,
   parameter bit OVERLAP_PREPARE = 1'b1,
   parameter bit EARLY_VALUE = 1'b1,
+  parameter bit PIPELINE_ROWS = 1'b1,
   parameter bit ISOLATE_TASK_STALL_PHASE = 1'b0
 );
   import npu_engine_pkg::*;
@@ -28,6 +29,18 @@ module tb_npu_complex_online_softmax_pv #(
   logic [3:0] score_exponent;
   logic [5:0] value_exponent;
   logic math_req_valid, math_req_ready;
+  logic raw_math_ready,block_next_sum=0;
+  wire math_permit=!block_next_sum || !dut.sum_active;
+  assign math_req_ready=raw_math_ready && math_permit;
+  logic raw_math_rsp_valid,raw_math_rsp_ready,hold_sum_response=0;
+  integer sum_response_hold_cycles=0;
+  assign math_rsp_valid=raw_math_rsp_valid && sum_response_hold_cycles==0;
+  assign raw_math_rsp_ready=math_rsp_ready && sum_response_hold_cycles==0;
+  always @(posedge clk)
+    if(!reset_n)sum_response_hold_cycles<=0;
+    else if(hold_sum_response && dut.sum_active && math_req_valid && math_req_ready)
+      sum_response_hold_cycles<=140;
+    else if(sum_response_hold_cycles>0)sum_response_hold_cycles<=sum_response_hold_cycles-1;
   logic [3:0] math_operation;
   logic [31:0] math_operand0, math_operand1, math_result;
   logic math_rsp_valid, math_rsp_ready;
@@ -134,7 +147,7 @@ module tb_npu_complex_online_softmax_pv #(
   npu_complex_online_softmax_pv #(
     .EXTERNAL_FMA_MASK(SHARED_FMA ? 4'b1111 : 4'b0000),
     .ENABLE_WEIGHT_STREAM(WEIGHT_STREAM),.ENABLE_VALUE_STREAM(VALUE_STREAM),
-    .OVERLAP_VALUE_PREPARE(OVERLAP_PREPARE),.PREFETCH_VALUE_DURING_VECTOR(EARLY_VALUE)
+    .OVERLAP_VALUE_PREPARE(OVERLAP_PREPARE),.PREFETCH_VALUE_DURING_VECTOR(EARLY_VALUE),.PIPELINE_SCORE_ROWS(PIPELINE_ROWS)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
@@ -212,10 +225,10 @@ module tb_npu_complex_online_softmax_pv #(
 
   npu_complex_math_dispatch shared_math_seq (
     .clk_i(clk), .reset_n(reset_n),
-    .req_valid_i(math_req_valid), .req_ready_o(math_req_ready),
+    .req_valid_i(math_req_valid && math_permit), .req_ready_o(raw_math_ready),
     .operation_i(math_operation), .operand0_i(math_operand0),
-    .operand1_i(math_operand1), .rsp_valid_o(math_rsp_valid),
-    .rsp_ready_i(math_rsp_ready), .result_o(math_result),
+    .operand1_i(math_operand1), .rsp_valid_o(raw_math_rsp_valid),
+    .rsp_ready_i(raw_math_rsp_ready), .result_o(math_result),
     .alu_req_valid_o(alu_req_valid), .alu_req_ready_i(alu_req_ready),
     .alu_operation_o(alu_operation), .alu_operand0_o(alu_operand0),
     .alu_operand1_o(alu_operand1), .alu_rsp_valid_i(alu_rsp_valid),
@@ -626,17 +639,32 @@ module tb_npu_complex_online_softmax_pv #(
       put16('h1000+row*2,16'd0);
       for(integer lane=0;lane<64;lane++)put16('h2000+row*128+lane*2,16'd1);
     end
-    inject_fault=1;hold_on_fault=1;expected_status=NPU_STATUS_BUS_DECERR;
+    inject_fault=1;hold_on_fault=1;hold_sum_response=1;expected_status=NPU_STATUS_BUS_DECERR;
     launch(2'd0);
     assert(l1.count_q==0 && dut.vector_pending_q==0 && math_accepted==math_retired &&
         done_fault_addr==48'h2080 && done_progress==0)
       else $fatal(1,"overlapped value fault returned before vector/math/read drain");
-    inject_fault=0;hold_on_fault=0;fault_row=0;expected_status=NPU_STATUS_SUCCESS;
+    inject_fault=0;hold_on_fault=0;hold_sum_response=0;fault_row=0;expected_status=NPU_STATUS_SUCCESS;
     launch(2'd0);launch(2'd2);
     for(integer lane=0;lane<64;lane++)
       assert(get32('h8010+lane*4)==32'h3f800000)
         else $fatal(1,"overlapped fault contaminated following valid task");
     $display("ONLINE_OVERLAP_FAULT_VECTOR_DRAIN_RECOVERY_PASS");
+
+    // 下一SUM尚未被数学单元接受时发生V错误；退出后解除阻塞也不能发出孤儿请求。
+    reset_online_state();fault_row=1;block_next_sum=1;inject_fault=1;
+    expected_status=NPU_STATUS_BUS_DECERR;
+    launch(2'd0);
+    block_next_sum=0;inject_fault=0;fault_row=0;
+    repeat(8)@(negedge clk);
+    assert(!math_req_valid && math_accepted==math_retired && l1.count_q==0)
+      else $fatal(1,"unaccepted background SUM escaped after fault completion");
+    expected_status=NPU_STATUS_SUCCESS;
+    launch(2'd0);launch(2'd2);
+    for(integer lane=0;lane<64;lane++)
+      assert(get32('h8010+lane*4)==32'h3f800000)
+        else $fatal(1,"cancelled background SUM contaminated next task");
+    $display("ONLINE_UNACCEPTED_SUM_FAULT_IDLE_RECOVERY_PASS");
 
     // Independent libm fmaf oracle: exp(-0.25)=0x3f475f7d in the math recipe.
     // A separate rounded MUL followed by ADD gives zero; a true FMA preserves the residual.
