@@ -132,6 +132,7 @@ module npu_mv_memory_path #(
   logic local_protocol_error_q;
   logic matrix_write_order_hazard;
   logic matrix_meta_write_hazard;
+  logic matrix_queued_write_hazard;
 
   function automatic logic [MATRIX_META_PTR_W-1:0]
     next_matrix_meta_ptr(
@@ -147,12 +148,22 @@ module npu_mv_memory_path #(
     (local_rsp_valid_q && vector_rsp_ready_i);
 
   /*
-   * Each engine writes into a one-entry request holder.  The ready returned
-   * to an engine depends only on that holder's valid bit; cache lookup,
-   * invalidation, arbitration, and downstream backpressure begin after the
-   * request has been registered.
+   * Matrix 使用双项请求 FIFO，在消费队首时可同时接收下一拍；ready 仅取决于
+   * 已登记的占用数，不把 L1 grant 组合反馈给计算单元。Vector 的标量请求仍由
+   * 单项寄存保存。旁路查询必须检查整个 Matrix FIFO，不能只检查队首写请求。
    */
-  assign matrix_req_ready_o = !matrix_hold_valid_q;
+  npu_mv_l1_request_fifo #(.DEPTH(2)) u_matrix_request_fifo (
+    .clk_i, .reset_n,
+    .s_valid_i(matrix_req_valid_i), .s_ready_o(matrix_req_ready_o),
+    .s_write_i(matrix_req_write_i), .s_addr_i(matrix_req_addr_i),
+    .s_wdata_i(matrix_req_wdata_i), .s_wstrb_i(matrix_req_wstrb_i),
+    .m_valid_o(matrix_hold_valid_q), .m_ready_i(matrix_path_req_ready),
+    .m_write_o(matrix_hold_write_q), .m_addr_o(matrix_hold_addr_q),
+    .m_wdata_o(matrix_hold_wdata_q), .m_wstrb_o(matrix_hold_wstrb_q),
+    .pending_write_query_valid_i(vector_hold_valid_q),
+    .pending_write_query_addr_i(vector_hold_addr_q),
+    .pending_write_hazard_o(matrix_queued_write_hazard)
+  );
   assign vector_req_ready_o = !vector_hold_valid_q;
   assign matrix_input_accept =
     matrix_req_valid_i && matrix_req_ready_o;
@@ -188,11 +199,7 @@ module npu_mv_memory_path #(
     (matrix_fill_valid_q &&
      matrix_fill_addr_q[20:3] == vector_hold_addr_q[20:3]) ||
     (L1_PORTS == 2 && matrix_meta_write_hazard) ||
-    (
-      matrix_hold_valid_q &&
-      matrix_hold_write_q &&
-      matrix_hold_addr_q[20:3] == vector_hold_addr_q[20:3]
-    ) ||
+    matrix_queued_write_hazard ||
     (
       matrix_input_accept &&
       matrix_req_write_i
@@ -339,11 +346,6 @@ module npu_mv_memory_path #(
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      matrix_hold_valid_q <= 1'b0;
-      matrix_hold_write_q <= 1'b0;
-      matrix_hold_addr_q <= 20'd0;
-      matrix_hold_wdata_q <= 64'd0;
-      matrix_hold_wstrb_q <= 8'd0;
       vector_hold_valid_q <= 1'b0;
       vector_hold_write_q <= 1'b0;
       vector_hold_addr_q <= 20'd0;
@@ -374,16 +376,6 @@ module npu_mv_memory_path #(
         matrix_meta_strb_q[meta_index] <= 8'd0;
       end
     end else begin
-      if (matrix_input_accept) begin
-        matrix_hold_valid_q <= 1'b1;
-        matrix_hold_write_q <= matrix_req_write_i;
-        matrix_hold_addr_q <= matrix_req_addr_i;
-        matrix_hold_wdata_q <= matrix_req_wdata_i;
-        matrix_hold_wstrb_q <= matrix_req_wstrb_i;
-      end else if (matrix_request_accept) begin
-        matrix_hold_valid_q <= 1'b0;
-      end
-
       if (vector_input_accept) begin
         vector_hold_valid_q <= 1'b1;
         vector_hold_write_q <= vector_req_write_i;

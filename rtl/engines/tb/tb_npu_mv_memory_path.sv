@@ -1,25 +1,26 @@
 module tb_npu_mv_memory_path;
   parameter int TAG_DEPTH = 2;
+  parameter int READ_LATENCY = 1;
   logic clk = 0;
   always #5 clk = ~clk;
   logic reset_n = 0;
   logic mv=0, mr, mw=0, mrv, mrr=1;
-  logic [19:0] ma=0;
+  logic [20:0] ma=0;
   logic [63:0] md=0, mrd;
   logic [7:0] ms=0;
   logic [2:0] mst;
   logic vv=0, vr, vw=0, vrv, vrr=1;
-  logic [19:0] va=0;
+  logic [20:0] va=0;
   logic [63:0] vd=0, vrd;
   logic [7:0] vs=0;
   logic [2:0] vst;
   logic [1:0] lv, lr=3, lw, rv=0, rr;
-  logic [39:0] la;
+  logic [41:0] la;
   logic [127:0] ld, rd=0;
   logic [15:0] ls;
   logic [5:0] rst=0;
   logic clear=0, ev=0, ehv=0, eha=0;
-  logic [19:0] ea=0, eha_addr=0;
+  logic [20:0] ea=0, eha_addr=0;
   logic [7:0] es=0;
   logic [31:0] hits, forwards;
   logic [$clog2(2*TAG_DEPTH+1)-1:0] outstanding;
@@ -30,6 +31,8 @@ module tb_npu_mv_memory_path;
   logic reject_matrix_write=0;
   logic auto_matrix=0;
   integer auto_responses=0, supply_start, supply_cycles;
+  logic [READ_LATENCY-1:0] delayed_valid='0;
+  logic [63:0] delayed_data[READ_LATENCY];
   npu_mv_memory_path #(.RESPONSE_TAG_DEPTH(TAG_DEPTH)) dut (
     .clk_i(clk), .reset_n(reset_n), .protocol_error_clear_i(1'b0),
     .matrix_req_valid_i(mv), .matrix_req_ready_o(mr),
@@ -60,11 +63,20 @@ module tb_npu_mv_memory_path;
     cycles <= cycles+1;
     if (cycles > 3000) $fatal(1,"memory path timeout");
     if (auto_matrix) begin
-      rv[0] <= lv[0] && lr[0];
-      if (lv[0] && lr[0]) begin
-        rd[63:0] <= mem[la[7:3]];
-        rst[2:0] <= 0;
+      if(READ_LATENCY==1)begin
+        rv[0] <= lv[0] && lr[0];
+        if(lv[0] && lr[0])rd[63:0] <= mem[la[7:3]];
+      end else begin
+        delayed_valid[0] <= lv[0] && lr[0];
+        if(lv[0] && lr[0])delayed_data[0] <= mem[la[7:3]];
+        for(integer stage=1;stage<READ_LATENCY-1;stage++)begin
+          delayed_valid[stage] <= delayed_valid[stage-1];
+          delayed_data[stage] <= delayed_data[stage-1];
+        end
+        rv[0] <= delayed_valid[READ_LATENCY-2];
+        rd[63:0] <= delayed_data[READ_LATENCY-2];
       end
+      rst[2:0] <= 0;
       if (rv[0] && rr[0]) begin
         if (rd[63:0] !== 64'(16+auto_responses))
           $fatal(1,"stream response reordered or dropped");
@@ -83,10 +95,10 @@ module tb_npu_mv_memory_path;
       if (rv[1] && !rr[1]) $fatal(1,"test Vector response queue full");
       vector_requests <= vector_requests+1;
       rv[1] <= 1;
-      rd[127:64] <= mem[la[27:23]];
+      rd[127:64] <= mem[la[28:24]];
       rst[5:3] <= 0;
       if (lw[1]) for (int b=0;b<8;b++) if (ls[8+b])
-        mem[la[27:23]][b*8 +: 8] <= ld[64+b*8 +: 8];
+        mem[la[28:24]][b*8 +: 8] <= ld[64+b*8 +: 8];
     end
   end
   task automatic tick(input int n=1);
@@ -96,7 +108,7 @@ module tb_npu_mv_memory_path;
                                 input logic [7:0] mask=8'hff);
     int old_count;
     old_count=matrix_requests;
-    @(negedge clk); mv=1; mw=1; ma=20'(addr); md=data; ms=mask;
+    @(negedge clk); mv=1; mw=1; ma=21'(addr); md=data; ms=mask;
     do @(posedge clk); while (!mr);
     @(negedge clk); mv=0;
     while(matrix_requests==old_count) @(negedge clk);
@@ -110,7 +122,7 @@ module tb_npu_mv_memory_path;
                               input int expect_hit=-1);
     int old_hits, old_requests;
     old_hits=hits; old_requests=vector_requests;
-    @(negedge clk); vv=1; vw=0; va=20'(addr); vs=0;
+    @(negedge clk); vv=1; vw=0; va=21'(addr); vs=0;
     do @(posedge clk); while (!vr);
     @(negedge clk); vv=0;
     do @(posedge clk); while (!vrv);
@@ -123,7 +135,7 @@ module tb_npu_mv_memory_path;
       $fatal(1,"expected L1 fallback");
   endtask
   task automatic external_write(input int addr, input logic [63:0] data);
-    ev=1; ea=20'(addr); es=8'hff; mem[addr/8]=data;
+    ev=1; ea=21'(addr); es=8'hff; mem[addr/8]=data;
   endtask
   initial begin
     for (int i=0;i<32;i++) mem[i]=0;
@@ -191,6 +203,28 @@ module tb_npu_mv_memory_path;
       begin tick(5);lr[0]=1; end
     join
     reply_matrix();tick(2);check_vector(96,64'hc00,1);
+    // FIFO 队首是读、第二项是写时，Vector 也必须等待后面的写完成。
+    // 只检查 Matrix 队首会从 bypass cache 提前返回旧值。
+    request_matrix(112,64'hd00);reply_matrix();tick(2);
+    check_vector(112,64'hd00,1);
+    lr[0]=0;
+    @(negedge clk);mv=1;mw=0;ma=128;ms=0;
+    do @(posedge clk);while(!mr);
+    @(negedge clk);mv=0;
+    @(negedge clk);mv=1;mw=1;ma=112;md=64'he00;ms=8'hff;
+    do @(posedge clk);while(!mr);
+    @(negedge clk);mv=0;
+    @(negedge clk);vv=1;vw=0;va=112;
+    do @(posedge clk);while(!vr);
+    @(negedge clk);vv=0;tick(3);
+    if(vrv || lv[1])$fatal(1,"queued Matrix tail write did not block stale Vector read");
+    lr[0]=1;tick(3);reply_matrix();tick(2);
+    if(vrv || lv[1])$fatal(1,"Matrix write response still pending");
+    reply_matrix();
+    do @(posedge clk);while(!vrv);
+    if(vst!=0 || vrd!==64'he00)$fatal(1,"queued tail write lost or bypass returned stale data");
+    tick(2);
+    $display("MV_QUEUED_TAIL_WRITE_HAZARD_PASS");
     if (outstanding!=0) $fatal(1,"outstanding count did not drain");
     // Sustained reads must preserve ordering and measure useful admission,
     // rather than count a nonempty request state as bus utilization.
@@ -199,13 +233,15 @@ module tb_npu_mv_memory_path;
     supply_start=cycles;
     for (int i=0;i<16;i++) begin
       do @(posedge clk);while(!mr);
-      @(negedge clk);ma=20'(136+8*i);
+      @(negedge clk);ma=21'(136+8*i);
     end
     mv=0;
     while(auto_responses<16) @(negedge clk);
     supply_cycles=cycles-supply_start;auto_matrix=0;rv[0]=0;tick(2);
     if (outstanding!=0) $fatal(1,"stream did not drain");
-    $display("MV_MEMORY_SUPPLY depth=%0d beats=16 cycles=%0d",TAG_DEPTH,supply_cycles);
+    if(TAG_DEPTH>=READ_LATENCY+1 && supply_cycles>16+READ_LATENCY+2)
+      $fatal(1,"sustained supply contains avoidable admission bubbles");
+    $display("MV_MEMORY_SUPPLY depth=%0d latency=%0d beats=16 cycles=%0d",TAG_DEPTH,READ_LATENCY,supply_cycles);
     $display("MV_MEMORY_PATH_PASS depth=%0d cycles=%0d matrix=%0d vector_l1=%0d hits=%0d",TAG_DEPTH,cycles,matrix_requests,vector_requests,hits);
     $finish;
   end

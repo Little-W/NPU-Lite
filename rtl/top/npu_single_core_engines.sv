@@ -2,6 +2,8 @@
 // 任务请求/完成使用 package 载荷，避免顶层在各计算引擎间展开重复宽信号。
 module npu_single_core_engines #(
   parameter int unsigned MATRIX_PHYSICAL_PE_COUNT = 16,
+  // 普通 L1 流水包含仲裁、RAM 与返回寄存；保留足够的在途项覆盖往返延迟。
+  parameter int unsigned MV_RESPONSE_TAG_DEPTH = 8,
   parameter int DATA_W=64,AXI_ADDR_W=40,AXI_ID_W=7,
   parameter int unsigned L1_BYTES = 2 * 1024 * 1024,
   parameter int unsigned L1_BANKS = 16,
@@ -326,7 +328,7 @@ module npu_single_core_engines #(
 
   npu_matrix_vector_engine #(
     .PHYSICAL_PE_COUNT(MATRIX_PHYSICAL_PE_COUNT),
-    .RESPONSE_TAG_DEPTH(2), .BYPASS_ENTRIES(2),
+    .RESPONSE_TAG_DEPTH(MV_RESPONSE_TAG_DEPTH), .BYPASS_ENTRIES(2),
     .SCALAR_ENABLE(MATRIX_SCALAR_ENABLE), .MATRIX_W4A8_ONLY(MATRIX_W4A8_ONLY),
     .MATRIX_MQR1_REQUANT_ENABLE(MATRIX_MQR1_REQUANT_ENABLE),
     .VECTOR_ENABLE(VECTOR_ENABLE), .BASE_MUL_ROWS(BASE_MUL_ROWS),

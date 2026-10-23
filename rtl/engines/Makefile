@@ -761,7 +761,8 @@ mv-infra-lint:
 		context/npu_mv_bypass_cache.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal \
 		--top-module npu_mv_memory_path \
-		context/npu_mv_bypass_cache.sv context/npu_mv_memory_path.sv
+		context/npu_mv_bypass_cache.sv context/npu_mv_l1_request_fifo.sv \
+		context/npu_mv_memory_path.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal \
 		--top-module npu_mv_l1_request_fifo \
 		context/npu_mv_l1_request_fifo.sv

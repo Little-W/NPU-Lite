@@ -1136,15 +1136,16 @@ clean:
 # Ordered completion/cache snoop regression, including full-depth backpressure.
 .PHONY: mv-memory-path-test
 mv-memory-path-test:
-	@set -e; for depth in 2 8; do \
-	  mkdir -p $(BUILD_DIR)/mv_memory_path_d$$depth; \
+	@set -e; for depth in 2 8; do for latency in 1 6; do \
+	  mkdir -p $(BUILD_DIR)/mv_memory_path_d$${depth}_l$$latency; \
 	  $(VERILATOR) --binary --timing --assert -Wno-fatal -O3 -CFLAGS -O3 -j 8 \
-	    --top-module tb_npu_mv_memory_path -GTAG_DEPTH=$$depth \
-	    --Mdir $(BUILD_DIR)/mv_memory_path_d$$depth \
-	    engines/context/npu_mv_bypass_cache.sv engines/context/npu_mv_memory_path.sv \
+	    --top-module tb_npu_mv_memory_path -GTAG_DEPTH=$$depth -GREAD_LATENCY=$$latency \
+	    --Mdir $(BUILD_DIR)/mv_memory_path_d$${depth}_l$$latency \
+	    engines/context/npu_mv_bypass_cache.sv engines/context/npu_mv_l1_request_fifo.sv \
+	    engines/context/npu_mv_memory_path.sv \
 	    engines/tb/tb_npu_mv_memory_path.sv; \
-	  $(BUILD_DIR)/mv_memory_path_d$$depth/Vtb_npu_mv_memory_path; \
-	done
+	  $(BUILD_DIR)/mv_memory_path_d$${depth}_l$$latency/Vtb_npu_mv_memory_path; \
+	done; done
 
 # Sustained panel bursts, mixed-width reads and concurrent ordinary clients.
 # Split generated C++ so O3 compilation remains practical for the 16-bank case.

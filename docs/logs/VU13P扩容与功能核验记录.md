@@ -653,3 +653,31 @@ cmd128、Complex 描述符及任务开始/结束的 2 MiB L1 快照。不注入�
 `.work/logs/vu13p_timing_20261023/soc_norm_dependency_full.chat.stdout` 和
 `soc_norm_dependency_layers.chat.stdout`，硬件进展另见同目录各自的 `_nihao.sim.log`。
 这仍是诊断包，不是完整对话、官方采样或 10 tokens/s 已验收。
+
+参数依赖修复后的真实 SoC 已完成前两层，1792 个 INT16 输出均与独立完整 CModel 的
+对应检查点逐元素相同；原第二层差异已消失。报告
+`soc_norm_dependency_layers_compare.json` 使用完整参考文件的前两层切片，其 SHA-256 为
+`d8c10e2882b8d0af3f33a02e01edc356b0d60ecd815cd480fe4aa3ad0518ac73`。
+该检查是两层数值验证，不是两轮聊天或完整首输出 token 通过；随后继续运行 24 层诊断及
+真实完整前缀生成，未使用预置 KV。
+
+### Matrix 普通 L1 请求由单项暂存改为双项 FIFO
+
+原 `npu_mv_memory_path` 在消费暂存项后才能重新拉高 ready，持续 Matrix 读请求因此
+只能隔拍接收。现复用 `npu_mv_l1_request_fifo` 双项 FIFO，ready 仅由登记占用决定，
+没有加入从 L1 grant 返回计算单元的组合旁路。Vector 旁路检查整个请求 FIFO 的待写项，
+包括“队首是读、队尾是写”的情况，防止读出旧缓存。完成响应、元信息顺序和错误检查不变。
+
+远端组件测试的 16 个连续读拍从 33 周期降至 18 周期；增加六拍返回延迟后，双项请求
+FIFO 配合 2/8 项响应容量分别需要 58/23 周期，说明流水必须有足够在途项覆盖往返。
+SoC 计算集群通过 `MV_RESPONSE_TAG_DEPTH` 配置，默认改为 8；独立模块仍支持原 2 项。
+新测试覆盖队尾待写阻止旧值旁路、响应停顿、错误、缓存失效与两种深度/两种延迟。
+旧测试平台在 Vector 地址切片仍使用 20 bit，本轮同步修为真实 21 bit；修正后的旧 RTL
+基线与新 RTL 用相同端口宽度比较，避免把测试错误算作性能改善。
+
+证据为远端 `mv_path_baseline_fixed.log`、`mv_path_fifo_latency.log`、`mv_path_fifo.log`。
+实际双客户端多 bank 测试通过。新 FIFO 与 8 项容量整合后，256-bit SoC、DDR 时序开启、
+200 MHz smoke 为 305312 周期，3 个原生宽 DMA、4 个 DMA 完成及 256 个矩阵结果均正确，
+见 `mv_fifo_soc_smoke.log`。小模型总周期受 CPU 控制主导，不能据此推算整模型速度。
+真实 ChatML + 32K 容量的独立新可执行文件位于远端
+`/tmp/npu_goal_20261023/mv_fifo_chat/obj/Vtb_npu_rv64_soc_chat`，不覆盖其他运行版本。
