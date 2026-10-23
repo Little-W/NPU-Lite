@@ -43,13 +43,18 @@ module npu_complex_timing_context #(
   // 每个输入位有独立FF；禁止合并为少量广播源而改变边界扇出/时钟关系。
   (* dont_touch="true" *) logic [INPUT_BITS-1:0] input_q;
   logic [63:0] seed_q;
+  // 仅核验壳：根reset作为同步数据采样，核复位由同域FF发出。
+  // 核内异步复位的recovery/removal仍受约束，不把reset伪装成BUFG时钟。
+  (* ASYNC_REG="TRUE" *) logic [1:0] reset_release_q=0;
+  always_ff @(posedge clk_i)
+    reset_release_q<=!reset_n ? 2'b00 : {reset_release_q[0],1'b1};
   stimulus_t i;
   response_t o;
   logic [63:0] digest;
   wire [OUTPUT_BITS-1:0] result_bits=o;
   assign i=stimulus_t'(input_q);
-  always_ff @(posedge clk_i or negedge reset_n) begin
-    if(!reset_n)begin input_q<='0;seed_q<=64'h13579bdf2468ace1;activity_o<=0;end
+  always_ff @(posedge clk_i) begin
+    if(!reset_release_q[1])begin input_q<='0;seed_q<=64'h13579bdf2468ace1;activity_o<=0;end
     else begin
       seed_q<={seed_q[62:0],seed_q[63]^seed_q[62]^seed_q[60]^seed_q[59]};
       for(integer b=0;b<INPUT_BITS;b=b+1)
@@ -71,7 +76,7 @@ module npu_complex_timing_context #(
     .ENABLE_MIXED_FMA_STREAM(ENABLE_MIXED_FMA_STREAM),
     .RMS_A8_CACHE_DEPTH(RMS_A8_CACHE_DEPTH)
   ) u_complex (
-    .clk_i,.reset_n,.external_write_hazard_i(i.external_write_hazard),
+    .clk_i,.reset_n(reset_release_q[1]),.external_write_hazard_i(i.external_write_hazard),
     .write_intent_o(o.write_intent),.write_intent_addr_o(o.write_intent_addr),
     .task_valid_i(i.task_valid),.task_ready_o(o.task_ready),.opcode_i(i.opcode),
     .command_id_i(i.command_id),.desc_i(i.desc),.done_valid_o(o.done_valid),

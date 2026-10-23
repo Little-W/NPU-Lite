@@ -91,6 +91,8 @@ set sources [list \
   $root/rtl/engines/complex/streams/${argmax_name}.sv \
   $root/rtl/engines/complex/streams/npu_complex_quant_stream.sv \
   $root/rtl/engines/complex/memory/npu_complex_l1_row_reader.sv \
+  $root/rtl/engines/complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
+  $root/rtl/engines/complex/control/npu_complex_pv_sum_prepare.sv \
   $root/rtl/engines/complex/memory/npu_complex_pv_value_store.sv \
   $root/rtl/engines/complex/streams/npu_complex_online_softmax_pv.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv \
@@ -143,8 +145,10 @@ if {$implement} {
   # 物理核验在综合前建立完整预算，不与原clock-only综合报告混为同一配置。
   puts $clock_file "set_property HD.CLK_SRC [npu_fpga_clock_source $part_name] \[get_ports clk_i\]"
   puts $clock_file {set_false_path -from [get_ports reset_n]}
-  puts $clock_file {set io_inputs [get_ports -filter {DIRECTION == IN && NAME != clk_i && NAME != reset_n}]}
-  puts $clock_file {if {[llength $io_inputs]} {set_input_delay 1.000 -clock core_clk $io_inputs}}
+  # XDC仅写约束命令；条件在生成脚本中处理，不能把Tcl if写进XDC。
+  if {!$registered_context} {
+    puts $clock_file {set_input_delay 1.000 -clock core_clk [get_ports -filter {DIRECTION == IN && NAME != clk_i && NAME != reset_n}]}
+  }
   puts $clock_file {set_output_delay 1.000 -clock core_clk [all_outputs]}
 }
 close $clock_file
