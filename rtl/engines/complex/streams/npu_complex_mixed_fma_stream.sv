@@ -5,7 +5,8 @@
  * beats and drive two logical request clients of the shared arithmetic pipeline.
  */
 module npu_complex_mixed_fma_stream #(
-  parameter int unsigned RESIDENT_SLOTS = 8,
+  // 覆盖读返回、格式转换和写回延迟，使纯 F2I 能连续供应 64-bit 写端口。
+  parameter int unsigned RESIDENT_SLOTS = 16,
   localparam int unsigned SLOT_BITS = $clog2(RESIDENT_SLOTS)
 ) (
   input  logic          clk_i,
@@ -87,9 +88,7 @@ module npu_complex_mixed_fma_stream #(
   localparam logic [3:0] SLOT_READY     = 4'd5;
   localparam logic [3:0] SLOT_COMPUTE   = 4'd6;
   localparam logic [3:0] SLOT_QUANT_PREP  = 4'd7;
-  localparam logic [3:0] SLOT_QUANT_SHIFT = 4'd8;
-  localparam logic [3:0] SLOT_QUANT_ROUND = 4'd9;
-  localparam logic [3:0] SLOT_QUANT_PACK  = 4'd10;
+  localparam logic [3:0] SLOT_QUANT_WAIT = 4'd8;
   localparam logic [3:0] SLOT_WRITE0      = 4'd11;
   localparam logic [3:0] SLOT_WRITE1      = 4'd12;
   typedef enum logic [1:0] {ST_IDLE, ST_RUN, ST_DONE} state_t;
@@ -116,27 +115,15 @@ module npu_complex_mixed_fma_stream #(
   logic [2:0] slot_issue_q [0:RESIDENT_SLOTS-1], slot_received_q [0:RESIDENT_SLOTS-1];
   wire [63:0] operand_read_data [0:5];
   logic [63:0] slot_result_q [0:RESIDENT_SLOTS-1][0:1];
-  // Fixed-point output conversion is one four-stage lane pipeline shared by
-  // every FP16/FP32 lane and every resident slot.  Raw floating-point FMA
-  // traffic bypasses it, while conversion traffic trades a few cycles for a
-  // single shifter, rounding adder and saturator instead of eight copies.
+  // 出口按完整 64-bit 字转换：每拍四个 FP16 或两个 FP32，tag 跟随槽号和字号。
   logic quant_source_active_q;
   logic [SLOT_BITS-1:0] quant_source_slot_q;
-  logic [2:0] quant_source_lane_q;
-  logic quant_shift_valid_q, quant_round_valid_q, quant_pack_valid_q;
-  logic [SLOT_BITS-1:0] quant_shift_slot_q, quant_round_slot_q, quant_pack_slot_q;
-  logic [2:0] quant_shift_lane_q, quant_round_lane_q, quant_pack_lane_q;
-  logic [23:0] quant_sig_q;
-  logic signed [8:0] quant_shift_q;
-  logic quant_shift_sign_q;
-  logic [1:0] quant_shift_special_q;
-  logic [32:0] quant_mag_q;
-  logic quant_overflow_q, quant_increment_q;
-  logic quant_round_sign_q;
-  logic [1:0] quant_round_special_q;
-  logic [33:0] quant_rounded_q;
-  logic quant_pack_sign_q;
-  logic [1:0] quant_pack_special_q;
+  wire quant_pack_valid;
+  wire [SLOT_BITS+1:0] quant_pack_tag;
+  wire [SLOT_BITS-1:0] quant_pack_slot = quant_pack_tag[SLOT_BITS+1:2];
+  wire quant_pack_word = quant_pack_tag[1];
+  wire quant_pack_last = quant_pack_tag[0];
+  wire [63:0] quant_pack_data;
   logic [20:0] slot_read_addr_q [0:RESIDENT_SLOTS-1], slot_src1_q [0:RESIDENT_SLOTS-1], slot_dst_q [0:RESIDENT_SLOTS-1];
   logic [3:0] slot_count_q [0:RESIDENT_SLOTS-1];
 
@@ -359,10 +346,12 @@ module npu_complex_mixed_fma_stream #(
   assign request_a_i32_q = request_converts_a;
   assign request_fraction_bits_q = input_fraction_bits_q;
   wire compute_capture = state_q == ST_RUN && !error_q &&
-      compute_valid && (!compute_request_q || fma_pair_ready);
+      compute_valid && (!compute_request_q || f2i_only_q || fma_pair_ready);
+  // 纯 F2I 不需要先执行 x*1+0；同步输入缓存可直接送至出口转换流水。
+  wire f2i_copy_fire = state_q == ST_RUN && !error_q && compute_request_q && f2i_only_q;
   // Both logical clients carry one packed block, so commit them atomically.
   assign fma0_req_valid_o = compute_request_q && state_q == ST_RUN &&
-      !error_q && fma_pair_ready;
+      !error_q && !f2i_only_q && fma_pair_ready;
   assign fma1_req_valid_o = fma0_req_valid_o;
   assign fma0_req_a_o = request_a0;
   assign fma1_req_a_o = request_a1;
@@ -402,10 +391,18 @@ module npu_complex_mixed_fma_stream #(
       (quant_source_active_q || quant_prep_valid);
   wire [SLOT_BITS-1:0] quant_issue_slot = quant_source_active_q
       ? quant_source_slot_q : quant_prep_slot;
-  wire [2:0] quant_issue_lane = quant_source_active_q
-      ? quant_source_lane_q : 3'd0;
-  wire quant_issue_last = fp16_q
-      ? quant_issue_lane == 3'd7 : quant_issue_lane == 3'd1;
+  // FP16 完整块占两个字；尾块不超过四个元素时，只转换第一字。
+  wire quant_issue_word = quant_source_active_q;
+  wire quant_issue_last = !fp16_q || quant_issue_word ||
+      slot_count_q[quant_issue_slot] <= 4;
+  npu_complex_float_to_fixed_word_pipeline #(.TAG_W(SLOT_BITS+2)) u_output_quant (
+    .clk_i,.reset_n,.clear_i(task_start),
+    .valid_i(quant_issue_valid),.fp16_i(fp16_q),
+    .fraction_bits_i(output_fraction_bits_q),
+    .data_i(slot_result_q[quant_issue_slot][quant_issue_word]),
+    .tag_i({quant_issue_slot,quant_issue_word,quant_issue_last}),
+    .valid_o(quant_pack_valid),.data_o(quant_pack_data),.tag_o(quant_pack_tag)
+  );
 
   logic all_slots_free;
   always_comb begin
@@ -420,36 +417,20 @@ module npu_complex_mixed_fma_stream #(
       !read_tag_m_valid && !write_tag_m_valid &&
       !read_req_queue_valid && !write_req_queue_valid;
 
-  // Arithmetic data is shared across slots; fixed lane enables avoid
-  // read/modify/write muxes for the packed quantization output.
-  logic [31:0] quant_fixed_value;
-  logic quant_out_of_range;
-  always_comb begin
-    quant_fixed_value = 32'd0;
-    quant_out_of_range = fp16_q ? |quant_rounded_q[33:15] : |quant_rounded_q[33:31];
-    if (quant_pack_special_q == 2'd2 || quant_out_of_range)
-      quant_fixed_value = fp16_q ? (quant_pack_sign_q ? 32'h0000_8000 : 32'h0000_7fff)
-                                : (quant_pack_sign_q ? 32'h8000_0000 : 32'h7fff_ffff);
-    else if (quant_pack_special_q == 2'd0)
-      quant_fixed_value = quant_pack_sign_q ? (~quant_rounded_q[31:0])+1'b1 : quant_rounded_q[31:0];
-  end
-  wire capture_result = fma_output_valid && fma_rsp_accept && fma_tags_match && !error_q &&
-      fma_rsp_phase != SLOT_CONVERT_A && fma_rsp_phase != SLOT_CONVERT_B && fma_rsp_phase != SLOT_CONVERT_C;
-  wire [63:0] capture_result0 = fp16_q ? fma0_rsp_result_i :
+  wire capture_result = f2i_copy_fire || (fma_output_valid && fma_rsp_accept && fma_tags_match && !error_q &&
+      fma_rsp_phase != SLOT_CONVERT_A && fma_rsp_phase != SLOT_CONVERT_B && fma_rsp_phase != SLOT_CONVERT_C);
+  wire [SLOT_BITS-1:0] capture_slot = f2i_copy_fire ? request_tag_q[SLOT_BITS-1:0] : fma_rsp_slot;
+  wire [63:0] capture_result0 = f2i_copy_fire ? operand_read_data[0] : fp16_q ? fma0_rsp_result_i :
       {fma1_rsp_result_i[31:0],fma0_rsp_result_i[31:0]};
   for (genvar slot=0;slot<RESIDENT_SLOTS;slot++) begin : g_result_slot
     for (genvar word=0;word<2;word++) begin : g_word
-      for (genvar lane=0;lane<4;lane++) begin : g_lane
-        wire quant_lane_match = fp16_q ? quant_pack_lane_q == 3'(word*4+lane) :
-            ((word == 0) && quant_pack_lane_q == 3'(lane/2));
-        always_ff @(posedge clk_i) if (reset_n && !task_start) begin
-          if (capture_result && fma_rsp_slot == SLOT_BITS'(slot))
-            slot_result_q[slot][word][lane*16 +: 16] <= word == 0 ?
-                capture_result0[lane*16 +: 16] : fma1_rsp_result_i[lane*16 +: 16];
-          if (quant_pack_valid_q && quant_pack_slot_q == SLOT_BITS'(slot) && quant_lane_match)
-            slot_result_q[slot][word][lane*16 +: 16] <= fp16_q ?
-                quant_fixed_value[15:0] : quant_fixed_value[(lane%2)*16 +: 16];
-        end
+      always_ff @(posedge clk_i) if (reset_n && !task_start) begin
+        if (capture_result && capture_slot == SLOT_BITS'(slot))
+          slot_result_q[slot][word] <= word == 0 ? capture_result0 :
+              f2i_copy_fire ? operand_read_data[1] : fma1_rsp_result_i;
+        if (quant_pack_valid && quant_pack_slot == SLOT_BITS'(slot) &&
+            quant_pack_word == 1'(word))
+          slot_result_q[slot][word] <= quant_pack_data;
       end
     end
   end
@@ -496,10 +477,6 @@ module npu_complex_mixed_fma_stream #(
       compute_request_q <= 1'b0;
       quant_source_active_q <= 1'b0;
       quant_source_slot_q <= '0;
-      quant_source_lane_q <= 3'd0;
-      quant_shift_valid_q <= 1'b0;
-      quant_round_valid_q <= 1'b0;
-      quant_pack_valid_q <= 1'b0;
       request_tag_q <= 23'd0;
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
       for (slot_index = 0; slot_index < RESIDENT_SLOTS; slot_index++) begin
@@ -532,9 +509,6 @@ module npu_complex_mixed_fma_stream #(
         progress_q <= 0;
         compute_request_q <= 1'b0;
         quant_source_active_q <= 1'b0;
-        quant_shift_valid_q <= 1'b0;
-        quant_round_valid_q <= 1'b0;
-        quant_pack_valid_q <= 1'b0;
         status_q <= desc_valid_i ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
         fault_addr_q <= 0;
         for (slot_index = 0; slot_index < RESIDENT_SLOTS; slot_index++) begin
@@ -619,6 +593,11 @@ module npu_complex_mixed_fma_stream #(
           slot_state_q[request_tag_q[SLOT_BITS-1:0]] <= SLOT_COMPUTE;
           compute_request_q <= 1'b0;
         end
+        if(f2i_copy_fire)begin
+          slot_state_q[request_tag_q[SLOT_BITS-1:0]] <= SLOT_QUANT_PREP;
+          slot_quant_prep_pending_q[request_tag_q[SLOT_BITS-1:0]] <= 1'b1;
+          compute_request_q <= 1'b0;
+        end
         // The synchronous RAM outputs are the payload register. Keep them
         // stable until both FMA requests are accepted, then replace in place.
         if (compute_capture) begin
@@ -645,126 +624,16 @@ module npu_complex_mixed_fma_stream #(
             end
           end
         end
-        quant_shift_valid_q <= quant_issue_valid;
-        quant_round_valid_q <= quant_shift_valid_q;
-        quant_pack_valid_q <= quant_round_valid_q;
-
-        if (quant_issue_valid) begin : quant_decode_stage
-          logic [31:0] raw32;
-          logic [15:0] raw16;
-          logic [1:0] beat_lane;
-          raw32 = 32'd0;
-          raw16 = 16'd0;
-          beat_lane = quant_issue_lane[1:0];
-          quant_shift_slot_q <= quant_issue_slot;
-          quant_shift_lane_q <= quant_issue_lane;
-          if (fp16_q) begin
-            raw16 = quant_issue_lane < 4
-                ? slot_result_q[quant_issue_slot][0]
-                    [beat_lane*16 +: 16]
-                : slot_result_q[quant_issue_slot][1]
-                    [beat_lane*16 +: 16];
-            quant_shift_sign_q <= raw16[15];
-            quant_sig_q <= {13'd0, raw16[14:10] == 0
-                ? {1'b0, raw16[9:0]} : {1'b1, raw16[9:0]}};
-            quant_shift_q <=
-                (raw16[14:10] == 0 ? -9'sd14 :
-                  $signed({3'd0, raw16[14:10]}) - 9'sd15) -
-                9'sd10 + $signed({4'd0, output_fraction_bits_q});
-            quant_shift_special_q <= raw16[14:10] == 5'h1f
-                ? (raw16[9:0] == 0 ? 2'd2 : 2'd1)
-                : ({raw16[14:10], raw16[9:0]} == 0 ? 2'd1 : 2'd0);
-          end else begin
-            raw32 = quant_issue_lane == 0
-                ? slot_result_q[quant_issue_slot][0][31:0]
-                : slot_result_q[quant_issue_slot][0][63:32];
-            quant_shift_sign_q <= raw32[31];
-            quant_sig_q <= raw32[30:23] == 0
-                ? {1'b0, raw32[22:0]} : {1'b1, raw32[22:0]};
-            quant_shift_q <=
-                (raw32[30:23] == 0 ? -9'sd126 :
-                  $signed({1'b0, raw32[30:23]}) - 9'sd127) -
-                9'sd23 + $signed({4'd0, output_fraction_bits_q});
-            quant_shift_special_q <= raw32[30:23] == 8'hff
-                ? (raw32[22:0] == 0 ? 2'd2 : 2'd1)
-                : ({raw32[30:23], raw32[22:0]} == 0 ? 2'd1 : 2'd0);
-          end
+        if (quant_issue_valid) begin
           if (!quant_source_active_q) begin
             slot_quant_prep_pending_q[quant_prep_slot] <= 1'b0;
-            slot_state_q[quant_prep_slot] <= SLOT_QUANT_SHIFT;
+            slot_state_q[quant_prep_slot] <= SLOT_QUANT_WAIT;
           end
-          if (quant_issue_last) begin
-            quant_source_active_q <= 1'b0;
-            quant_source_lane_q <= 3'd0;
-          end else begin
-            quant_source_active_q <= 1'b1;
-            quant_source_slot_q <= quant_issue_slot;
-            quant_source_lane_q <= quant_issue_lane + 1'b1;
-          end
+          quant_source_active_q <= !quant_issue_last;
+          if(!quant_issue_last)quant_source_slot_q <= quant_issue_slot;
         end
-
-        if (quant_shift_valid_q) begin : quant_shift_stage
-          logic [32:0] shifted;
-          logic [24:0] quotient_guard;
-          logic [23:0] sticky_mask;
-          logic [5:0] right_shift;
-          logic sticky;
-          shifted = 33'd0;
-          quotient_guard = 25'd0;
-          sticky_mask = 24'd0;
-          right_shift = 6'd0;
-          sticky = 1'b0;
-          quant_round_slot_q <= quant_shift_slot_q;
-          quant_round_lane_q <= quant_shift_lane_q;
-          quant_round_sign_q <= quant_shift_sign_q;
-          quant_round_special_q <= quant_shift_special_q;
-          quant_mag_q <= 33'd0;
-          quant_overflow_q <= 1'b0;
-          quant_increment_q <= 1'b0;
-          if (quant_shift_special_q == 0) begin
-            if (!quant_shift_q[8]) begin
-              // Values beyond these shifts already exceed the signed output
-              // range: binary16 has an explicit bit at position 10 and
-              // binary32 at position 23.  Detect saturation before the
-              // shifter so only the 33 result bits used below are built.
-              if ((fp16_q && quant_shift_q > 9'sd5) ||
-                  (!fp16_q && quant_shift_q > 9'sd8)) begin
-                quant_overflow_q <= 1'b1;
-              end else begin
-                shifted = {9'd0, quant_sig_q} << quant_shift_q[3:0];
-                quant_mag_q <= shifted;
-              end
-            end else begin
-              right_shift = 6'(-quant_shift_q);
-              if (right_shift <= (fp16_q ? 6'd11 : 6'd24)) begin
-                // One shift returns both quotient and guard.  A second mask
-                // collects only the lower sticky bits; this avoids separate
-                // halfway generation and a 24-bit remainder comparison.
-                quotient_guard = {quant_sig_q, 1'b0} >> right_shift;
-                sticky_mask = ~(24'hff_ffff << (right_shift - 1'b1));
-                sticky = |(quant_sig_q & sticky_mask);
-                quant_mag_q <= {9'd0, quotient_guard[24:1]};
-                quant_increment_q <= quotient_guard[0] &&
-                    (sticky || quotient_guard[1]);
-              end
-            end
-          end
-        end
-
-        if (quant_round_valid_q) begin
-          quant_pack_slot_q <= quant_round_slot_q;
-          quant_pack_lane_q <= quant_round_lane_q;
-          quant_pack_sign_q <= quant_round_sign_q;
-          quant_pack_special_q <= quant_round_special_q;
-          quant_rounded_q <= {quant_overflow_q, quant_mag_q} +
-              {33'd0, quant_increment_q};
-        end
-
-        if (quant_pack_valid_q) begin
-          if ((fp16_q && quant_pack_lane_q == 3'd7) ||
-              (!fp16_q && quant_pack_lane_q == 3'd1))
-            slot_state_q[quant_pack_slot_q] <= SLOT_WRITE0;
-        end
+        if(quant_pack_valid && quant_pack_last)
+          slot_state_q[quant_pack_slot] <= SLOT_WRITE0;
         if (state_q == ST_RUN && error_q && !read_tag_m_valid &&
             !write_tag_m_valid && !read_req_queue_valid &&
             !write_req_queue_valid && !l1_rsp_valid_i &&

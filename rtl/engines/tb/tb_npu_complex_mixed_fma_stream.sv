@@ -1,23 +1,23 @@
 // Sustained stream contract: real mixed-FMA pipelines and beat/cycle L1.
 module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
-  parameter int PHYSICAL_PIPELINES = 1, FP16_ELEMENTS = 1, STREAM_SLOTS = 8);
+  parameter int PHYSICAL_PIPELINES = 1, FP16_ELEMENTS = 1, STREAM_SLOTS = 16);
   import npu_engine_pkg::*;
   logic clk=0, reset_n=0;
   always #5 clk=~clk;
   logic task_valid=0,task_ready,done_valid;
-  logic fp16=0,fixed_mode=0,add_mode=0;
+  logic fp16=0,fixed_mode=0,add_mode=0,f2i_mode=0;
   logic [8:0] length=256;
-  logic [19:0] row_stride=1024, src0_base=20'h1000;
+  logic [20:0] row_stride=1024, src0_base=21'h1000;
   logic [7:0] done_status;
   logic [47:0] done_fault;
   logic [63:0] done_progress;
   logic req_valid,req_ready,req_write,rsp_valid,rsp_ready;
-  logic [19:0] req_addr;
+  logic [20:0] req_addr;
   logic [63:0] req_wdata,rsp_rdata;
   logic [7:0] req_wstrb;
   logic [2:0] rsp_status;
   logic write_req_valid,write_req_ready,write_rsp_valid,write_rsp_ready;
-  logic [19:0] write_req_addr;
+  logic [20:0] write_req_addr;
   logic [63:0] write_req_wdata;
   logic [7:0] write_req_wstrb;
   logic [2:0] write_rsp_status;
@@ -33,9 +33,9 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
   npu_complex_mixed_fma_stream #(.RESIDENT_SLOTS(STREAM_SLOTS)) dut (
     .clk_i(clk),.reset_n(reset_n),.task_valid_i(task_valid),.task_ready_o(task_ready),
     .desc_valid_i(1'b1),.fp16_i(fp16),.add_i(add_mode),.convert_only_i(1'b0),
-    .f2i_only_i(1'b0),.input_fixed_i(fixed_mode),.output_fixed_i(fixed_mode),
+    .f2i_only_i(f2i_mode),.input_fixed_i(fixed_mode),.output_fixed_i(fixed_mode||f2i_mode),
     .input_fraction_bits_i(5'd4),.output_fraction_bits_i(5'd4),
-    .src0_base_i(src0_base),.src1_base_i(20'h3000),.dst_base_i(20'h5000),
+    .src0_base_i(src0_base),.src1_base_i(21'h3000),.dst_base_i(21'h5000),
     .row_stride_i(row_stride),.length_i(length),.rows_i(6'd4),
     .done_valid_o(done_valid),.done_ready_i(1'b1),.done_status_o(done_status),
     .done_fault_addr_o(done_fault),.done_progress_o(done_progress),
@@ -141,7 +141,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
   end
   logic stall_mode;
   logic read_blocked=0, write_blocked=0;
-  logic [19:0] blocked_read_addr;
+  logic [20:0] blocked_read_addr;
   logic [91:0] blocked_write_request;
   integer blocked_cycles=0;
   always @(posedge clk) begin
@@ -213,9 +213,10 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
     integer bytes,cycles,requests,fma_issues,fma_results,core_issues,core_results;
     integer core_eligible,output_gap,max_output_gap,last_output_cycle;
     integer first_core_issue,last_core_issue;
+    integer first_write,last_write,write_beats;
     begin
       @(negedge clk);fp16=kind!=0;fixed_mode=kind==2;
-      bytes=kind==0?4:2;row_stride=20'(bytes*512);
+      bytes=kind==0?4:2;row_stride=21'(bytes*512);
       length=9'(n);
       for(integer r=0;r<4;r++)
         for(integer lane=0;lane<512;lane++) begin
@@ -228,10 +229,15 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
       cycles=0;requests=0;fma_issues=0;fma_results=0;core_issues=0;core_results=0;
       first_core_issue=-1;last_core_issue=-1;
       core_eligible=0;output_gap=0;max_output_gap=0;last_output_cycle=-1;
+      first_write=-1;last_write=-1;write_beats=0;
       while(!done_valid && cycles<30000) begin
         @(posedge clk);cycles++;
         if(req_valid&&req_ready) requests++;
-        if(write_req_valid&&write_req_ready) requests++;
+        if(write_req_valid&&write_req_ready)begin
+          requests++;write_beats++;
+          if(first_write<0)first_write=cycles;
+          last_write=cycles;
+        end
         if(|(fv&fr)) fma_issues++;
         if(fma_core_eligible) begin
           core_eligible++;
@@ -256,16 +262,23 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
       for(integer r=0;r<4;r++)
         for(integer lane=0;lane<512;lane++)
           if(get('h5000+r*int'(row_stride)+lane*bytes,bytes) !=
-             (lane<n ? (add_mode ? (kind==0?32'h40400000:kind==1?32'h4200:32'd48) :
+             (lane<n ? (f2i_mode ? 32'd16 : add_mode ? (kind==0?32'h40400000:kind==1?32'h4200:32'd48) :
               (kind==0?32'h40a00000:kind==1?32'h4500:32'd80))
               : (add_mode ? (kind==0?32'h41100000:kind==1?32'h4880:32'd144) :
               (kind==0?32'h40400000:kind==1?32'h4200:32'd48))))
             $fatal(1,"mixed stream kind=%0d n=%0d row=%0d lane=%0d",kind,n,r,lane);
       $display("MIXED_STREAM kind=%0d length=%0d rows=4 cycles=%0d requests=%0d fma_issues=%0d fma_results=%0d core_issues=%0d core_results=%0d core_eligible=%0d max_output_gap=%0d stall=%0d",kind,n,cycles,requests,fma_issues,fma_results,core_issues,core_results,core_eligible,max_output_gap,stall_mode);
+      $display("MIXED_OUTPUT_SUPPLY f2i=%0d kind=%0d length=%0d slots=%0d stall=%0d writes=%0d output_span=%0d task_cycles=%0d span_basis_points=%0d task_basis_points=%0d",
+        f2i_mode,kind,n,STREAM_SLOTS,stall_mode,write_beats,last_write-first_write+1,
+        cycles,write_beats*10000/(last_write-first_write+1),write_beats*10000/cycles);
       if(core_issues!=core_results)$fatal(1,"physical issue/result accounting mismatch");
-      if(SHARE_FMA && PHYSICAL_PIPELINES==1 && FP16_ELEMENTS==1 && kind!=0 && n>=255 && core_issues*100<cycles*95)
+      if(f2i_mode && (core_issues || fma_issues))$fatal(1,"pure F2I unnecessarily occupied FMA");
+      if(f2i_mode && !stall_mode && STREAM_SLOTS>=16 && n>=255 &&
+          write_beats*100 < (last_write-first_write+1)*95)
+        $fatal(1,"F2I steady output utilization below 95%%");
+      if(!f2i_mode && SHARE_FMA && PHYSICAL_PIPELINES==1 && FP16_ELEMENTS==1 && kind!=0 && n>=255 && core_issues*100<cycles*95)
         $fatal(1,"physical arithmetic task utilization below 95%%");
-      if(SHARE_FMA && PHYSICAL_PIPELINES==1 && FP16_ELEMENTS==1 && kind==1 && n>=255 && 4*n*100<cycles*95)
+      if(!f2i_mode && SHARE_FMA && PHYSICAL_PIPELINES==1 && FP16_ELEMENTS==1 && kind==1 && n>=255 && 4*n*100<cycles*95)
         $fatal(1,"unpadded FP16 useful lane utilization below 95%%");
       $display("MIXED_PHYSICAL_UTIL kind=%0d length=%0d stall=%0d issues=%0d results=%0d issue_span=%0d task_cycles=%0d issue_span_pct=%0d task_pct=%0d useful_elements=%0d useful_task_basis_points=%0d",
         kind,n,stall_mode,core_issues,core_results,last_core_issue-first_core_issue+1,
@@ -278,7 +291,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
     integer cycles;
     begin
       @(negedge clk); fp16=kind!=0; fixed_mode=kind==2; length=256; row_stride=1024;
-      src0_base=kind==0 ? 20'h7ff8 : 20'h7ff0;
+      src0_base=kind==0 ? 21'h7ff8 : 21'h7ff0;
       task_valid=1; @(negedge clk); task_valid=0;
       cycles=0;
       while(!done_valid && cycles<30000) begin @(posedge clk); cycles++; end
@@ -287,16 +300,17 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
          write_req_valid || rsp_valid || write_rsp_valid)
         $fatal(1,"mixed fault did not drain status=%h fault=%h",done_status,done_fault);
       $display("MIXED_STREAM_FAULT_DRAIN cycles=%0d fault=%h",cycles,done_fault);
-      @(negedge clk); src0_base=20'h1000;
+      @(negedge clk); src0_base=21'h1000;
     end
   endtask
   initial begin
     stall_mode=$test$plusargs("stall");
     add_mode=$test$plusargs("add");
-    $display("MIXED_STREAM_OPERATION add=%0d shared=%0d",add_mode,SHARE_FMA);
+    f2i_mode=$test$plusargs("f2i");
+    $display("MIXED_STREAM_OPERATION add=%0d f2i=%0d shared=%0d",add_mode,f2i_mode,SHARE_FMA);
     simultaneous_l1_ops=0;
     repeat(4) @(posedge clk);@(negedge clk);reset_n=1;
-    for(integer kind=0;kind<3;kind++) begin
+    for(integer kind=0;kind<(f2i_mode?2:3);kind++) begin
       run(kind,1);run(kind,7);run(kind,8);run(kind,9);
       run(kind,15);run(kind,16);run(kind,31);run(kind,63);
       run(kind,255);run(kind,256);run(kind,511);
@@ -305,7 +319,7 @@ module tb_npu_complex_mixed_fma_stream #(parameter bit SHARE_FMA = 1'b0,
       $fatal(1,"split L1 read/write clients never overlapped");
     $display("MIXED_STREAM_L1_OVERLAP simultaneous_read_write_cycles=%0d",
       simultaneous_l1_ops);
-    for(integer kind=0;kind<3;kind++)begin run_fault(kind);run(kind,63);end
+    for(integer kind=0;kind<(f2i_mode?2:3);kind++)begin run_fault(kind);run(kind,63);end
     run(0,256);
     if(stall_mode && blocked_cycles==0) $fatal(1,"stall was not exercised");
     $display("MIXED_STREAM_BACKPRESSURE blocked_cycles=%0d",blocked_cycles);

@@ -124,6 +124,8 @@ COMPLEX_SRCS := \
 	complex/streams/npu_complex_fp16_narrow_sum_stream.sv \
 	complex/streams/npu_complex_fp16_wide_sum_stream.sv \
 	complex/arithmetic/npu_fp16_wide_sum_datapath.sv \
+	complex/arithmetic/npu_complex_float_to_fixed_lane.sv \
+	complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv \
 	complex/streams/npu_complex_mixed_fma_stream.sv \
 	complex/streams/npu_complex_dynamic_a8_stream.sv \
 	complex/streams/npu_complex_rms_a8_pkg.sv \
@@ -184,6 +186,22 @@ fp32-mul-pipeline:
 		tb/tb_npu_fp32_mul_pipeline.sv
 	$(OBJ_ROOT)/fp32-mul-pipeline/Vtb_npu_fp32_mul_pipeline
 
+.PHONY: complex-float-fixed-word
+complex-float-fixed-word:
+	mkdir -p $(OBJ_ROOT)/complex-float-fixed-word
+	python3 $(PROJECT_ROOT)/compiler/tests/generate_float_to_fixed_vectors.py \
+		$(OBJ_ROOT)/complex-float-fixed-word/vectors.hex \
+		> $(OBJ_ROOT)/complex-float-fixed-word/vectors.json
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j $(or $(BUILD_JOBS),8) \
+		--top-module tb_npu_complex_float_to_fixed_word \
+		--Mdir $(OBJ_ROOT)/complex-float-fixed-word/obj \
+		complex/arithmetic/npu_complex_float_to_fixed_lane.sv \
+		complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv \
+		tb/tb_npu_complex_float_to_fixed_word.sv
+	@count=$$(python3 -c 'import json; print(json.load(open("$(OBJ_ROOT)/complex-float-fixed-word/vectors.json"))["beats"])'); \
+		$(OBJ_ROOT)/complex-float-fixed-word/obj/Vtb_npu_complex_float_to_fixed_word \
+		+vectors=$(OBJ_ROOT)/complex-float-fixed-word/vectors.hex +count=$$count
+
 complex-mixed-fma-stream:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
@@ -191,10 +209,16 @@ complex-mixed-fma-stream:
 		--Mdir $(OBJ_ROOT)/complex-mixed-fma-stream \
 		$(PKG) complex/arithmetic/npu_mixed_fma_helpers_pkg.sv ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/arithmetic/npu_mixed_fma_pipeline.sv complex/arithmetic/npu_mixed_fma_word_pipeline.sv complex/arithmetic/npu_complex_shared_fma_pipeline.sv \
+		complex/arithmetic/npu_complex_float_to_fixed_lane.sv \
+		complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv \
 		complex/streams/npu_complex_mixed_fma_stream.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
 	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream
 	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream +stall
+	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream +add
+	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream +add +stall
+	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream +f2i
+	$(OBJ_ROOT)/complex-mixed-fma-stream/Vtb_npu_complex_mixed_fma_stream +f2i +stall
 
 complex-shared-fma-stream:
 	mkdir -p $(OBJ_ROOT)
@@ -203,6 +227,8 @@ complex-shared-fma-stream:
 		--Mdir $(OBJ_ROOT)/complex-shared-fma-stream \
 		$(PKG) complex/arithmetic/npu_mixed_fma_helpers_pkg.sv ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/arithmetic/npu_mixed_fma_pipeline.sv complex/arithmetic/npu_mixed_fma_word_pipeline.sv complex/arithmetic/npu_complex_shared_fma_pipeline.sv \
+		complex/arithmetic/npu_complex_float_to_fixed_lane.sv \
+		complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv \
 		complex/streams/npu_complex_mixed_fma_stream.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
 	$(OBJ_ROOT)/complex-shared-fma-stream/Vtb_npu_complex_mixed_fma_stream
@@ -895,6 +921,8 @@ complex-parallel-fma-stream:
 		--Mdir $(OBJ_ROOT)/complex-parallel-fma-stream \
 		$(PKG) complex/arithmetic/npu_mixed_fma_helpers_pkg.sv ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/arithmetic/npu_mixed_fma_pipeline.sv complex/arithmetic/npu_mixed_fma_word_pipeline.sv complex/arithmetic/npu_complex_shared_fma_pipeline.sv \
+		complex/arithmetic/npu_complex_float_to_fixed_lane.sv \
+		complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv \
 		complex/streams/npu_complex_mixed_fma_stream.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_mixed_fma_stream.sv
 	$(OBJ_ROOT)/complex-parallel-fma-stream/Vtb_npu_complex_mixed_fma_stream

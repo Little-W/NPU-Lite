@@ -120,6 +120,8 @@ rtl_snapshot/engines/complex/streams/npu_complex_fp16_sum_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_fp16_narrow_sum_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_fp16_wide_sum_stream.sv
 rtl_snapshot/engines/complex/arithmetic/npu_fp16_wide_sum_datapath.sv
+rtl_snapshot/engines/complex/arithmetic/npu_complex_float_to_fixed_lane.sv
+rtl_snapshot/engines/complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv
 rtl_snapshot/engines/complex/streams/npu_complex_mixed_fma_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_dynamic_a8_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_rms_a8_pkg.sv

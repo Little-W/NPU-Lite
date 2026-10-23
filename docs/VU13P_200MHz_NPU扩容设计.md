@@ -119,7 +119,12 @@ $$
 
 ## 7 Complex 算力条件
 
-Complex 正式 `npu_complex_fma_pair_pipeline` 使用两条独立的物理混合 FMA，每条的 `FP16_ELEMENTS=4`。共同端口每条为 64 bit；每拍最多接收两个 FP32 或八个 FP16 运算，两个返回端独立保存标签与处理回压。Mixed-FMA 使用八个驻留槽保存独立块，读取下一块时允许前一块仍在计算或等待写回；槽的标签位宽仍为三位。FP32 ADD/MUL/FMA 保持同一通路复用，数据格式与每元素 RNE 不变。
+Complex 正式 `npu_complex_fma_pair_pipeline` 使用两条独立的物理混合 FMA，每条的 `FP16_ELEMENTS=4`。共同端口每条为 64 bit；每拍最多接收两个 FP32 或八个 FP16 运算，两个返回端独立保存标签与处理回压。Mixed-FMA 使用十六个驻留槽保存独立块，读取下一块时允许前一块仍在计算或等待写回；槽的索引为四位，出口转换的标记额外包含 word 和末拍两位。FP32 ADD/MUL/FMA 保持同一通路复用，数据格式与每元素 RNE 不变。
+
+Mixed-FMA 的定点出口按 64-bit word 流水转换，每拍处理四个 FP16 或两个 FP32；八元素
+FP16 块分两拍写回，返回端口不因算术公共字较宽而增加虚拟带宽。纯 F2I 从输入缓存直接
+进入该转换器，不占用乘加流水。格式解码、对齐、RNE 和饱和各占一拍，模式、fraction bits
+和返回标记与对应数据一起保存。详见 [Complex 算子融合与 FP16 流水设计](Complex算子融合与FP16流水优化设计.md)。
 
 公共 `npu_complex_shared_fma_pipeline` 保留物理一条/两条的选择；单条版本用于资源对照，不能把它的两个逻辑请求口计为两倍算力。Online 的四请求接口仍经 `npu_complex_fma_pair_share` 分成两拍，四请求口也不等于四条物理流水。扩大到两条流水后，64-bit 普通读取端口、局部复用及归约依赖仍需继续优化。
 

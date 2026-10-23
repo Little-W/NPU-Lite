@@ -788,3 +788,61 @@ LUT 为 2374/2405、FF 为 2284/2397、BRAM 均为 4；新增队列不使用 LUT
 仍被实际观测到。当前全部修改与 Complex 整拍转换一起冻结后启动新的完整 OOC，任务记录
 为 `.work/logs/vu13p_timing_20261023/l1_priority_dma_queue_complex16_ooc_job.json`。
 时钟仍为 5 ns，最终结果未出，尚不能宣称整核 200 MHz 通过。
+
+### Complex 整拍转换的功能结果与 OOC 失败边界
+
+Mixed-FMA 的逐元素定点出口替换为四级 64-bit word 转换：四个 FP16→INT16 或两个
+FP32→INT32 同拍处理，解码/对齐/RNE/饱和流水复用；上半两个 lane 只实现 FP16。
+纯 F2I 绕过乘一加零，直接使用输入缓存。驻留槽由 8 到 16，隐藏读返回及出口退休延迟。
+对四行、每行 256 个元素的无停顿 FP32 F2I，同一测试由 779 到 527 周期，512 个
+写拍在连续 512 周期内输出；FP16 F2I 为 274 周期，256 个写拍的输出区间为 257 周期。
+这些是组件结果，不是完整模型速度。记录分别为 `mixed_word_quant_bypass.log` 和
+`mixed_word_quant_slots16.log`；`complex_word_stream_final16.log` 的六种模式均通过。
+
+独立标准 Python/IEEE 数值参考覆盖全部 65536 种 FP16 位型与 32 种 fraction bits、
+FP32 指数/尾数边界及混合随机流，共 606208 个连续 word，发射和输出均无空拍。
+`float_fixed_word.log`、后续格式预解码版的 `float_fixed_mode_decode.log` 均通过。
+公共 F2I 指令夹具复现旧版本将 FP32 `0x007fffff` 转成整数 4 的错误；正确值为 0。
+新版本也验证 FP16 次正规数在 fraction_bits=31 时的非饱和结果，并通过 NaN、无穷、
+负数及 ties-to-even 边界。最新 `complex_mode_decode.log` 的定向检查与完整 Complex
+无停顿/反压回归全部通过。CModel 现有 `npu_complex_float_to_fixed` 已实现相同 RNE 与
+饱和规则，无须改变其数学行为；旧周期估算尚未按此流水重新校准。
+
+OOC 保留 5 ns、0.2 ns uncertainty、1 ns IO，不以综合或布局估计的正 WNS 作为通过。
+生产 16 槽使用的 6-bit 标记版完成布线后 setup 为 +0.131 ns，但 hold 为 -0.968 ns，
+因此失败。显式两轮 hold 修复仍为 setup -0.247 ns、hold -0.959 ns，判负。
+固定 PartPin 并启用分区属性的对照为 +0.578/-0.756 ns，仍失败。报告分别保存在远端
+`/tmp/npu_goal_20261023/float_fixed_word_{tag6,tag6_holdfix,partition}/summary.txt`。
+
+最差 setup 来自原始 `fp16_i` 对首级格式选择的 112 扇出。将两种格式分别解码登记，
+在对齐级使用已登记的模式选择；移位、RNE、饱和和四拍延迟不变。该版再次通过全部
+606208 word 及完整 Complex 回归；布线后 setup 改善为 +1.023 ns，hold 仍为 -0.909 ns，
+不得称作 OOC 通过。报告为 `float_fixed_mode_decode_ooc/summary.txt`。
+残余最差 hold 主要为输入至首级寄存器，继续保留真实 IO 检查；不新增 false path，
+不调整时钟或将只检查内部寄存器的结果代替完整 OOC。
+
+显式 hold 优化依据 Vivado 2024.2 [UG835 phys_opt_design](https://docs.amd.com/r/2024.2-English/ug835-vivado-tcl-commands/phys_opt_design)，
+失败报告和输入 DCP 均保留。手动恒等 LUT 延迟的私有实验首次因输入连接被裁剪而停止，
+未进入生产脚本；修正连接次序后的独立实验仍因同一连接 DRC 失败，也不作为通过证据。
+
+### 第二批完整整核复核与面板状态并行仲裁候选
+
+完整整核结果再次说明局部正时序不能替代整核：包含入口寄存及 16 槽 Complex 的冻结
+版本，综合后 WNS=-0.986 ns；再加入仲裁位图归约和 DMA 读地址队列的冻结版本为
+WNS=-1.120 ns、TNS=-124.929 ns、178 个失败端点。后者最差路径为
+`panel_reserved_q[3]` 经普通仲裁到客户端 `reserved_count_q.CE`，23 级逻辑。
+报告为 `/tmp/npu_goal_20261023/ooc256_l1_priority_dma_queue_complex16/summary_post_synth.txt`。
+这些版本仍在布局布线，不报告已通过 200 MHz。
+
+下一候选先并行计算“无面板”及每个 chunk 的读/写面板条件下的完整仲裁结果，最后才由
+面板信用、chunk 和读写类型选择，切断它们穿过 RR 选择和同 row 冲突归约的长路径。
+没有在面板停顿时保守占用空闲 bank，也不增加响应拍数。私有源为
+`.work/vu13p_goal_20261023/npu_l1buf_parallel_context.sv`，799 行；尚未替换生产版本。
+15 客户端随机读写、4/8/16 bank 的面板连续流、地址旋转及读写边界已通过，面板仍为
+6570/4577/3119 周期，见 `l1_parallel_context_test15.log` 和 `l1_parallel_context_panels.log`。
+独立综合在 `l1_parallel_context_ooc.log` 运行，最终时序与资源尚待报告。
+
+提交前另从 Git 暂存树 `821ad88ac11167f8e6f5365a2235491fb2edb736` 导出独立源快照，
+远端重新编译执行 606208 word、Mixed-FMA 六模式、完整 Complex、F2I 定向边界及反压回归，
+全部通过。日志为 `indexed_complex_word_tests.log`。该检查不依赖工作区中未提交的
+INT16 argmax 等其他功能修改；数值与吞吐正向不代表 OOC hold 已通过。
