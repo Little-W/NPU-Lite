@@ -3,6 +3,39 @@
 `soc/` integrates the canonical Transformer NPU with the RV64 Alkaid platform
 pinned at commit `de2d866be6fce3e865a9d776f969efb4e35fb57f`.
 
+## NPU 与 DDR 数据总线宽度
+
+总线宽度在构建或综合前配置，支持 **64、128、256 bit**，不改变 CPU 的 RV64 数据宽度。
+
+| 参数 | 范围 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `npu_single_core_top.AXI_M_DATA_W` | 64 / 128 / 256 | 64 | 独立 NPU 的外存主端口；DMA 和程序 fetch 使用同一宽度 |
+| `npu_rv64_soc_top.NPU_AXI_DATA_WIDTH` | 64 / 128 / 256 | 256 | SoC 内 NPU 外存主端口 |
+| `npu_rv64_soc_top.SYSTEM_AXI_DATA_WIDTH` | 64 / 128 / 256 | 256 | SoC DDR 主干；与 NPU 宽度不同时由适配器转换 |
+
+SoC Makefile 将同名变量传给顶层参数，并按两种宽度区分构建目录。例如在仓库根目录执行：
+
+```bash
+make -C soc sim-smoke-ddr NPU_AXI_DATA_WIDTH=256 SYSTEM_AXI_DATA_WIDTH=256
+make -C soc sim-smoke-ddr NPU_AXI_DATA_WIDTH=128 SYSTEM_AXI_DATA_WIDTH=256
+make -C soc sim-smoke-ddr NPU_AXI_DATA_WIDTH=64 SYSTEM_AXI_DATA_WIDTH=256
+```
+
+指令编码仍为 cmd128：64-bit 总线用两拍组装一条，128-bit 总线每拍接收一条，256-bit
+总线每拍最多接收两条。指令缓存使用两个独立的 1R1W RAM bank 同拍写入两条指令；执行端
+保持按序逐条发射。程序首地址只要求 16-byte 对齐，256-bit fetch 自动处理首拍偏移、尾部
+多取数据以及 4 KiB 边界。这里提升的是指令读取能力，不代表执行端变成双发射。
+
+DMA 的物理拍宽、byte strobe 和 burst 地址步长随参数变化。CPU、MMIO 和片上 64-bit
+目标保持原有宽度。200 MHz 下单条 64/128/256-bit 端口的原始带宽分别为 1.6/3.2/6.4 GB/s；
+实际吞吐还受 DDR 延时、仲裁和计算调度影响。
+
+三种宽度的 MIF、完整 fetch 回归入口为：
+
+```bash
+make -C rtl/memory native-width-test native-fetch-test BUILD_JOBS=32
+```
+
 ## Executable milestone
 
 The active Verilator smoke now boots RV64 code from ITCM, initializes UART,

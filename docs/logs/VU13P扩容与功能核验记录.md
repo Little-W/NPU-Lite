@@ -605,6 +605,11 @@ BUILD_JOBS=32`，三种宽度的 MIF 与指令读取均通过。日志为远端�
 选择 128-bit NPU 与 256-bit DDR。fetch 与 DMA 跟随 NPU 宽度，不需要另改指令编码；
 单条指令仍为 128 bit，调度入口仍逐条发射。宽 fetch 接收能力不代表双发射或整模型速度倍增。
 
+再次使用当前源码在远端增量构建并运行上述公开入口，三宽 MIF、fetch 及 32767/32768
+循环检查均通过；证据为 `.work/logs/vu13p_timing_20261023/bus_width_fetch_current_recheck.log`。
+配置参数、默认值、SoC 构建示例、RAM 双 bank 接收方式及带宽边界已整理到
+[`soc/README.md`](../../soc/README.md#npu-与-ddr-数据总线宽度)，便于直接选择总线宽度。
+
 ### Complex 实际输入回放与参数发布竞争定位
 
 新增仅在 `NPU_SOC_COMPLEX_TRACE` 编译时启用的观测器，记录实际 L1 bank 写、接受的
