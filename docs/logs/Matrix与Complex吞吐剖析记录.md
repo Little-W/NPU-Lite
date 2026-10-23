@@ -1213,3 +1213,25 @@ ready/clear传播。父输出最差−1.006ns中包含2.964ns实际发送时钟�
 `complex_pv_score_cache_tag_comparison.json`。PV窗口仍2064拍，未用不同舍入换取收益。
 候选来源与SHA见 `.work/vu13p_goal_20261024/pv_score_cache_tag/manifest.json`；真实全核
 200MHz物理收益仍待取得，不能以删除加法/比较便宣称setup已经通过。
+
+
+### 最新提交的整机与物理后台任务
+
+score tag精简提交为 `7c714dc`；与 `f3d2c5c` 的Matrix FINAL流水一起进入远端新整机任务
+`soc_final_stream_prefill_chat_20261024_0629`。06:32:35已完成132.736秒构建并实际进入仿真，
+模拟器PID3812834、监督PID3811432，manifest确认构建期间源摘要稳定。仍是32768容量、
+三轮每轮341-token上限、零初始KV、真实ChatML prefill、DDR时序开启、200MHz、AXI256、
+32线程构建/2线程仿真；同一不可变包 `9644e516…60ba1`，没有预加载前缀KV或重传模型。
+当前仍为argmax诊断图，不能称官方sampling、长对话语义或10 token/s已通过。
+
+远端日志均在 `/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_timing_20261023/`：
+
+- `soc_final_stream_prefill_chat_20261024_0629.stdout`：解码后的UART对话界面。
+- 同前缀 `.sim.log`：原始UART、周期/引擎/DDR遥测；`.build.log/.manifest.json`：构建与身份。
+- `complex_current_production_impl.log`：提交7c714dc的通用全Complex真实父上下文物理核验，
+  监督PID3811433，不含私有validation/one-hot/IOB覆盖，保持5ns/.2ns/1ns IO、SLR0。
+- `matrix_final_stream_v2_ooc_complete.log`：修正完整源表后的Matrix/Vector综合，监督PID3806963。
+
+最新生产Complex物理归档只包含RTL和Vivado源，约1MiB，身份为
+`.work/vu13p_goal_20261024/current_complex_physical/manifest.json`；所有编译/仿真在远端执行。
+旧仿真及私有validation物理任务继续保留，运行中的任务未被静默重启或覆盖。
