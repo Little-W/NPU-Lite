@@ -4536,3 +4536,17 @@ INT16 **1551→1615拍**（+4.13%，仍较原1999少19.21%）。反压为955/163
 与Matrix 42,159 LUT合计 **83,052 LUT**，距70,000仍差 **13,052 LUT**；
 两引擎BRAM36等效合计60，后续全SoC必须核验L1及其余模块总BRAM，不以OOC代替部署验收。
 本轮Matrix和Complex各自产生正向已提交里程碑，不只综合其中一个引擎。
+
+
+## 2026-10-24：Matrix 最终 RNE 连续模式的叶级面积
+
+同一RNE源码、VU13P-2、5ns/.2ns uncertainty、2综合线程下，PIPELINED=0与1分别为
+472/464 LUT、均142 FF，DSP=0、BRAM=0。连续模式减少8 LUT（1.69%），没有复制
+缩放乘法器；setup WNS为+3.150/+3.149ns。该隔离综合只有clock约束，不含父上下文
+IO预算及布局布线，因此不能证明完整Matrix/SoC时序通过，也不推断总Matrix面积减少8 LUT。
+完整FINAL列流水另有标签/控制成本，正在单独综合整个Matrix/Vector。
+
+源码及性能提交f3d2c5c。远端证据：
+`.work/logs/vu13p_timing_20261023/matrix_final_rne_stream_synth.log`，
+`/tmp/npu_goal_20261024/matrix_final_stream/rne_synth_{0,1}/{utilization,timing}.rpt`。
+完整功能/周期结果放在 `Matrix与Complex吞吐剖析记录.md`，不在面积日志重复。

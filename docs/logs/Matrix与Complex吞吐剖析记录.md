@@ -1183,3 +1183,19 @@ THS=0/0端点，仍FAIL。其冻结脚本的零缺口解析问题与此前相同
 ChatML输入、DDR时序开启、AXI256、200MHz、2仿真线程；现有argmax诊断图仍标记
 `release_acceptance=false`。完整UART回答、官方sampling三轮语义和10 token/s仍未验收。
 所有本节日志位于远端 `.work/logs/vu13p_timing_20261023/`。
+
+
+上述正向流水改动已提交 `f3d2c5c`。生产Make目标
+`matrix-group-requant-final-rne-stream` 在远端以
+`MATRIX_FINAL_PRODUCTION_RNE_TARGET_PASS` 结束，日志
+`matrix_final_production_unit_v2.log`；首次调用暴露目标未创建嵌套Mdir，补齐mkdir后才通过，
+没有把调用失败视作测试通过。49组同身份phase记录的前后周期已保存
+`matrix_final_stream_comparison.json`。RNE叶级472→464 LUT、FF142不变，详见面积日志；
+连续和标量模式的clock-only综合setup分别为+3.149/+3.150ns，不作为物理通过证明。
+
+四路PV私有物理任务的setup进一步分类为64项父输出、174项其他边界、30项核内，
+核内最差−0.127ns，来自Online index→score BRAM enable；另有index→控制状态及跨引擎
+ready/clear传播。父输出最差−1.006ns中包含2.964ns实际发送时钟插入延迟、1ns输出预算，
+不能删除IO预算或把完整任务标记PASS。当前先针对score缓存范围加法/比较控制锥做等价精简，
+其功能和新的物理结果另行记录。审计日志 `complex_quad_setup_audit.log`；该任务的冻结
+源码不是当前最新连续PV实现，30项核内结果不直接外推到现版本。
