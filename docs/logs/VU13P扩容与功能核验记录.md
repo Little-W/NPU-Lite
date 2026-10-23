@@ -681,3 +681,32 @@ SoC 计算集群通过 `MV_RESPONSE_TAG_DEPTH` 配置，默认改为 8；独立�
 见 `mv_fifo_soc_smoke.log`。小模型总周期受 CPU 控制主导，不能据此推算整模型速度。
 真实 ChatML + 32K 容量的独立新可执行文件位于远端
 `/tmp/npu_goal_20261023/mv_fifo_chat/obj/Vtb_npu_rv64_soc_chat`，不覆盖其他运行版本。
+
+### L1 时序候选的取舍与后续成对综合
+
+逐位 toggle 替代请求/响应计数器增减的候选虽通过功能测试，但整核综合后 setup WNS 从
+−0.115 ns 恶化为 −0.597 ns，TNS 为 −15.127 ns、失败端点 98 个，最差路径仍起于
+`panel_stage_b_only_q`。该候选已撤回，未作为正向 RTL 提交；仅停止本次对应的 Vivado
+进程，保留 `/tmp/npu_goal_20261023/ooc256_l1_counter/summary_post_synth.txt` 等报告。
+
+下一候选在面板接收时预先登记首阶段和 B 阶段的 bank 预约与首行地址，避免 B-only/状态
+选择继续穿过普通请求仲裁至完成计数器。请求/响应拍数不变，不扩充 RAM 端口。
+4/8-bank 连续面板测试、16-bank Clang 构建的 1000 项混合面板测试、三种位宽 DMA
+描述符测试及普通 bank 仲裁随机测试均通过，见 `l1_panel_decode.log`、
+`l1_panel_decode_clang16.log`、`l1_panel_decode_dma.log`、`l1_panel_bank_test.log`。
+GCC 的另一份 16-bank 构建仍在优化慢函数，未将其无新日志误判成 RTL 停止，也未把它作为
+功能通过依据。
+
+新的成对 OOC 使用当前实际工程源码，包括 Matrix FIFO 和最新 Complex 整数 argmax，
+不能与旧冻结源码的数值直接混称同一版。209 个源文件共约 2.67 MB，逐文件 SHA-256 检查
+确认两组只有 `rtl/memory/npu_l1buf.sv` 不同。器件为 VU13P -2、5 ns、0.2 ns 不确定度、
+1 ns IO 延时，两任务各用两线程，先比较综合后结果；尚未宣称 200 MHz 通过。
+源清单分别在远端 `/tmp/npu_goal_20261023/mv_fifo_l1_{baseline,decode}_sources/source_hashes.json`，
+任务 PID、命令和日志路径在
+`.work/logs/vu13p_timing_20261023/paired_l1_panel_ooc_jobs.json`。
+
+32K 容量的完整 ChatML prefill 及生成仍在远端执行，Matrix 新 FIFO 版本的界面日志为
+`.work/logs/vu13p_timing_20261023/soc_mv_fifo.chat.stdout`，详细周期进展为同目录
+`soc_mv_fifo_nihao.sim.log`。另一个不含 FIFO 修改的版本保留作同包对照。24 层数值检查
+已连续通过前四层，见 `soc_norm_dependency_all_layers_compare.json`；仍不足以宣称完整
+首输出 token、三轮长对话或 10 tokens/s 达标。
