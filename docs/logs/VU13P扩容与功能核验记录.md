@@ -710,3 +710,13 @@ GCC 的另一份 16-bank 构建仍在优化慢函数，未将其无新日志误�
 `soc_mv_fifo_nihao.sim.log`。另一个不含 FIFO 修改的版本保留作同包对照。24 层数值检查
 已连续通过前四层，见 `soc_norm_dependency_all_layers_compare.json`；仍不足以宣称完整
 首输出 token、三轮长对话或 10 tokens/s 达标。
+
+随后同包真实 prefill 的两个版本均到达 1000 万周期。FIFO 改写前后，已处理指令为
+15832/19886，DDR 读取量为 46503520/58651104 byte，profile 阶段为 2927518/848315
+周期，Matrix 有效计算为 191248/241152 周期。单条 256-bit、200 MHz 端口对应这段
+周期内的原始读取容量为 320000000 byte，实测读取占比由 14.53% 增至 18.33%；仍远未
+充分使用 DDR。不同版本在固定周期点所处算子不同，不能将指令数增加 25.6% 直接当成
+整 token 加速比，也不能把 profile 与其上层 ACCUM 阶段相加。
+证据分别为 `soc_norm_dependency_full_nihao.sim.log`、`soc_mv_fifo_nihao.sim.log`。
+此时 24 层检查已完成前七层，所有 6272 个 INT16 输出逐元素相同；完整输出 token 和
+UART 文字耗时仍未完成。
