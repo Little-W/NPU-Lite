@@ -397,3 +397,28 @@ PID3646205；23:41仍在综合，不能称200 MHz通过。源表同步加入行�
 报告还列出101条routing errors和1条explicit gap，主要为抽象输入端口的islands。
 该试验明确失败，不能只因setup转正而使用，也不能沿用“路由错误0”的判断。完整
 Complex分区上下文物理结果仍需检查，不能把端口上下文假设当成验收结论。
+
+### 整token速度估算与后续整机任务
+
+行读取功能提交`0976353`。当前实际接入SoC仍为128 W4A8 MAC/拍；200 MHz、256-bit
+AXI、DDR时序开启的后台真实prefill，每个完整输入token程序约41–42M拍，即205–210 ms。
+它仍包含无用LM-head，不能称已经测得4.76–4.88个回答token/s；按相同短历史图推算，
+短历史decode约4–5 token/s，新的V读取对这一短历史的整机收益尚未实测。
+
+历史1024时，以短历史约41–42M拍为基础，扣除其中短PV并替换为新的28.25M拍PV，
+再计入增长的QK、KV搬运与调度，保持目前低Matrix/Complex重叠率，估算约2–3 token/s。
+这是工程估算，不是完成对话的测量，也没有假定所有新增PV时间都可被Matrix覆盖。
+仅PV夹具约141.27 ms，已经不满足整token 100 ms；完整模型不能用其倒数7.08作为
+最终token/s。32K容量不等于每个token都计算32K历史，速度估算须注明实际历史。
+
+另启动远端`run_soc_value_stream_chat.sh`，监督PID3652011，前缀
+`soc_value_stream_chat_20261023_2355`。仍为32K容量、全零初始KV、真实三轮中文输入、
+每轮最多341生成token、200 MHz/256-bit/DDR时序、32路构建与2线程仿真；复用原模型
+SHA，不上传大模型。`.build.log`为构建、`.stdout`为对话UI、`.sim.log`为UART与计数、
+`.manifest.json`为源SHA与配置。该包仍为argmax诊断，不能当成官方sampling验收。
+
+本次固件使用当前工作树中尚未提交的prefill入口/严格程序完成判断；包尚无prefill
+入口扩展，因此仍退回完整程序执行，没有预加载固定KV。远端三项runtime测试与
+`npu_soc_program_completion_runner`通过；测试分别证明前缀KV更新/旧包兼容以及
+BUSY屏障不可误当完成，不代替SoC中断及完整回答检查。新任务仍需确认实际启动与
+后续输出，不能用后台启动命令成功代替推理通过。
