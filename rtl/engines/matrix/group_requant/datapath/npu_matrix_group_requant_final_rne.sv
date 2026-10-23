@@ -3,7 +3,7 @@
  * selects only the 16-bit quotient at 16-bit boundaries and records upper
  * overflow separately, avoiding a second 95-bit barrel shifter.  Stage 3
  * performs the single RNE and INT16 saturation. */
-module npu_matrix_group_requant_final_rne (
+module npu_matrix_group_requant_final_rne #(parameter bit PIPELINED=1'b0) (
   input  logic               clk_i,
   input  logic               reset_n,
   input  logic               start_i,
@@ -31,7 +31,9 @@ module npu_matrix_group_requant_final_rne (
   logic round_up;
   logic [16:0] rounded_magnitude;
 
-  assign ready_o = stage_q == 0 && !result_valid_o;
+  logic round_sign_q;
+  wire result_sign=PIPELINED ? round_sign_q : sign_q;
+  assign ready_o = PIPELINED || (stage_q == 0 && !result_valid_o);
   assign start_magnitude = raw_i[94] ? (~raw_i+1'b1) : raw_i;
   assign start_stage1 = start_magnitude >> output_shift_i[3:0];
 
@@ -135,9 +137,38 @@ module npu_matrix_group_requant_final_rne (
   assign round_up = guard_q && (sticky_q || quotient_q[0]);
   assign rounded_magnitude = {1'b0,quotient_q}+{16'd0,round_up};
   wire result_saturated = upper_nonzero_q || rounded_magnitude[16] ||
-    (!sign_q && rounded_magnitude[15:0] > 16'd32767) ||
-    (sign_q && rounded_magnitude[15:0] > 16'd32768);
+    (!result_sign && rounded_magnitude[15:0] > 16'd32767) ||
+    (result_sign && rounded_magnitude[15:0] > 16'd32768);
 
+  generate if(PIPELINED)begin : g_stream
+    logic valid1_q,valid2_q;
+    always_ff @(posedge clk_i or negedge reset_n)begin
+      if(!reset_n)begin
+        valid1_q<=0;valid2_q<=0;result_valid_o<=0;
+        sign_q<=0;round_sign_q<=0;high_shift_q<=0;stage1_q<=0;
+        quotient_q<=0;low_guard_q<=0;low_sticky_q<=0;
+        upper_nonzero_q<=0;guard_q<=0;sticky_q<=0;
+        code_o<=0;saturated_o<=0;overflow_o<=0;
+      end else begin
+        valid1_q<=start_i;valid2_q<=valid1_q;result_valid_o<=valid2_q;
+        if(start_i)begin
+          sign_q<=raw_i[94];high_shift_q<=output_shift_i[7:4];
+          stage1_q<=start_stage1;low_guard_q<=start_guard;low_sticky_q<=start_sticky;
+        end
+        if(valid1_q)begin
+          round_sign_q<=sign_q;quotient_q<=stage2_quotient;
+          guard_q<=stage2_guard;sticky_q<=stage2_sticky;upper_nonzero_q<=stage2_upper_nonzero;
+        end
+        saturated_o<=0;
+        if(valid2_q)begin
+          overflow_o<=0;saturated_o<=result_saturated;
+          if(result_saturated)code_o<=result_sign ? -16'sd32768 : 16'sd32767;
+          else if(result_sign)code_o<=-$signed(rounded_magnitude[15:0]);
+          else code_o<=$signed(rounded_magnitude[15:0]);
+        end
+      end
+    end
+  end else begin : g_single
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       stage_q <= 0;
@@ -185,4 +216,5 @@ module npu_matrix_group_requant_final_rne (
       end
     end
   end
+  end endgenerate
 endmodule

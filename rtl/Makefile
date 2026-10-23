@@ -766,6 +766,7 @@ matrix-stream-test:
 		engines/matrix/group_requant/datapath/npu_matrix_group_requant_l1_port.sv \
 		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv \
 		engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
+		engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv \
 		engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
 		engines/matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
 		engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv \

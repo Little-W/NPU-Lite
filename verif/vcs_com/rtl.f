@@ -151,6 +151,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_l1_port.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv

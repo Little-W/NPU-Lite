@@ -1134,3 +1134,52 @@ routing errors=0；零缺口时Vivado省略explicit gaps行。原解析器把省
 routing error仍失败。未修改冻结报告、时钟或任何例外，setup失败结论不变。
 远端 `ooc_route_status_parse_test.log` 覆盖完整/部分/缺失/显式缺口/路由错误、
 原setup/hold拒绝门禁及两种生产OOC脚本综合前时钟/器件/指令配置，全部通过。
+
+## 2026-10-24：Matrix FINAL 列流水与后续时序核验
+
+基线bcb103a。将最终逐列串行等待改为列捕获/对齐、既有缩放乘法器、三拍RNE重叠，
+只增加有界在途控制和标签，不复制乘法器、宽移位器或16列宽值表。所有group宽累加与
+一次最终RNE规则保持。控制器为999个非空非注释代码行，新流水控制模块100行。
+
+远端基线 `matrix_final_stream_baseline.log` 以 `MATRIX_FINAL_STREAM_BASELINE_PASS`
+结束；候选 `matrix_final_stream_v2_integrated.log` 以
+`MATRIX_FINAL_STREAM_INTEGRATED_PASS` 结束。覆盖完整Matrix执行、profile/Direct并行、
+尾列、v2/v3宽值布局、v4四行batch、L1反压和FINAL读故障0/3/15、晚到数值错误排空
+及两次合法饱和计数。所有功能断言通过。原始候选与整理版分别有独立冻结归档，
+以 `.work/vu13p_goal_20261024/matrix_final_stream/manifest_v2.json` 为整理版身份。
+
+| 完整FINAL任务 | 原逐列等待/拍 | 列流水/拍 | 周期降低 |
+| --- | ---: | ---: | ---: |
+| v3，16列，无外部停顿 | 275 | 126 | 54.18% |
+| v3，16列，L1反压 | 298 | 149 | 50.00% |
+| v4，四行16列，无外部停顿 | 1088 | 492 | 54.78% |
+| v2，16列，无外部停顿 | 291 | 142 | 51.20% |
+
+`matrix_final_rne_stream_unit.log` 的512组正负数、移位、tie和饱和输出与原标量RNE逐项
+一致，以 `FINAL_RNE_STREAM_PASS results=512 output_interval=1` 结束。另通过
+`matrix_final_stream_monitor.log` 的完整引擎绑定断言：16列发射窗口恰为16拍、提交16列，
+内部含填充/排空共26拍；单列为11拍。终止标志 `MATRIX_FINAL_STREAM_MONITORED_PASS`。
+这只证明内部连续服务，不将26拍或FINAL的54%改善扩展成整token加速比例。
+
+Matrix/Vector OOC首轮因旧Tcl源表漏列 `npu_matrix_group_requant_numeric_events` 而终止，
+不是时序通过或失败。补齐源表后另运行
+`matrix_final_stream_v2_ooc_complete.log`，通用多位宽、16个物理PE、scalar关闭/vector开启，
+目标VU13P-2、5ns、0.2ns uncertainty。RNE连续/标量隔离综合另见
+`matrix_final_rne_stream_synth.log`；这些综合结果不代替完整布局布线setup/hold验收。
+
+同时继续核验Complex的descriptor检查→状态关键路径：私有候选只登记校验结果及stage标签，
+五个校验阶段各增加一拍，未复用旧任务结果、未改变错误优先级/数值路径。完整Complex正常/
+反压和task mode回归通过，日志 `complex_registered_validation_functional.log`；400个阶段/任务
+隔离测试为 `complex_registered_validation_unit.log`。`complex_registered_validation_impl.log`
+进行相同5ns/.2ns/1ns IO、真实时钟父上下文、SLR0物理核验；该候选尚未合入生产RTL。
+
+此前含四路PV、one-hot访存候选和私有输出IOB级的物理任务已终止，日志
+`complex_quad_onehot_io_impl.log`：setup −1.006ns、TNS −78.354ns/268端点，hold +0.010ns、
+THS=0/0端点，仍FAIL。其冻结脚本的零缺口解析问题与此前相同，实际路由完整性另核验；
+该版本早于连续chunk和最新Matrix改动，不作为当前生产200MHz通过证据。
+
+最新此前SoC真实prefill任务 `soc_pv99_prefill_chat_20261024_055616` 已完成构建，
+05:59:30实际启动，模拟器PID3797650，构建前后源摘要稳定。容量32768、零初始KV、真实
+ChatML输入、DDR时序开启、AXI256、200MHz、2仿真线程；现有argmax诊断图仍标记
+`release_acceptance=false`。完整UART回答、官方sampling三轮语义和10 token/s仍未验收。
+所有本节日志位于远端 `.work/logs/vu13p_timing_20261023/`。

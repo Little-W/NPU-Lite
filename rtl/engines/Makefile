@@ -62,6 +62,7 @@ MATRIX_SRCS := \
 	matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
   matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
+	matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
 	matrix/array/npu_matrix_base_mul4x8.sv \
 	matrix/scalar/npu_matrix_scalar_pkg.sv \
@@ -498,8 +499,16 @@ matrix-group-requant-exec:
 		../control/frontend/npu_inline_desc_decode_pkg.sv \
 		../control/frontend/npu_inline_complex_desc_decode.sv \
 		../control/frontend/npu_inline_desc_decode.sv \
-		$(MATRIX_SRCS) ../control/system/npu_numeric_monitor.sv tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_group_requant_engine.sv
+		$(MATRIX_SRCS) ../control/system/npu_numeric_monitor.sv tb/npu_pipelined_memory_model.sv tb/npu_matrix_group_requant_final_pipeline_monitor.sv tb/tb_npu_matrix_group_requant_engine.sv
 	$(OBJ_ROOT)/matrix-group-requant-exec/Vtb_npu_matrix_group_requant_engine
+
+matrix-group-requant-final-rne-stream:
+	mkdir -p $(OBJ_ROOT)/matrix-group-requant-final-rne-stream
+	$(VERILATOR) $(VFLAGS) --assert -j 32 --top-module tb_npu_matrix_group_requant_final_rne_stream \
+		--Mdir $(OBJ_ROOT)/matrix-group-requant-final-rne-stream \
+		matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
+		tb/tb_npu_matrix_group_requant_final_rne_stream.sv
+	$(OBJ_ROOT)/matrix-group-requant-final-rne-stream/Vtb_npu_matrix_group_requant_final_rne_stream
 
 matrix-group-requant-final-stream: matrix-group-requant-exec
 	$(OBJ_ROOT)/matrix-group-requant-exec/Vtb_npu_matrix_group_requant_engine +l1_stalls
@@ -519,6 +528,7 @@ matrix-group-requant-profile:
 		matrix/group_requant/datapath/npu_matrix_group_requant_l1_port.sv \
 		matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
 		../common/npu_sync_sdp_ram.sv \
 		../common/npu_sync_fifo.sv \
@@ -553,6 +563,7 @@ matrix-group-requant-group-pipeline:
 		matrix/group_requant/datapath/npu_matrix_group_requant_l1_port.sv \
 		matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
 		../common/npu_sync_sdp_ram.sv \
 		../common/npu_sync_fifo.sv \
@@ -1038,3 +1049,5 @@ dma-l1-convert-admission:
 		--Mdir $(OBJ_ROOT)/dma-l1-convert-admission $(PKG) \
 		dma/datapath/npu_dma_l1_convert_admission.sv tb/tb_npu_dma_l1_convert_admission.sv
 	$(OBJ_ROOT)/dma-l1-convert-admission/Vtb_npu_dma_l1_convert_admission
+
+.PHONY: matrix-group-requant-final-rne-stream

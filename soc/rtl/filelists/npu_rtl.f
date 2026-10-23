@@ -160,6 +160,7 @@ rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pk
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_l1_port.sv
 rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv
+rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv

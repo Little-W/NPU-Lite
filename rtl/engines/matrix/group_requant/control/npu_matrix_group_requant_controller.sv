@@ -124,6 +124,15 @@ module npu_matrix_group_requant_controller #(
   logic [SCALE_LANES-1:0] final_saturated;
   logic [SCALE_LANES-1:0] rne_start, rne_ready, rne_valid;
   logic rne_issue_ready, rne_response_valid;
+  logic fin_active_q,fin_mul_start,fin_rne_start,fin_commit,fin_done,fin_error;
+  logic [3:0] fin_select,fin_commit_column,fin_align_amount;
+  logic signed [63:0] fin_align_value,fin_mul_value;
+  wire fin_start=control_q.state_q==FIN_ALIGN_PREP;
+  always_ff @(posedge clk_i or negedge reset_n)
+    if(!reset_n)fin_active_q<=0;
+    else if(fin_start)fin_active_q<=1;
+    else if(fin_done)fin_active_q<=0;
+
   logic [63:0] store_data;
   logic [7:0] store_strobe;
   logic [63:0] shift_store_data0, shift_store_data1;
@@ -238,7 +247,7 @@ module npu_matrix_group_requant_controller #(
   wire [63:0] wide_stream_data = !desc_compact_wide && control_q.wide_req_q[0]
     ? {64{wide_read_data[63]}}
     : wide_read_data;
-  // Fetch the entire <=16-column result tile once before scalar normalization.
+  // Fetch the entire <=16-column result tile once before streamed normalization.
   // Reuse wide_q/control_q.common_shift_q; no extra data cache or per-column multiplier.
   wire [5:0] final_wide_beat_count = address_rsp.final_wide_beat_count;
   wire [3:0] final_wide_rsp_column = address_rsp.final_wide_rsp_column;
@@ -250,7 +259,7 @@ module npu_matrix_group_requant_controller #(
   // The wide table is consumed by mutually exclusive ACCUM, tile/output
   // normalization, writeback and incoming-high-word validation phases.
   // Select its address once instead of creating four independent read muxes.
-  wire [3:0] wide_read_column = address_rsp.wide_read_column;
+  wire [3:0] wide_read_column = fin_active_q ? fin_select : address_rsp.wide_read_column;
   wire signed [63:0] wide_read_data = wide_q[wide_read_column];
   wire [3:0] accum_meta_beat_count = address_rsp.accum_meta_beat_count;
   wire [20:0] accum_meta_req_addr = address_rsp.accum_meta_req_addr;
@@ -348,7 +357,7 @@ module npu_matrix_group_requant_controller #(
         .result_o(mul_result[scale_lane]),
         .overflow_o(mul_overflow[scale_lane])
       );
-      npu_matrix_group_requant_final_rne u_final_rne (
+      npu_matrix_group_requant_final_rne #(.PIPELINED(1'b1)) u_final_rne (
         .clk_i(clk_i), .reset_n(reset_n), .start_i(rne_start[scale_lane]),
         .raw_i(mul_result[scale_lane]), .output_shift_i(control_q.output_shift_q),
         .ready_o(rne_ready[scale_lane]),
@@ -382,19 +391,30 @@ module npu_matrix_group_requant_controller #(
     .released_o(acc_released), .done_o(acc_done), .error_o(acc_error)
   );
 
+  npu_matrix_group_requant_final_pipeline u_final_pipeline(
+    .clk_i,.reset_n,.start_i(fin_start),.columns_i(desc_tile_cols),
+    .select_column_o(fin_select),.wide_i(wide_read_data),
+    .common_shift_i(control_q.common_shift_q[fin_select]),.row_shift_i(control_q.row_shift_q),
+    .align_value_o(fin_align_value),.align_amount_o(fin_align_amount),.aligned_i(scale_align_rsp.shifted),
+    .mul_start_o(fin_mul_start),.mul_ready_i(mul_ready[0]),
+    .mul_valid_i(mul_valid[0]),.mul_overflow_i(mul_overflow[0]),.mul_value_o(fin_mul_value),
+    .rne_start_o(fin_rne_start),.rne_ready_i(rne_ready[0]),.rne_valid_i(rne_valid[0]),
+    .rne_overflow_i(final_round_overflow[0]),.commit_valid_o(fin_commit),
+    .commit_column_o(fin_commit_column),.done_o(fin_done),.error_o(fin_error));
+
   // 一拍宽移位通路由组合子模块实现；FSM 只提供当前阶段与其操作数。
   always_comb begin
     scale_align_req = '0;
     scale_align_req.acc_mode = acc_mode_q;
     scale_align_req.tile_max_prep = control_q.state_q == TILE_MAX_PREP;
     scale_align_req.red_alignment_pending = control_q.red_alignment_pending_q;
-    scale_align_req.final_align = control_q.state_q == FIN_ALIGN;
+    scale_align_req.final_align = fin_active_q || control_q.state_q == FIN_ALIGN;
     scale_align_req.acc_operand = acc_shift_operand;
     scale_align_req.acc_amount = acc_shift_amount;
     scale_align_req.tile_operand = control_q.tile_align_operand_q[0];
-    scale_align_req.tile_amount = control_q.tile_align_amount_q[0];
-    scale_align_req.tile_range_error = control_q.tile_align_range_error_q[0];
-    scale_align_req.wide_data = control_q.state_q==FIN_ALIGN ? control_q.final_aligned_q[0] : wide_read_data;
+    scale_align_req.tile_amount = fin_active_q ? fin_align_amount : control_q.tile_align_amount_q[0];
+    scale_align_req.tile_range_error = !fin_active_q && control_q.tile_align_range_error_q[0];
+    scale_align_req.wide_data = fin_active_q ? fin_align_value : control_q.state_q==FIN_ALIGN ? control_q.final_aligned_q[0] : wide_read_data;
     scale_align_req.common_shift = control_q.common_shift_q[control_q.column_q[3:0]];
     scale_align_req.row_shift = control_q.row_shift_q;
     scale_align_req.output_shift = control_q.output_shift_q;
@@ -433,8 +453,8 @@ module npu_matrix_group_requant_controller #(
   // 数值诊断只观察退休/首次错误，不反馈任务握手或控制状态。
   npu_matrix_group_requant_numeric_events #(.LANES(SCALE_LANES)) u_numeric_events (
     .status_i(control_q.status_q), .next_status_i(control_d.status_q),
-    .final_valid_i(control_q.state_q == FIN_RNE_WAIT && rne_response_valid),
-    .active_i(mul_lane_active), .saturated_i(final_saturated),
+    .final_valid_i(fin_commit),
+    .active_i(1'b1), .saturated_i(final_saturated),
     .profile_invalid_i(profile_rsp_fire && l1_rsp_status_i == 0 &&
       !control_q.profile_error_q && profile_entry_invalid),
     .dynamic_invalid_i(state_rsp_fire && l1_rsp_status_i == 0 &&
@@ -775,15 +795,7 @@ module npu_matrix_group_requant_controller #(
   // 并行响应捕获先计算 base；阶段状态机在同拍覆盖自身更新，保持原优先级。
   always_comb begin
     control_base = control_q;
-    // FINAL 与 tile/RED 互斥，复用已有对齐载荷和小移位配置寄存器。
-    // 将列选择/指数差与80位移位检查分开，末端每列增加一拍准备。
-    if(control_q.state_q == FIN_ALIGN_PREP)begin
-      control_base.final_aligned_q[0] = wide_read_data;
-      control_base.tile_align_amount_q[0] = 4'(control_q.row_shift_q-control_q.common_shift_q[control_q.column_q[3:0]]);
-      control_base.tile_align_range_error_q[0] = control_q.row_shift_q<control_q.common_shift_q[control_q.column_q[3:0]] ||
-        control_q.row_shift_q-control_q.common_shift_q[control_q.column_q[3:0]]>8'd15;
-    end
-
+    // FINAL 的逐列准备由 u_final_pipeline 完成；ACCUM/RED 继续共用对齐器。
       /* RED2's shift inputs are captured into the existing TILE_MAX operand
        * registers. Alignment retires during the next memory request, cutting
        * the state/column-select -> shift -> overflow path without another
@@ -1018,6 +1030,14 @@ module npu_matrix_group_requant_controller #(
       end
       default: control_d.state_q = IDLE;
     endcase
+    if(fin_commit)control_d.output_code_q[fin_commit_column]=final_code[0];
+    if(control_q.state_q==FIN_ALIGN)begin
+      control_d.state_q=FIN_ALIGN;
+      if(fin_done)begin
+        if(fin_error)begin control_d.status_q=NPU_STATUS_NUMERIC_EXCEPTION;control_d.state_q=DONE;end
+        else begin control_d.beat_q=0;control_d.mem_write_q=1;control_d.state_q=FIN_STORE_PREP;end
+      end
+    end
   end
   npu_matrix_group_requant_control_registers u_control_registers (.clk_i, .reset_n, .next_i(control_d), .state_o(control_q));
 
@@ -1029,19 +1049,10 @@ module npu_matrix_group_requant_controller #(
     else if (acc_done) acc_mode_q <= 1'b0;
   end
 
-  always @* begin
-    rne_issue_ready = 1'b1;
-    rne_response_valid = 1'b1;
-    for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
-      if (mul_lane_active[lane]) begin
-        rne_issue_ready = rne_issue_ready && rne_ready[lane];
-        rne_response_valid = rne_response_valid && rne_valid[lane];
-      end
-    end
-    for (integer lane=0; lane<SCALE_LANES; lane=lane+1) begin
-      rne_start[lane] = mul_lane_active[lane] && rne_issue_ready &&
-                        control_q.state_q == FIN_RNE_REQ;
-    end
+  // FINAL 独占单路三拍 RNE；不同列连续进入，返回通过标签定位。
+  always_comb begin
+    rne_issue_ready=rne_ready[0];rne_response_valid=rne_valid[0];
+    rne_start='0;rne_start[0]=fin_active_q && fin_rne_start;
   end
 
   always @* begin
@@ -1071,6 +1082,10 @@ module npu_matrix_group_requant_controller #(
         mul_start[lane] = acc_mul_start;
         mul_value[lane] = acc_mul_value;
         mul_multiplier[lane] = acc_mul_multiplier;
+      end else if(fin_active_q)begin
+        mul_start[lane]=fin_mul_start;
+        mul_value[lane]=fin_mul_value;
+        mul_multiplier[lane]=control_q.activation_multiplier_q;
       end else if (control_q.state_q == RED_MUL_REQ || control_q.state_q == RED_MUL_WAIT) begin
         mul_value[lane] = $signed(control_q.global_max_q[63:0]);
         mul_multiplier[lane] = control_q.activation_multiplier_q;

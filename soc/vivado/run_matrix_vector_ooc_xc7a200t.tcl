@@ -63,7 +63,9 @@ set sources [list \
   $root/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
   $root/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
   $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
+  $root/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv \
   $root/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
+  $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv \
   $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
   $root/rtl/engines/matrix/array/npu_matrix_base_mul4x8.sv \
   $root/rtl/engines/matrix/scalar/npu_matrix_scalar_local_psum_ram.sv \
