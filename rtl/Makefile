@@ -1249,3 +1249,14 @@ numeric-lsc-test:
 		--Mdir $(BUILD_DIR)/numeric_lsc -j 8 npu_rtl_pkg.sv \
 		$(CONTROL_SYSTEM_SRCS) control/tb/system/tb_lsc_crg_wdt_smoke.sv
 	$(BUILD_DIR)/numeric_lsc/Vtb_lsc_crg_wdt_smoke
+
+.PHONY: inline-dma-credit-test
+inline-dma-credit-test:
+	mkdir -p $(BUILD_DIR)/inline_dma_credit
+	$(VERILATOR) --binary $(VERILATOR_SIM) --assert -O3 -j 32 \
+		-CFLAGS '-O3 -std=c++20' \
+		--top-module tb_inline_dma_credit --Mdir $(BUILD_DIR)/inline_dma_credit \
+		npu_rtl_pkg.sv control/frontend/npu_inline_desc_decode_pkg.sv \
+		control/frontend/npu_inline_complex_desc_decode.sv control/frontend/npu_inline_desc_decode.sv \
+		control/tb/frontend/tb_inline_dma_credit.sv
+	$(BUILD_DIR)/inline_dma_credit/Vtb_inline_dma_credit

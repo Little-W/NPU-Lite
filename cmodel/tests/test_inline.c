@@ -559,6 +559,52 @@ static int inline_test_frontend_response_id(npu_model_t *model)
     return 0;
 }
 
+/* Numeric format, address space and configured limit must agree with RTL. */
+static int inline_test_dma_credits(void)
+{
+    npu_wire_limits_t limits;
+    npu_task_request_t request;
+    npu_wire_meta_t meta;
+    uint32_t op, src, dst, spaces, cap;
+    npu_wire_limits_reference(&limits);
+    limits.gaddr_limit = INLINE_DDR_BYTES;
+    for (op = 0u; op < 2u; op++) {
+        for (src = 1u; src < 4u; src++) {
+            for (dst = 1u; dst < 4u; dst++) {
+                for (spaces = 0u; spaces < 4u; spaces++) {
+                    for (cap = 1u; cap <= 16u; cap *= 2u) {
+                        uint8_t payload[10] = {0};
+                        uint8_t wire[NPU_WIRE_CMD_BYTES];
+                        uint64_t low, high;
+                        uint32_t expected = spaces == 0u &&
+                            ((src == NPU_DTYPE_INT16 && dst == NPU_DTYPE_INT32) ||
+                             (src == NPU_DTYPE_INT32 && dst == NPU_DTYPE_INT16))
+                            ? 4u : 1u;
+                        npu_cmd_t cmd;
+                        limits.dma_max_outstanding = (uint8_t)cap;
+                        inline_payload_set(payload, 52u, 28u, UINT32_C(0x200) |
+                            ((spaces & 1u) != 0u ? UINT32_C(0x08000000) : 0u));
+                        inline_payload_set(payload, 24u, 28u, UINT32_C(0x1000) |
+                            ((spaces & 2u) != 0u ? UINT32_C(0x08000000) : 0u));
+                        inline_payload_set(payload, 4u, 20u, 256u);
+                        inline_payload_set(payload, 2u, 2u, dst);
+                        cmd = inline_command(payload, 42u, NPU_ENGINE_DMA,
+                            op == 0u ? NPU_DMA_COPY_1D : NPU_DMA_COPY_ND,
+                            (npu_dtype_t)src);
+                        inline_wire(&cmd, wire, &low, &high);
+                        TEST_CHECK_STATUS(npu_wire_decode_task(wire, sizeof(wire),
+                            (const uint8_t *)0, 0u, &limits, &request, &meta),
+                            NPU_STATUS_SUCCESS);
+                        TEST_CHECK(request.desc.dma.max_outstanding ==
+                            (expected < cap ? expected : cap));
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int inline_test_dma(npu_model_t *model,
                            npu_wire_limits_t *limits)
 {
@@ -3625,6 +3671,8 @@ int test_inline(void)
     if (line != 0) {
         return line;
     }
+    line = inline_test_dma_credits();
+    if (line != 0) return line;
     line = inline_test_dma(&model, &limits);
     if (line != 0) {
         return line;

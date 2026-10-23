@@ -234,7 +234,12 @@ module npu_inline_desc_decode (
         else
           desc_flat_o[16'h43 * 8 +: 8] = 8'd2;
         desc_flat_o[16'h44 * 8 +: 8] = 8'd255;
-        desc_flat_o[16'h45 * 8 +: 8] = 8'd1;
+        // 本地INT16/INT32转换由独立读/写流水承接，4项信用覆盖L1返回延迟。
+        // 其他COPY保持原额度；外存事务不因本地转换优化而扩大在途窗口。
+        desc_flat_o[16'h45 * 8 +: 8] =
+          !src_aref[27] && !dst_aref[27] &&
+          ((src_dtype == NPU_DTYPE_INT16 && dst_dtype == NPU_DTYPE_INT32) ||
+           (src_dtype == NPU_DTYPE_INT32 && dst_dtype == NPU_DTYPE_INT16)) ? 8'd4 : 8'd1;
         desc_flat_o[16'h46 * 8] = 1'b0;
         desc_flat_o[16'h47 * 8] = 1'b0;
         desc_flat_o[16'h48 * 8 +: 32] = count;

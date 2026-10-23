@@ -811,3 +811,35 @@ routing errors=0但explicit gaps=1，明确判FAIL。上一SUM/RAW版本setup +0
 
 以上日志目录均为远端
 `/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_timing_20261023/`。
+
+### 本地转换 inline 信用与 CModel 同步
+
+inline COPY_1D/COPY_ND 现仅对两个L1端点的INT16↔INT32转换展开4项信用，其他
+COPY仍为1项。已有外部descriptor的显式额度及外存流式DMA不变。CModel同步采用
+相同策略，并取其配置上限与默认额度的较小值；没有只改RTL而让CModel继续默认
+16项，也不靠改变周期估算冒充加速。指令编码、权重及数值合同不变，不需重新导出包。
+
+远端 `inline_local_conversion_credit_v3.log` 与公开入口
+`make -C rtl inline-dma-credit-test`（日志 `inline_local_conversion_credit_public.log`）
+均通过 **256项**组合：两种COPY、四种源/目标类型、四种空间组合及整块/短尾。
+INT4仍拒绝，外存基址与合法性不变，本地转换为4项，其他为1项。公共目标仅包含
+自己的新增hunk，测试Makefile SHA-256为
+`329e81ab3d40ee0afbb6d6fd735898406e83b93e0d71e96c1b2162509fef379f`。
+
+`inline_local_conversion_credit_cmodel_v2.log` 的 `test_inline()` 整套通过（result=0），
+新增 **360项**合法COPY组合包含1/2/4/8/16的配置上限。干净CModel inline源SHA为
+`c45d356e61c5a3f5a188d8d8ecf8ed7118d4f58a5dda1f159cec74434e26e2c9`；不包含工作区
+既有argmax实验。测试归档基线 `00ca768`，SHA为
+`6f75b16ed0f1c04fef0049261e133c7bdb47e40f0e6a18bce03d02301575d7b9`。
+真实L1下4信用的数值及握手已由上一轮18项同源转换对照证明：256元素拓宽947→278
+拍、窄化1074→309拍，是1信用与4信用的组件比较，不能直接套用到完整token。
+
+最初脚本将Verilator的参数写成不接受的`-j32`；之后测试将DDR selector=0错误地
+预期为input_base，改用明确的selector=1后，256项RTL和公开目标才通过。独立CModel
+测试首次链接漏了test_main中的通用helper，随后从同一冻结源码提取原helper再链接，
+整套才通过；没有修改RTL寻址或CModel数学行为迎合错误测试。
+
+DSP/BRAM物理重排实验已完成post-place优化：估计setup +0.020ns、hold -0.193ns，
+仍有10755个hold端点，不能与上一post-route的1173项直接作回退比较，也不能算
+最终时序通过。真实时钟/显式BRAM的新任务仍在综合中。原chat在23M周期错误0、
+处理49385条指令，尚无回答token；旧任务继续保留。

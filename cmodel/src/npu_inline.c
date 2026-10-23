@@ -572,6 +572,20 @@ static npu_status_t npu_inline_decode_dma(
         desc->dst_dtype = destination_dtype;
         desc->convert_mode =
             npu_inline_convert_mode(source_dtype, destination_dtype);
+        /* Match inline RTL: four credits only for local INT16/INT32
+         * conversion. Explicit external descriptors retain their own limit. */
+        {
+            uint8_t copy_limit =
+                desc->src_space == NPU_SPACE_L1 &&
+                desc->dst_space == NPU_SPACE_L1 &&
+                ((source_dtype == NPU_DTYPE_INT16 &&
+                  destination_dtype == NPU_DTYPE_INT32) ||
+                 (source_dtype == NPU_DTYPE_INT32 &&
+                  destination_dtype == NPU_DTYPE_INT16)) ? 4u : 1u;
+            if (desc->max_outstanding > copy_limit) {
+                desc->max_outstanding = copy_limit;
+            }
+        }
         if (npu_inline_bits(cmd, 0u, 2u) != 0u ||
             !npu_inline_storage_bytes(source_dtype, count,
                                       &source_bytes) ||

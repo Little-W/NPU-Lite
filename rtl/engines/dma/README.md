@@ -15,6 +15,9 @@
 32-bit拼接寄存器；没有大 LUT RAM、浮点运算或新增量化参数。INT16→INT32执行
 符号扩展，每读拍产生两写拍；INT32→INT16执行原有有符号饱和，每两读拍组成一写拍。
 源/目标端各自维护在途信用，目前遵守descriptor上限并最多使用4项。
+静态inline COPY_1D/COPY_ND 对本地INT16↔INT32转换默认展开4项信用，
+其他COPY仍为1项；外部descriptor的显式额度不变。CModel采用相同策略，且遵守
+其配置上限。此策略不改变128-bit指令编码或模型包，无需重新导出权重。
 `ENABLE_L1_CONVERT_PIPELINE=0` 保留相同数值合同的逐元素对照。
 
 出错后不再准备新数据，但已经呈现的请求不能在反压期间消失，已接受事务必须排空。
@@ -24,6 +27,7 @@
 标准验证入口：
 
 ```bash
+make -C rtl inline-dma-credit-test
 make -C rtl/engines dma-engine
 make -C rtl/engines dma-l1-convert-admission dma-l1-convert-banked
 ```
