@@ -7643,7 +7643,8 @@ lane延迟/反压另6组通过。256项INT16正常12372→434拍；这不是整�
   首/中/末错误与无复位恢复保持原golden。额外八lane/关闭value-stream诊断回归也通过。
 - 完整Complex引擎4/8-lane两版普通及反压回归通过，各含112项功能位宽检查；
   128-PE+8-PV、AXI256完整SoC lint无Error/MULTIDRIVEN/UNOPTFLAT。
-  RTL模块审计为190个模块、0项超1000行非注释代码。
+  RTL模块审计为191个模块，本次修改的Complex Engine/PV分别为980/964行，均不超1000行。
+  全库仍有一项既有超限：未在本次修改的Program Sequencer为1018行，不能宣称全库审计通过。
 - 服务时间并不随lane数等比下降：128-score INT16 INIT从2970降到2820拍（约5.05%），
   UPDATE从3340降到3181拍；FP32 INIT从24909降到23757拍。
   RAW反馈、标量分母递推及准备/提交仍限制吞吐，未达到全算子95%利用率或完整模型10 token/s。
