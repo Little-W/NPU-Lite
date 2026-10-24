@@ -7758,3 +7758,9 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
   Make启动路径与子make构建目录不一致的问题。远端展开核验128/8/256、16/4/128、8/4/64
   三组参数和对象目录一致，证据`chat_scaleup_make_validation.json`；这是构建展开检查，
   不冒充三组配置各自完成整机仿真。当前真实新SoC配置另有上述已启动的RTL二进制佐证。
+
+- 随后复核发现旧扩容Matrix物理进程已退出，仅留下综合优化报告，未生成design.dcp、place或
+  route结果，退出原因尚未确认，不能把它当作物理时序通过。11:59已用新冻结源码（含A和融合）
+  另启`matrix_fused_1024_production_physical.log`，监督进程3953061；原报告全部保留。
+  新任务将退出码单独写入`/tmp/npu_scaleup_20261024/matrix_fused_physical/exit_code.txt`，
+  与8lane Complex修复版独立并行，完整保留原5ns/0.2ns/1ns IO约束。
