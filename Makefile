@@ -114,7 +114,14 @@ QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_sta
 QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN25_SOC_NUMERIC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
 QWEN25_SOC_NUMERIC_EXPECTED_TOKEN ?= 49653
-QWEN25_SOC_CHAT_SIMULATOR ?= $(PROJECT_ROOT)/.work/soc_qwen25_interactive_obj/Vtb_npu_rv64_soc_chat
+# VU13P chat uses the shared 1024-MAC bank and eight FP32 PV lanes.
+# Capacity parameters are part of the path, so compact/expanded binaries cannot be confused.
+NPU_MATRIX_PHYSICAL_PE_COUNT ?= 128
+NPU_COMPLEX_ONLINE_LANES ?= 8
+NPU_AXI_DATA_WIDTH ?= 256
+SYSTEM_AXI_DATA_WIDTH ?= 256
+QWEN25_SOC_COMPUTE_TAG := npu$(NPU_AXI_DATA_WIDTH)_sys$(SYSTEM_AXI_DATA_WIDTH)_pe$(NPU_MATRIX_PHYSICAL_PE_COUNT)_pv$(NPU_COMPLEX_ONLINE_LANES)
+QWEN25_SOC_CHAT_SIMULATOR ?= $(PROJECT_ROOT)/.work/soc_qwen25_interactive_obj_$(QWEN25_SOC_COMPUTE_TAG)/Vtb_npu_rv64_soc_chat
 QWEN25_SOC_CHAT_PACKAGE ?= $(QWEN25_STATIC_REUSABLE_PACKAGE)
 QWEN25_SOC_CHAT_UART_SMOKE_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_numeric_position0.bin
 QWEN25_SOC_CHAT_CONTEXT_TOKENS ?= 32768
@@ -881,7 +888,11 @@ qwen25-soc-first-token: qwen25-soc-staged-package
 		QWEN25_STAGED_MAX_CYCLES=50000000
 
 qwen25-soc-chat-build:
-	$(MAKE) -C soc sim-qwen25-interactive-build
+	$(MAKE) -C soc sim-qwen25-interactive-build \
+		NPU_MATRIX_PHYSICAL_PE_COUNT="$(NPU_MATRIX_PHYSICAL_PE_COUNT)" \
+		NPU_COMPLEX_ONLINE_LANES="$(NPU_COMPLEX_ONLINE_LANES)" \
+		NPU_AXI_DATA_WIDTH="$(NPU_AXI_DATA_WIDTH)" SYSTEM_AXI_DATA_WIDTH="$(SYSTEM_AXI_DATA_WIDTH)" \
+		SOC_QWEN25_INTERACTIVE_OBJ="$(patsubst %/,%,$(dir $(QWEN25_SOC_CHAT_SIMULATOR)))"
 
 # The default package is generated on demand.  An explicitly supplied package
 # (for example a short 128-position regression image) must not trigger the
