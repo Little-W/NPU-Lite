@@ -1390,3 +1390,19 @@ Complex面积或物理通过。综合日志为 `complex_fp32_requant_stream_v3_s
 包含36组完整引擎数值/故障对照和6组不等lane反压/错误排空。该次编译与仿真均在远端，
 32线程构建、单线程单元仿真；正式归档的candidate_tree为
 `d5c01270f5f6dbfbd45dbdfb358d520c78fc02b2`，未夹带现有typed-argmax等外部工作区修改。
+
+
+### 正式合入及新完整SoC任务
+
+正向修改已提交 `f05c507`。直接压缩同步669个实际工程源文件后，启动
+`soc_fp32_requant_prefill_chat_20261024_0820`，监督PID3860908、frontend PID3862326、
+实际模拟器PID3862369。08:21:28完成142.415秒Verilator构建并进入运行；manifest确认
+构建期间源摘要稳定。仍为32线程远端构建、2线程-O3/clang仿真、200MHz、AXI256、
+DDR时序开启、32768容量、零初始KV、真实ChatML prefill、三轮每轮341生成token上限。
+immutable package仍为9644e516…60ba1，没有重传模型或注入固定前缀KV。
+
+远端日志目录 `/media/proj_tmp/Transformer_NPU/.work/logs/vu13p_timing_20261023/`：
+`soc_fp32_requant_prefill_chat_20261024_0820.stdout` 为解码UART对话，`.sim.log`保存原始
+UART/周期遥测，`.build.log/.manifest.json/.package.sha256/.build.sha256` 保存构建和身份。
+已出现32K容量对话界面并接受输入，尚无完整回答回合；图仍为argmax诊断，官方sampling、
+长对话语义和10 token/s均未验收，release_acceptance=false。所有旧后台任务继续保留。
