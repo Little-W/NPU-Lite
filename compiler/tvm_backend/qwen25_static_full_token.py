@@ -4592,7 +4592,13 @@ def produce(
         if tokenizer_path is not None:
             candidate = tokenizer_path / "tokenizer.json" if tokenizer_path.is_dir() else tokenizer_path
             try:
-                tokenizer_source = candidate.read_bytes()
+                from compiler.tvm_backend.token_byte_table import compile_table
+                raw_tokenizer = candidate.read_bytes()
+                # Keep the reserved byte length stable, so no command/KV relocation changes.
+                tokenizer_source = compile_table(
+                    raw_tokenizer, int(composition["linears"][-1]["n"]),
+                    pad_to=len(raw_tokenizer),
+                )
             except OSError as error:
                 raise Qwen25StaticFullTokenError(
                     f"cannot read reusable tokenizer artifact: {candidate}"

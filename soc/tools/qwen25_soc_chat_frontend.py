@@ -10,6 +10,7 @@ remain inside one persistent SoC simulation.
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import math
 import os
@@ -501,9 +502,11 @@ def _next_line(process: subprocess.Popen[str], log: TextIO) -> str:
         log.flush()
         return line.rstrip("\n")
     status = process.poll()
+    path = getattr(process, "uart_stderr_path", None)
     raise SocChatError(
         "SoC simulator closed its UART stream"
         + ("" if status is None else f" (exit={status})")
+        + (f"; simulator diagnostics: {path}" if path is not None else "")
     )
 
 
@@ -530,10 +533,20 @@ def _run_turn(
     max_new_tokens: int,
     tokenizer: Any,
     clock_mhz: float = 200.0,
+    require_uart_text: bool = False,
 ) -> tuple[list[int], str, dict[str, int]]:
     _send(process, build_turn_command(delta, max_new_tokens))
     decoder = IncrementalDecoder(tokenizer)
     generated: list[int] = []
+    byte_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    uart_mode: bool | None = None
+    uart_text = ""
+    uart_tokens = 0
+    uart_elapsed = 0
+    uart_first_elapsed = 0
+    uart_first_tokens = 0
+    uart_complete_tokens = 0
+    uart_visible_elapsed = 0
     summary: dict[str, int] | None = None
     print("Qwen> ", end="", flush=True)
     while summary is None:
@@ -543,22 +556,71 @@ def _run_turn(
             if token is None:
                 continue
             generated.append(token)
-            piece = decoder.push(token)
+            expected_piece = decoder.push(token)
+            fields = parse_integer_fields(line)
+            is_uart = fields.get("uart_text", 0) == 1
+            if (require_uart_text and not is_uart) or (uart_mode is not None and uart_mode != is_uart):
+                raise SocChatError("UART text source changed or required CPU text is missing")
+            uart_mode = is_uart
+            if is_uart:
+                encoded = re.search(r"\btext_hex=([0-9a-f]*)(?: |$)", line)
+                if encoded is None:
+                    raise SocChatError("UART text payload is missing")
+                try:
+                    raw = bytes.fromhex(encoded.group(1))
+                except ValueError as error:
+                    raise SocChatError("invalid UART text bytes") from error
+                elapsed = fields.get("text_elapsed_cycles", -1)
+                if fields.get("text_bytes") != len(raw) or elapsed < uart_elapsed or (raw and not elapsed):
+                    raise SocChatError("invalid UART byte count or completion time")
+                if raw:
+                    uart_tokens += 1
+                uart_elapsed = elapsed
+                piece = byte_decoder.decode(raw, final=False)
+                if piece:
+                    if uart_first_elapsed == 0:
+                        uart_first_elapsed = elapsed
+                        uart_first_tokens = uart_tokens
+                    uart_complete_tokens = uart_tokens
+                    uart_visible_elapsed = elapsed
+                uart_text += piece
+            else:
+                piece = expected_piece
             if piece:
                 print(piece, end="", flush=True)
         elif line.startswith(TURN_END_PREFIX):
             summary = parse_integer_fields(line)
         elif line.startswith(ERROR_PREFIXES):
             raise SocChatError(line)
+    if uart_mode and summary.get("generated_tokens") != len(generated):
+        raise SocChatError("UART text frames do not cover the complete generated turn")
     tail = decoder.finish()
+    if uart_mode:
+        if byte_decoder.getstate()[0] and summary.get("stopped_on_eos"):
+            raise SocChatError("SoC response ended on EOS with incomplete UTF-8 bytes")
+        tail = byte_decoder.decode(b"", final=True)
+        uart_text += tail
+        if uart_text != decoder.text:
+            raise SocChatError("CPU UART text differs from tokenizer reference")
     if tail:
         print(tail, end="", flush=True)
     print()
     wall_cycles = summary.get("wall_cycles", 0)
     token_count = summary.get("generated_tokens", len(generated))
-    print(format_turn_performance(wall_cycles, token_count,
-                                summary.get("retained_context", 0), clock_mhz))
-    return generated, decoder.text, summary
+    if uart_mode:
+        print("[UART文字完成，包含prefill] " + format_turn_performance(
+            uart_visible_elapsed, uart_complete_tokens, summary.get("retained_context", 0), clock_mhz))
+        if uart_complete_tokens > uart_first_tokens and uart_visible_elapsed > uart_first_elapsed:
+            rate = ((uart_complete_tokens - uart_first_tokens) * clock_mhz * 1_000_000 /
+                    (uart_visible_elapsed - uart_first_elapsed))
+            print(f"[UART decode] {rate:.6f} token/s")
+        summary.update(uart_text=1, uart_text_tokens=uart_complete_tokens,
+                       uart_text_elapsed_cycles=uart_visible_elapsed,
+                       uart_first_text_cycles=uart_first_elapsed)
+    else:
+        print(format_turn_performance(wall_cycles, token_count,
+                                    summary.get("retained_context", 0), clock_mhz))
+    return generated, uart_text if uart_mode else decoder.text, summary
 
 
 def format_turn_performance(cycles: int, tokens: int, context: int,
@@ -573,6 +635,8 @@ def format_turn_performance(cycles: int, tokens: int, context: int,
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-uart-text", action="store_true",
+                        help="reject legacy token-ID-only UART diagnostic mode")
     parser.add_argument("--simulator", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)
@@ -628,19 +692,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             "NPU_SOC_PROGRESS_CYCLES": str(args.progress_cycles),
         }
     )
-    with args.log.open("w", encoding="utf-8", buffering=1) as log:
+    # RTL TX FIFO debug echo is not wire output and may contain partial UTF-8.
+    # Keep it binary and separate; only the timed RX decoder drives the UI.
+    stderr_path = args.log.with_suffix(args.log.suffix + ".stderr")
+    with args.log.open("w", encoding="utf-8", buffering=1) as log, stderr_path.open("wb") as diagnostics:
         process = subprocess.Popen(
             [str(args.simulator.resolve())],
             cwd=Path(__file__).resolve().parents[2],
             env=environment,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=diagnostics,
             text=True,
             bufsize=1,
         )
+        process.uart_stderr_path = stderr_path
         try:
             ready = _wait_ready(process, log)
+            if args.require_uart_text and ready.get("uart_text") != 1:
+                raise SocChatError("package/firmware lacks CPU UART text output")
             capacity = effective_context_capacity(
                 package_details,
                 args.max_context_tokens,
@@ -688,7 +758,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     print(f"上下文将超过 SoC position/KV 容量 {capacity}，请使用 /clear。")
                     continue
                 generated, answer, _summary = _run_turn(
-                    process, log, delta, turn_max_new_tokens, tokenizer, args.clock_mhz
+                    process, log, delta, turn_max_new_tokens, tokenizer, args.clock_mhz,
+                    args.require_uart_text,
                 )
                 state.finish_turn(generated, answer)
                 _wait_ready(process, log)

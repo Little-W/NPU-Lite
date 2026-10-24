@@ -1481,3 +1481,43 @@ CARRY8 15→12，RAM/DSP均0；综合setup+3.052→+3.192ns。数据见
 `complex_row_reader_cursor_synth.log`、/tmp/npu_goal_20261024/row_reader_cursor/synth/。
 该局部资源和综合余量不能代替全核200MHz布局布线，原全核route继续运行。
 候选身份见 `.work/vu13p_goal_20261024/row_reader_cursor/manifest.json`。
+
+## 2026-10-24：完整词表的真实 UART 输出门禁
+
+原交互固件只发送 ID，宿主解码；它不能证明 CPU UART 文字输出的完成时间。新路径将
+tokenizer 编译为有边界检查的 NPUTOK1 表，固件对每个 token 按八字节记录查表，再输出
+长度帧及原始字节。NN 指令、量化权重、常量、KV 与位置程序均未改变。升级工具生成新
+包并保持原包不可变；全包对照证明摘要及 tokenizer 区域以外逐字节相同。
+
+真实词表有151936项，151665个有效 ID、14个特殊 ID、271个缺失 ID 显式拒绝，最大
+片段128字节，编译表2191622字节。所有有效 ID 的独立 C 查找与官方 Rust tokenizer
+逐项对照；另检查中文/技术文本多 token 拼接。记录为远端
+`/tmp/npu_goal_20261024/uart_text/real_table_validation.json`。
+
+最终 `uart_text_final_compiler_driver_frontend.log` 完成34项 Python 检查、独立 C++ 串行
+帧/时间线测试及 RV64 `-O3 -Werror` 正常模型固件编译，ITCM 25512字节。依赖文件生成
+与显式默认目标同时加入 Makefile，避免头文件变化后旧对象未更新，或包含 .d 后默认只
+构建某个对象。独立传输固件与正常模型固件使用不同源文件/输出目录。
+
+完整 SoC 传输测试实际运行80222周期，发送12项：拆分中文字符、“!”、ESC/BEL/NUL/换行
+及空 EOS，期望原始字节 `e682a8e5a5bd211b07000a`。最终分离 stdout/stderr 后，
+`uart_text_soc_transport_smoke_split.verify.log` 为
+`UART_TEXT_REAL_RV64_DDR_UART_TRANSPORT_PASS tokens=12 no_model_inference=1`。
+真实波形记录回放再经最终前端，`uart_text_actual_wire_frontend_replay.log` 为
+`UART_TEXT_ACTUAL_WIRE_FRONTEND_REPLAY_PASS no_model_inference=1`。不使用该测试时间
+估算模型速度，也不宣称这12项为NN生成。
+
+初次合并 stdout/stderr 的测试在 Python 解码阶段失败：导入 UART RTL 的 `$fwrite` 在
+TX FIFO 入队时先回显字节，与串行接收生成的控制记录交织，导致重复或不合法UTF-8。
+这不是串行引脚模型出错。前端现保存二进制 `.sim.log.stderr`，聊天 `.stdout` 只展示
+实际引脚接收的字节；缺帧、与参考文字不一致及 EOS 处不完整字符均拒绝验收。
+
+旧完整通用核 `complex_current_production_impl.log` 09:16终止：setup −1.156ns、
+TNS −692.742ns/1807端点；hold +0.010ns、0失败。Q31行流版本终止为setup −1.293ns、
+1808端点，hold亦通过。均不是200MHz通过。已用9f88eef干净提交归档启动新全核物理任务，
+日志 `complex_row_cursor_production_impl.log`，监督PID3886325；原子块测试收益不替代它。
+另对已终止的旧核 post-route DCP 审查内部/父上下文路径，PID3886326，日志
+`complex_current_production_route_core_audit.log`。原Matrix、FP32行流和所有旧SoC仍保留。
+
+以上日志目录为远端 `.work/logs/vu13p_timing_20261023/`。真实32K容量完整chat、正式
+sampling语义及文字到达10 token/s均尚未验收；传输门禁只补齐输出来源及计时可信性。

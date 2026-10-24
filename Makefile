@@ -715,6 +715,7 @@ qwen25-promote-32k-package: qwen25-cmodel-32k-dialogue
 
 $(QWEN25_STATIC_REUSABLE_PACKAGE): Makefile \
 		compiler/tvm_backend/qwen25_static_full_token.py \
+		compiler/tvm_backend/token_byte_table.py \
 		compiler/tvm_backend/qwen25_static_vertical_slice.py \
 		compiler/tvm_backend/qwen25_static_full_package.py \
 		$(QWEN25_NPU_COMPOSITION)/composition.json \

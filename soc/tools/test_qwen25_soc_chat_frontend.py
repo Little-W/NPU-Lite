@@ -84,6 +84,32 @@ class IncrementalDecoderTest(unittest.TestCase):
         self.assertIn("SOC_QWEN25_CHAT_TURN_END", raw_log.getvalue())
 
 
+    def test_real_uart_bytes_are_rendered_and_timed_including_prefill(self):
+        ids = [1, 2, 3, 4, 5, 6]
+        lines = []
+        for i, token in enumerate(ids):
+            piece = self.ByteTokenizer.pieces[token]
+            elapsed = min(i + 1, 5) * 100
+            lines.append(f"SOC_QWEN25_CHAT_TOKEN index={i} token={token} uart_text=1 "
+                         f"text_bytes={len(piece)} text_hex={piece.hex()} text_elapsed_cycles={elapsed}\n")
+        lines.append("SOC_QWEN25_CHAT_TURN_END generated_tokens=6 wall_cycles=900 retained_context=35\n")
+        process = SimpleNamespace(stdin=StringIO(), stdout=StringIO("".join(lines)), poll=lambda: 0)
+        with redirect_stdout(StringIO()) as screen:
+            generated, answer, summary = _run_turn(process, StringIO(), [42], 6,
+                self.ByteTokenizer(), require_uart_text=True)
+        self.assertEqual(answer, "您好!")
+        self.assertEqual(generated, ids)
+        self.assertEqual(summary["uart_text_elapsed_cycles"], 500)
+        self.assertEqual(summary["uart_text_tokens"], 5)
+        self.assertEqual(summary["uart_first_text_cycles"], 300)
+        self.assertIn("UART文字完成", screen.getvalue())
+        corrupt = "".join(lines).replace("text_hex=e6 ", "text_hex=41 ")
+        process.stdout = StringIO(corrupt)
+        with redirect_stdout(StringIO()), self.assertRaises(SocChatError):
+            _run_turn(process, StringIO(), [42], 6, self.ByteTokenizer(), require_uart_text=True)
+
+
+
 class _Tokenizer:
     def __init__(self, sequences):
         self.sequences = iter(sequences)

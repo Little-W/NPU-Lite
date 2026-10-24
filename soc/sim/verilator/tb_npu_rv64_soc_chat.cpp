@@ -1,6 +1,7 @@
 #include "Vtb_npu_rv64_soc_chat.h"
 #include "verilated.h"
 #include "npu_soc_sim_clock.h"
+#include "npu_soc_uart_token_text.h"
 
 #include <chrono>
 #include <array>
@@ -317,6 +318,15 @@ public:
         std::uint64_t control_complete_cycle = 0;
     };
 
+    void begin_token_text(const ControlEvent &event)
+    {
+        text_capture_.begin(event.payload, event.control_complete_cycle + kUartBitCycles / 2);
+    }
+    bool take_token_text(npu_soc_sim::UartTokenTextFrame *frame)
+    {
+        return text_capture_.take(frame);
+    }
+
     bool take_control(ControlEvent *event)
     {
         if (!control_ready_) return false;
@@ -347,6 +357,9 @@ private:
 
     void accept_character(std::uint64_t cycle, char character)
     {
+        // RX在stop中点采样；文字完成时间补到整个stop bit结束。
+        if (text_capture_.consume(cycle + kUartBitCycles / 2,
+                                  static_cast<std::uint8_t>(character))) return;
         if (control_state_ == ControlState::None) {
             if (character == '\033') {
                 control_state_ = ControlState::Escape;
@@ -387,6 +400,7 @@ private:
         control_payload_.push_back(character);
     }
 
+    npu_soc_sim::UartTokenTextCapture text_capture_;
     State state_ = State::Idle;
     ControlState control_state_ = ControlState::None;
     bool previous_ = true;
@@ -809,6 +823,7 @@ int main(int argc, char **argv)
     std::array<unsigned int, 4> full_text_next_index{};
     std::vector<TextTokenEvent> full_text_events;
     std::string previous_full_text_control;
+    npu_soc_sim::UartTokenTextTimeline interactive_text_timeline;
     const auto profile_snapshot = [&](std::uint64_t cycle) {
         return ProfileCounters{
             cycle, ddr_reads, ddr_writes,
@@ -1138,6 +1153,21 @@ int main(int argc, char **argv)
             }
         }
         if (top.reset_n_i) uart.observe(cycle, top.uart0_txd_o != 0);
+#ifdef NPU_SOC_QWEN25_INTERACTIVE
+        try {
+            UartDecoder::ControlEvent text_control;
+            if (uart.take_control(&text_control)) uart.begin_token_text(text_control);
+            npu_soc_sim::UartTokenTextFrame text_frame;
+            if (uart.take_token_text(&text_frame)) {
+                const auto row = interactive_text_timeline.accept(text_frame);
+                if (row) std::cout << *row << std::flush;
+            }
+        } catch (const std::exception &error) {
+            std::cerr << kLogPrefix << "_PROTOCOL_FAIL " << error.what() << '\n';
+            top.final();
+            return 1;
+        }
+#endif
 #ifdef NPU_SOC_QWEN25_FULL
         UartDecoder::ControlEvent control;
         if (uart.take_control(&control)) {
@@ -1181,6 +1211,7 @@ int main(int argc, char **argv)
         if (uart.take_line(&uart_line)) {
 #ifdef NPU_SOC_QWEN25_INTERACTIVE
             try {
+                interactive_text_timeline.observe_line(uart_line, cycle + kUartBitCycles / 2);
                 (void)interactive_bridge.handle_line(uart_line);
             } catch (const std::exception &error) {
                 std::cerr << kLogPrefix << "_PROTOCOL_FAIL "

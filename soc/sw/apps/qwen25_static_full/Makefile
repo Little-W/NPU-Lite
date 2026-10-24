@@ -1,4 +1,5 @@
 PROJECT_ROOT := $(abspath ../../../..)
+.DEFAULT_GOAL := all
 APP_MODE ?= acceptance
 ifeq ($(APP_MODE),interactive)
 DEFAULT_BUILD_DIR := $(CURDIR)/build_interactive
@@ -39,7 +40,7 @@ DTCM_IMAGE := $(TARGET)_dtcm.mem
 ARCH := rv64im_zicsr
 ABI := lp64
 CFLAGS := -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany -msmall-data-limit=0 \
-	-O3 -g -std=c11 -ffreestanding -fno-builtin -fno-common \
+	-O3 -g -MMD -MP -std=c11 -ffreestanding -fno-builtin -fno-common \
 	-ffunction-sections -fdata-sections -Wall -Wextra -Werror \
 	$(APP_CPPFLAGS) \
 	-I$(BUILD_DIR) -I$(CURDIR) \
@@ -57,16 +58,21 @@ LDFLAGS := -nostartfiles -nostdlib -static \
 	-Wl,--gc-sections,-Map,$(MAP)
 LIBS := -lgcc
 
+CHAT_SOURCE ?= qwen25_static_full_chat.c
 SOURCES := \
 	$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke_startup.S \
 	$(PROJECT_ROOT)/soc/sw/bsp/lib/uart.c \
 	$(PROJECT_ROOT)/soc/sw/platform/npu_soc_platform.c \
 	$(CURDIR)/qwen25_fixed_sampler.c \
 	$(CURDIR)/qwen25_static_full_runtime.c \
-	$(CURDIR)/qwen25_static_full_chat.c \
-	$(PROJECT_ROOT)/driver/src/npu_driver_device.c
+	$(CURDIR)/$(CHAT_SOURCE) \
+	$(PROJECT_ROOT)/driver/src/npu_driver_device.c \
+	$(PROJECT_ROOT)/driver/src/npu_token_bytes.c \
+	$(PROJECT_ROOT)/driver/src/npu_token_uart.c
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(notdir $(SOURCES:.c=.o)))
 OBJECTS := $(OBJECTS:.S=.o)
+-include $(OBJECTS:.o=.d)
+$(OBJECTS): Makefile
 
 .PHONY: all clean check-toolchain layout-check
 all: $(ITCM_IMAGE) $(DTCM_IMAGE) layout-check

@@ -1,6 +1,8 @@
 /* Final Qwen2.5 AWQ SoC session.  Q25FUL1 and reusable Q25FUL2 are accepted. */
 
 #include "npu_driver.h"
+#include "npu_token_bytes.h"
+#include "npu_token_uart.h"
 #include "npu_soc_platform.h"
 #include "qwen25_static_full_runtime.h"
 #ifndef QWEN25_SOC_INTERACTIVE
@@ -48,6 +50,10 @@ typedef struct {
     uint32_t pending_uart_context_length;
     uint32_t pending_uart_perf_valid;
     uint64_t pending_uart_program_cycles;
+#ifdef QWEN25_SOC_INTERACTIVE
+    npu_token_bytes_t token_bytes;
+    uint32_t token_text_error;
+#endif
 } qwen25_device_t;
 
 static qwen25_device_t device;
@@ -126,10 +132,37 @@ static const qwen25_oracle_text_record_t *oracle_text_record(uint32_t token)
 }
 #endif
 
+#ifdef QWEN25_SOC_INTERACTIVE
+static int token_uart_byte(void *context, uint8_t byte)
+{
+    (void)context;
+    (void)uart_write((UART_TypeDef *)(uintptr_t)UART0_BASE, byte);
+    return 0;
+}
+#endif
+
 static void flush_pending_uart(qwen25_device_t *current, uint32_t npu_inflight)
 {
 #ifdef QWEN25_SOC_INTERACTIVE
     if (current->pending_uart_valid == 0u) return;
+    if (current->token_bytes.records != NULL) {
+        npu_token_uart_event_t event = {
+            current->pending_uart_turn, current->pending_uart_index,
+            current->pending_uart_token, current->pending_uart_context_length,
+            npu_inflight != 0u ? 1u : 0u, current->pending_uart_program_cycles
+        };
+        if (npu_token_uart_emit(&current->token_bytes, &event,
+                                token_uart_byte, NULL) != 0) {
+            current->token_text_error = 1u;
+            puts_uart("SOC_QWEN25_CHAT_FAIL reason=token_byte_table token=");
+            put_u64(current->pending_uart_token);
+            puts_uart("\n");
+        }
+        current->pending_uart_valid = 0u;
+        current->pending_uart_perf_valid = 0u;
+        return;
+    }
+    /* 旧JSON tokenizer包仅保留host解码诊断，不计入UART文字性能验收。 */
     puts_uart("SOC_QWEN25_CHAT_TOKEN turn=");
     put_u64(current->pending_uart_turn);
     puts_uart(" index=");
@@ -256,6 +289,19 @@ static uint32_t configure_session(
         package->total_bytes <= package->initial_kv_offset) {
         return 1u;
     }
+#ifdef QWEN25_SOC_INTERACTIVE
+    {
+        const uint8_t *text_table = (const uint8_t *)(uintptr_t)(
+            package_physical + package->tokenizer_offset);
+        current->token_text_error = 0u;
+        int loaded = npu_token_bytes_init(&current->token_bytes, text_table,
+            package->initial_kv_offset - package->tokenizer_offset,
+            package->vocabulary_size);
+        /* 带新magic的损坏表必须报错；无表旧包明确保留诊断兼容模式。 */
+        if (loaded != 0 && *(const uint64_t *)(const void *)text_table ==
+                UINT64_C(0x00314b4f5455504e)) return 1u;
+    }
+#endif
     addresses.gaddr_bases[1] = package_physical + offsets[1];
     addresses.gaddr_bases[2] = package_physical + offsets[2];
     addresses.gaddr_bases[3] = package_physical + offsets[3];
@@ -399,6 +445,9 @@ static uint32_t launch_and_wait(void *raw, uint64_t command_address,
         puts_uart("\n");
         return 1u;
     }
+#ifdef QWEN25_SOC_INTERACTIVE
+    if (current->token_text_error != 0u) return 1u;
+#endif
     current->program_count++;
     return npu_drv_program_clear(&current->driver) == NPU_DRV_OK ? 0u : 1u;
 }
@@ -850,6 +899,8 @@ static void interactive_ready(const qwen25_full_session_t *session)
     put_u64(session->absolute_position);
     puts_uart(" kv_capacity=");
     put_u64(session->package.kv_capacity_tokens);
+    puts_uart(" uart_text=");
+    put_u64(device.token_bytes.records != NULL ? 1u : 0u);
     puts_uart("\n");
 }
 
@@ -1008,6 +1059,7 @@ int main(void)
                 generated++;
             }
             flush_pending_uart(&device, 0u);
+            if (device.token_text_error != 0u) fail(16u, QWEN25_FULL_ETOKEN);
             result = qwen25_full_end_turn(&session);
             if (result != QWEN25_FULL_OK) fail(15u, result);
             puts_uart("SOC_QWEN25_CHAT_TURN_END turn=");
