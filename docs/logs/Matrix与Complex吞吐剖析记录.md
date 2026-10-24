@@ -1521,3 +1521,34 @@ TNS −692.742ns/1807端点；hold +0.010ns、0失败。Q31行流版本终止为
 
 以上日志目录为远端 `.work/logs/vu13p_timing_20261023/`。真实32K容量完整chat、正式
 sampling语义及文字到达10 token/s均尚未验收；传输门禁只补齐输出来源及计时可信性。
+
+### 真实文字输出的整机启动与布线内部审查
+
+提交8e38e08后，远端源码压缩增量同步，新二进制使用clang O3、32构建线程/2仿真线程，
+147.160秒完成Verilator构建。全部输入源摘要在构建前后相同。新包SHA-256为
+`0366a0273919074f7f4a681ec11e708c7b2ec4124caa964587dbd2ed61e33aef`，仅增加完整词表
+字节索引；零初始KV、200MHz换算、双侧256-bit与DDR时序模型保持。
+
+三轮任务 `soc_uart_text_cursor_chat_20261024_0940` 实际PID3889397，收到固件
+`CHAT_READY ... retained_context=0 kv_capacity=32768 uart_text=1`，第一轮104个真实
+ChatML token。输入文件 `compiler/tests/data/qwen25_memory_explain_three_turn_zh.txt` 同时
+包含开放解释与三项会话约定：项目“星河”、平台“山海”、数字314159，后两轮分别检查
+延续和总结，不允许交换名称。每轮生成上限341，最多1023生成token，允许正常EOS；
+实际生成数量、语义及输出速率须待完整结果后核验，不能由输入上限推断完成量。
+
+另复用同一二进制并行启动 `soc_uart_text_cursor_nihao_20261024`，实际PID3890444：
+完整ChatML“你好”30-token前缀、从零KV到EOS或64生成token，用来较早检查完整文字回答
+及与同包CModel的关系，不作为长对话的替代。两个进程均确认R状态，未重启旧任务。
+两个前缀的 `.stdout` 为真实UART文字界面，`.sim.log` 为ASCII遥测，`.sim.log.stderr`
+为原始仿真诊断，`.manifest.json` 含源/包/配置身份。正式sampling仍未接入，故manifest
+明确 `release_acceptance=false`，不能将argmax诊断版宣称正式长对话语义已通过。
+
+旧通用核post-route审查结束：1807个setup失败端点分为父上下文64、核内1511、跨边界
+232。核内最差 −1.092ns、数据5.729ns，其中逻辑1.804ns/布线3.925ns，共23级，从
+`u_value_frontend/u_chunk/retired_q[8]` 经载荷覆盖/完成、后台SUM请求、共享数学ready回到
+PV状态机。这说明不能仅把全局最差activity输出违例归为测试壳问题而忽略核内。
+
+已有9f88eef游标/信用寄存和f05c507数学入口FIFO分别针对这条链的前后部分；新完整
+物理任务PID3886469仍在运行，旧f05c507全核物理也保留。对后者post-place DCP另做
+核内路径检查，PID3890052、日志 `complex_fp32_requant_place_core_audit.log`。尚无新
+post-route通过证据，不通过放宽5ns/.2ns/1ns约束、添加false path或忽略setup来过门禁。
