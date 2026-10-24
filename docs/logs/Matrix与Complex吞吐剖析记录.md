@@ -1406,3 +1406,23 @@ immutable package仍为9644e516…60ba1，没有重传模型或注入固定前�
 UART/周期遥测，`.build.log/.manifest.json/.package.sha256/.build.sha256` 保存构建和身份。
 已出现32K容量对话界面并接受输入，尚无完整回答回合；图仍为argmax诊断，官方sampling、
 长对话语义和10 token/s均未验收，release_acceptance=false。所有旧后台任务继续保留。
+
+
+### 二进制幂倒数的隔离实验与真实模型适用性
+
+没有把一次任务倒数误写成逐元素开销。本轮另检查能否缩短这个固定启动成本：正常
+二进制幂的倒数可直接变换指数，最大正常幂2^127须返回subnormal 2^-127。远端
+`complex_recip_power_screen.log` 覆盖两种符号、254个normal指数，共508项，与当前
+fp32_reciprocal_approx合同全部相同。随后冻结9b9ac4d源码，对原math recipe与仅增加
+此分支的私有候选运行相同1625项完整math-dispatch测试；其中保留原1101项，增加508项
+幂倒数和16项非幂/subnormal/零/NaN/Inf/极值，并保留ADD延迟、连续512项II=1、复位及
+反压断言。原版正常/反压64675/67487拍，候选6140/7915拍，数值全部通过。
+对应日志 `complex_recip_power_baseline.log`、`complex_recip_power_candidate.log`，候选仅在
+`.work/vu13p_goal_20261024/recip_power_candidate/`，没有写入生产RTL或运行中的SoC。
+
+然而真实不可变包的constants.bin中，24个通过QFR1完整参数检查的静态记录全部为
+非二进制幂：例如0x3b21d053=0.00246908213、0x3cbb086d=0.02283116616。该数量仅统计
+静态记录，不等同于动态调用次数；但足以否定“该微优化能加速当前主要FP32重量化”的
+推断。因此不为合成夹具的周期改善修改默认RTL，更不会强迫模型scale变为2的幂而
+改变既有精度。后续若要消除静态scale的任务倒数，应先研究由编译器预计算同合同的
+倒数及显式参数格式，独立校验驱动/CModel/RTL和动态更新语义，不能隐式复用保留字段。
