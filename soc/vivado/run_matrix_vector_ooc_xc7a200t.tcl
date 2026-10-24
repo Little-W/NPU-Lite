@@ -67,6 +67,7 @@ set sources [list \
   $root/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
   $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
   $root/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv \
+  $root/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv \
   $root/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
   $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv \
   $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
@@ -93,6 +94,7 @@ set sources [list \
   $root/rtl/engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
   $root/rtl/engines/matrix/direct/npu_matrix_direct_profile_store.sv \
   $root/rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv \
+  $root/rtl/common/npu_signed_byte_sum_pipeline.sv \
   $root/rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv $root/rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv $root/rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv $root/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv \
   $root/rtl/engines/matrix/npu_matrix_engine.sv \
   $root/rtl/engines/vector/npu_vector_exec_pipeline.sv \

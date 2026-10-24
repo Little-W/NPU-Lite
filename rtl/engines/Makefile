@@ -61,6 +61,7 @@ MATRIX_SRCS := \
 	matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
 	matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
+  matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv \
   matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
@@ -87,6 +88,7 @@ MATRIX_SRCS := \
 	matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 	matrix/direct/npu_matrix_direct_profile_store.sv \
 	matrix/direct/npu_matrix_direct_array_controller.sv \
+	../common/npu_signed_byte_sum_pipeline.sv \
 	matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/direct/npu_matrix_direct_array_engine.sv \
 	matrix/npu_matrix_engine.sv
 MV_ENGINE_SRCS := \
@@ -415,6 +417,7 @@ matrix-direct-array:
 		matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		matrix/direct/npu_matrix_direct_profile_store.sv \
 		matrix/direct/npu_matrix_direct_array_controller.sv \
+	../common/npu_signed_byte_sum_pipeline.sv \
 		matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/direct/npu_matrix_direct_array_engine.sv \
 		tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_matrix_direct_array_engine.sv
@@ -444,6 +447,7 @@ matrix-direct-array-verilator:
 		matrix/direct/npu_matrix_direct_array_status.sv \
 		matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		matrix/direct/npu_matrix_direct_profile_store.sv \
+	../common/npu_signed_byte_sum_pipeline.sv \
 		matrix/direct/npu_matrix_direct_array_controller.sv matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/direct/npu_matrix_direct_array_engine.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_direct_array_engine.sv
 	$(OBJ_ROOT)/matrix-direct-array-verilator/Vtb_npu_matrix_direct_array_engine \
@@ -566,6 +570,7 @@ matrix-group-requant-profile:
 		matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
 		matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
+  matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv \
   matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		tb/tb_npu_matrix_group_requant_profile_stream.sv
 	$(OBJ_ROOT)/matrix-group-requant-profile/Vtb_npu_matrix_group_requant_profile_stream
@@ -601,6 +606,7 @@ matrix-group-requant-group-pipeline:
 		matrix/group_requant/control/npu_matrix_group_requant_final_step.sv \
 		matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
+  matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv \
   matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		tb/tb_npu_matrix_group_requant_group_pipeline.sv
 	$(OBJ_ROOT)/matrix-group-requant-group-pipeline/Vtb_npu_matrix_group_requant_group_pipeline

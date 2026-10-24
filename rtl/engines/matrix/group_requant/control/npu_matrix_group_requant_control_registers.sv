@@ -46,6 +46,7 @@ module npu_matrix_group_requant_control_registers (
       control_q.pipe_direct_status_q <= NPU_STATUS_SUCCESS;
       control_q.pipe_direct_fault_q <= '0;
       control_q.pipe_direct_result_q <= '0;
+      control_q.pipe_direct_activation_sum_q <= '0;
       control_q.context_before_scratch_q <= 1'b0;
       control_q.column_q <= '0;
       control_q.profile_req_q <= '0;

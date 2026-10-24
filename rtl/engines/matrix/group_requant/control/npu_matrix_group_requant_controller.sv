@@ -13,6 +13,8 @@ module npu_matrix_group_requant_controller #(
   input logic direct_done_valid_i, output logic direct_done_ready_o,
   input logic [7:0] direct_done_status_i,
   input logic [47:0] direct_done_fault_addr_i,
+  input logic direct_activation_sum_capable_i,direct_activation_sum_valid_i,
+  input logic signed [31:0] direct_activation_sum_i,
   input logic [16*32-1:0] direct_result_i,
   output logic done_valid_o, input logic done_ready_i,
   output logic [7:0] done_status_o,
@@ -29,6 +31,7 @@ module npu_matrix_group_requant_controller #(
   import npu_matrix_group_requant_context_pkg::*;
   import npu_matrix_group_requant_control_pkg::*;
 
+  group_requant_control_state_t capture_base;
   // control_q.state_q 控制 GROUP_REQUANT 的校验、分组 GEMM、公共指数累加与最终输出阶段。
 
   // mem_* 保存唯一未完成的 L1 事务；响应返回前地址与写数据保持稳定。
@@ -333,10 +336,10 @@ module npu_matrix_group_requant_controller #(
   assign summary_addr = summary_addr_base;
   npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(64)) u_activation_sum_cache (
     .clk_i(clk_i),
-    .write_valid_i(activation_rsp_fire && control_q.activation_rsp_q == 5'd15 &&
-                   l1_rsp_status_i == 0 && !control_q.activation_error_q),
-    .write_addr_i(control_q.group_q),
-    .write_data_i(control_q.activation_sum_q+activation_beat_sum),
+    .write_valid_i((direct_activation_sum_valid_i && direct_done_valid_i && direct_done_ready_o) ||
+      (activation_rsp_fire && control_q.activation_rsp_q==15 && l1_rsp_status_i==0 && !control_q.activation_error_q)),
+    .write_addr_i(direct_activation_sum_valid_i ? direct_descriptor_group : control_q.group_q),
+    .write_data_i(direct_activation_sum_valid_i ? direct_activation_sum_i : control_q.activation_sum_q+activation_beat_sum),
     .read_valid_i(control_q.state_q == PROF_ENTRY && profile_rsp_fire &&
                   control_q.profile_rsp_q+5'd1 >= control_q.profile_beat_count_q &&
                   control_q.activation_sum_cache_hit_q && !control_q.profile_error_q &&
@@ -650,6 +653,10 @@ module npu_matrix_group_requant_controller #(
   assign accum_req.direct_done_valid_i = direct_done_valid_i;
   assign accum_req.direct_group_q = control_q.direct_group_q;
   assign accum_req.direct_result_i = direct_result_i;
+  assign accum_req.direct_activation_sum_capable_i = DIRECT_RESULT_BYPASS && direct_activation_sum_capable_i;
+  assign accum_req.direct_activation_sum_valid_i = direct_activation_sum_valid_i;
+  assign accum_req.direct_activation_sum_i = direct_activation_sum_i;
+  assign accum_req.pipe_direct_activation_sum_q = control_q.pipe_direct_activation_sum_q;
   assign accum_req.direct_task_ready_i = direct_task_ready_i;
   assign accum_req.double_scratch = double_scratch;
   assign accum_req.group_count_q = control_q.group_count_q;
@@ -794,17 +801,17 @@ module npu_matrix_group_requant_controller #(
 
   // 并行响应捕获先计算 base；阶段状态机在同拍覆盖自身更新，保持原优先级。
   always_comb begin
-    control_base = control_q;
+    capture_base = control_q;
     // FINAL 的逐列准备由 u_final_pipeline 完成；ACCUM/RED 继续共用对齐器。
       /* RED2's shift inputs are captured into the existing TILE_MAX operand
        * registers. Alignment retires during the next memory request, cutting
        * the state/column-select -> shift -> overflow path without another
        * shifter or an added reduction cycle. */
-      control_base.red_alignment_pending_q = control_q.state_q == RED2;
+      capture_base.red_alignment_pending_q = control_q.state_q == RED2;
       if (control_q.red_alignment_pending_q) begin
-        if (control_q.red_align_existing_q) control_base.red_existing_q = scale_align_rsp.shifted[63:0];
-        else control_base.red_incoming_q = scale_align_rsp.shifted[63:0];
-        control_base.red_overflow_q = control_q.red_overflow_q || |scale_align_rsp.shifted[79:64];
+        if (control_q.red_align_existing_q) capture_base.red_existing_q = scale_align_rsp.shifted[63:0];
+        else capture_base.red_incoming_q = scale_align_rsp.shifted[63:0];
+        capture_base.red_overflow_q = control_q.red_overflow_q || |scale_align_rsp.shifted[79:64];
       end
       /* After the current group's compact-C image has been captured, the
        * Direct array may produce the following group while the single scale
@@ -812,66 +819,24 @@ module npu_matrix_group_requant_controller #(
        * state independent from the main FSM so task and completion
        * backpressure cannot lose either handshake. */
       if (control_q.pipe_direct_pending_q && direct_task_ready_i) begin
-        control_base.pipe_direct_pending_q = 1'b0;
-        control_base.pipe_direct_inflight_q = 1'b1;
+        capture_base.pipe_direct_pending_q = 1'b0;
+        capture_base.pipe_direct_inflight_q = 1'b1;
       end
       if (control_q.pipe_direct_inflight_q && direct_done_valid_i) begin
-        control_base.pipe_direct_inflight_q = 1'b0;
-        control_base.pipe_direct_done_q = 1'b1;
-        control_base.pipe_direct_status_q = direct_done_status_i;
-        control_base.pipe_direct_fault_q = direct_done_fault_addr_i;
-        control_base.pipe_direct_result_q = direct_result_i;
-      end
-      if (profile_active) begin
-          if (profile_req_fire)
-            control_base.profile_req_q = control_q.profile_req_q+1'b1;
-          if (profile_rsp_fire) begin
-            control_base.profile_rsp_q = control_q.profile_rsp_q+1'b1;
-            if (!control_q.profile_error_q) begin
-              if (l1_rsp_status_i != 0) begin
-                control_base.status_q = memory_status_to_task(l1_rsp_status_i);
-                control_base.fault_q = {28'd0,control_q.profile_group_addr_q+
-                  ({15'd0,control_q.profile_rsp_q}<<3)};
-                control_base.profile_error_q = 1'b1;
-              end else if (profile_entry_invalid) begin
-                control_base.status_q = NPU_STATUS_BAD_DESC;
-                control_base.profile_error_q = 1'b1;
-              end
-            end
-
-            /* A bad response may coincide with one final accepted request.
-             * Stop issuing immediately after that edge and drain every already
-             * accepted response before DONE, preserving the shared L1 stream. */
-            if (control_q.profile_error_q || l1_rsp_status_i != 0 ||
-                profile_entry_invalid) begin
-              if (control_q.profile_rsp_q+1'b1 ==
-                  control_q.profile_req_q+{4'd0,profile_req_fire}) begin
-                if (control_q.state_q == PROF_ENTRY) begin
-                  if (control_q.pipe_direct_pending_q || control_q.pipe_direct_inflight_q) begin
-                    control_base.pipe_direct_pending_q = 1'b0;
-                    control_base.state_q = PIPE_ABORT;
-                  end else control_base.state_q = DONE;
-                end
-              end
-            end else if (control_q.profile_rsp_q+5'd1 >= control_q.profile_beat_count_q) begin
-              control_base.profile_complete_q = 1'b1;
-              if (control_q.state_q == PROF_ENTRY) begin
-              control_base.column_q = 0;
-              control_base.beat_q = 0;
-              if (control_q.activation_sum_cache_hit_q) begin
-                control_base.state_q = CACHE_SUM;
-              end else begin
-                control_base.activation_sum_q = 0;
-                control_base.activation_req_q = 0;
-                control_base.activation_rsp_q = 0;
-                control_base.activation_error_q = 1'b0;
-                control_base.state_q = ACT_SUM;
-              end
-              end
-            end
-          end
+        capture_base.pipe_direct_inflight_q = 1'b0;
+        capture_base.pipe_direct_done_q = 1'b1;
+        capture_base.pipe_direct_status_q = direct_done_status_i;
+        capture_base.pipe_direct_fault_q = direct_done_fault_addr_i;
+        capture_base.pipe_direct_result_q = direct_result_i;
+        capture_base.pipe_direct_activation_sum_q = direct_activation_sum_i;
       end
   end
+  npu_matrix_group_requant_profile_retire_step u_profile_retire(
+    .state_i(control_q),.base_i(capture_base),.active_i(profile_active),
+    .direct_sum_capable_i(DIRECT_RESULT_BYPASS && direct_activation_sum_capable_i),
+    .request_fire_i(profile_req_fire),.response_fire_i(profile_rsp_fire),
+    .entry_invalid_i(profile_entry_invalid),.response_status_i(l1_rsp_status_i),.result_o(control_base));
+
   always_comb begin
     control_d = control_base;
     // 单阶段拥有的字段由子模块自身状态解码；非所属状态已返回 control_base。

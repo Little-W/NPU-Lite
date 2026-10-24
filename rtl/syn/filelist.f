@@ -74,6 +74,7 @@ rtl_snapshot/engines/matrix/direct/npu_matrix_result_tile_store.sv
 rtl_snapshot/engines/matrix/direct/npu_matrix_direct_array_datapath.sv
 rtl_snapshot/engines/matrix/direct/npu_matrix_requant_pipeline.sv
 rtl_snapshot/engines/matrix/direct/npu_matrix_direct_array_controller.sv
+rtl_snapshot/common/npu_signed_byte_sum_pipeline.sv
 rtl_snapshot/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv rtl_snapshot/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv rtl_snapshot/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv rtl_snapshot/engines/matrix/direct/npu_matrix_direct_array_engine.sv
 rtl_snapshot/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv
 rtl_snapshot/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv
@@ -96,6 +97,7 @@ rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_final
 rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv
 rtl_snapshot/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv
 rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv
+rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv
 rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv
 rtl_snapshot/engines/matrix/npu_matrix_engine.sv
 rtl_snapshot/engines/context/npu_mv_l1_request_fifo.sv

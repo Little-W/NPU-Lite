@@ -40,7 +40,8 @@ module tb_npu_matrix_parallel_group_feeder;
   integer cycles=0,response_index=0,inject=-1;
   integer requests=0,responses=0,max_lanes=0,full_steps=0,first_step=0,last_step=0;
   integer checks=0;
-  longint signed expected[16];
+  longint signed expected[16],expected_sum;
+  logic signed [31:0] activation_sum;
   wire permit_req=!stall || cycles%7!=0;
   wire permit_rsp=!stall || (cycles%31>=9 && cycles%5!=0);
   assign mr=wide_ready && permit_req;
@@ -75,7 +76,7 @@ module tb_npu_matrix_parallel_group_feeder;
     .clk_i(clk),.reset_n,.task_valid_i(tv),.task_ready_o(tr),.a_base_i(abase),.b_base_i(bbase),
     .columns_i(cols),.tag_i(tag),.active_o(active),.array_clear_o(clear),
     .array_o(packet),.array_ready_i(packet_ready),.array_i(partial),.array_result_ready_o(partial_ready),
-    .done_valid_o(dv),.done_ready_i(dr),.done_status_o(status),.done_fault_addr_o(fault),
+    .activation_sum_o(activation_sum),.done_valid_o(dv),.done_ready_i(dr),.done_status_o(status),.done_fault_addr_o(fault),
     .done_progress_o(progress),.result_o(result),
     .mem_req_valid_o(mv),.mem_req_ready_i(mr),.mem_req_addr_o(ma),
     .mem_rsp_valid_i(rv),.mem_rsp_ready_o(rr),.mem_rsp_data_i(md),.mem_rsp_status_i(ms));
@@ -110,11 +111,12 @@ module tb_npu_matrix_parallel_group_feeder;
     wait(rspv[0]);@(negedge clk);
     if(rsps[2:0]!=0)$fatal(1,"host L1 write failed");
   endtask
-  function automatic integer aval(input integer g,k);return (g*31+k*17)%256-128;endfunction
+  function automatic integer aval(input integer g,k);return g==11 ? -128 : g==12 ? 127 : g==13 ? (k%2==0 ? -128 : 127) : (g*31+k*17)%256-128;endfunction
   function automatic integer bval(input integer g,k,c);return (g*13+k*7+c*11)%16-8;endfunction
   task automatic run_case(input integer g,n,failure,input bit with_stall,input integer offset);
     logic [63:0] word_value;
     integer started,needed;
+    expected_sum=0;for(int k=0;k<128;k++)expected_sum+=aval(g,k);
     for(int c=0;c<16;c++)begin
       expected[c]=0;
       for(int k=0;k<128;k++)if(c<n)expected[c]+=longint'(aval(g,k))*longint'(bval(g,k,c));
@@ -136,6 +138,7 @@ module tb_npu_matrix_parallel_group_feeder;
     if(failure<0)begin
       if(status!=0 || progress!=64'(n) || requests!=36 || responses!=36 || max_lanes!=4)
         $fatal(1,"group lifecycle status=%0d requests=%0d responses=%0d lanes=%0d",status,requests,responses,max_lanes);
+      if(activation_sum!==32'(expected_sum))$fatal(1,"activation sum mismatch got=%0d expected=%0d",activation_sum,expected_sum);
       for(int c=0;c<16;c++)if(result[c*32+:32]!==32'(expected[c]))
         $fatal(1,"group numeric g=%0d col=%0d got=%h expected=%h",g,c,result[c*32+:32],32'(expected[c]));
       if(n==16 && (full_steps!=2 || last_step-first_step!=1))$fatal(1,"1024-MAC burst not contiguous");
@@ -159,6 +162,7 @@ module tb_npu_matrix_parallel_group_feeder;
     run_case(5,16,0,1,0);run_case(6,16,-1,0,0);
     run_case(7,16,9,1,24);run_case(8,16,-1,1,0);
     run_case(9,16,35,1,8);run_case(10,16,-1,0,0);
+    run_case(11,16,-1,0,0);run_case(12,16,-1,1,8);run_case(13,1,-1,0,24);
     $display("MATRIX_PARALLEL_GROUP_REAL_L1_PASS cases=%0d",checks);$finish;
   end
 endmodule

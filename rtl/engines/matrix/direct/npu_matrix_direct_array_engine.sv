@@ -10,6 +10,8 @@ module npu_matrix_direct_array_engine #(
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
+  output logic activation_sum_capable_o,activation_sum_valid_o,
+  output logic signed [31:0] activation_sum_o,
   output logic fast_l1_req_valid_o,input logic fast_l1_req_ready_i,
   output logic [20:0] fast_l1_req_addr_o,
   input logic fast_l1_rsp_valid_i,output logic fast_l1_rsp_ready_o,
@@ -89,6 +91,10 @@ module npu_matrix_direct_array_engine #(
   logic [47:0] fast_fault;
   logic [63:0] fast_progress;
   logic [511:0] fast_result;
+  logic signed [31:0] fast_activation_sum;
+  assign activation_sum_capable_o=fast_candidate;
+  assign activation_sum_valid_o=fast_active && fast_done && fast_status==npu_engine_pkg::NPU_STATUS_SUCCESS;
+  assign activation_sum_o=fast_activation_sum;
   npu_matrix_parallel_pkg::parallel_step_t parallel_request;
   npu_matrix_parallel_pkg::parallel_result_t parallel_result;
   logic parallel_ready,parallel_result_ready;
@@ -120,12 +126,14 @@ module npu_matrix_direct_array_engine #(
       .array_i(parallel_result),.array_result_ready_o(parallel_result_ready),
       .done_valid_o(fast_done),.done_ready_i(done_ready_i),.done_status_o(fast_status),
       .done_fault_addr_o(fast_fault),.done_progress_o(fast_progress),.result_o(fast_result),
+      .activation_sum_o(fast_activation_sum),
       .mem_req_valid_o(fast_l1_req_valid_o),.mem_req_ready_i(fast_l1_req_ready_i),
       .mem_req_addr_o(fast_l1_req_addr_o),.mem_rsp_valid_i(fast_l1_rsp_valid_i),
       .mem_rsp_ready_o(fast_l1_rsp_ready_o),.mem_rsp_data_i(fast_l1_rsp_data_i),
       .mem_rsp_status_i(fast_l1_rsp_status_i));
   end else begin:g_no_parallel_group
     assign {fast_candidate,fast_active,fast_clear,fast_done,fast_task_ready}=5'd0;
+    assign fast_activation_sum=0;
     assign fast_status=0;assign fast_fault=0;assign fast_progress=0;assign fast_result=0;
     assign parallel_request='0;assign parallel_result_ready=1'b1;
     assign fast_l1_req_valid_o=1'b0;assign fast_l1_req_addr_o=0;assign fast_l1_rsp_ready_o=1'b0;

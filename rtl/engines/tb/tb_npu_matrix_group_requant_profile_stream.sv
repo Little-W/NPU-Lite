@@ -37,6 +37,7 @@ module tb_npu_matrix_group_requant_profile_stream;
   integer cycle_count, profile_req_count, last_profile_cycle;
 
   npu_matrix_group_requant_controller dut (
+    .direct_activation_sum_capable_i(1'b0),.direct_activation_sum_valid_i(1'b0),.direct_activation_sum_i(32'd0),
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .opcode_i(NPU_MATRIX_GROUP_REQUANT_GEMM),

@@ -14,6 +14,7 @@ module npu_matrix_parallel_group_feeder (
   output logic [7:0] done_status_o,output logic [47:0] done_fault_addr_o,
   output logic [63:0] done_progress_o,
   output logic [16*32-1:0] result_o,
+  output logic signed [31:0] activation_sum_o,
   output logic mem_req_valid_o,input logic mem_req_ready_i,
   output logic [20:0] mem_req_addr_o,
   input logic mem_rsp_valid_i,output logic mem_rsp_ready_o,
@@ -39,6 +40,23 @@ module npu_matrix_parallel_group_feeder (
   wire bad_b=b_base_i[2:0]!=0 || b_end>22'h200000;
   wire [20:0] response_addr=received_q<4 ? a_base_q+({15'd0,received_q}<<5) :
       b_base_q+({15'd0,received_q-6'd4}<<5);
+  wire beat_sum_valid;
+  wire signed [12:0] beat_sum;
+  logic signed [15:0] activation_sum_q;
+  logic [2:0] activation_sum_beats_q;
+  // A的四个256-bit响应已必经这里；复用它们，消除affine校正对A的第二次L1扫描。
+  npu_signed_byte_sum_pipeline #(.BYTES(32)) u_activation_sum(
+    .clk_i,.reset_n,.clear_i(start),
+    .s_valid_i(receive && received_q<4 && mem_rsp_status_i==0 && !stop_q),
+    .s_data_i(mem_rsp_data_i),.m_valid_o(beat_sum_valid),.m_sum_o(beat_sum));
+  always_ff @(posedge clk_i or negedge reset_n)
+    if(!reset_n)begin activation_sum_q<=0;activation_sum_beats_q<=0;end
+    else if(start)begin activation_sum_q<=0;activation_sum_beats_q<=0;end
+    else if(beat_sum_valid)begin
+      activation_sum_q<=activation_sum_q+16'(beat_sum);
+      activation_sum_beats_q<=activation_sum_beats_q+1'b1;
+    end
+  assign activation_sum_o=32'(activation_sum_q);
   wire buffer_ready;
   wire [1:0] buffer_loaded;
   logic reduced_valid;
@@ -126,6 +144,7 @@ module npu_matrix_parallel_group_feeder (
       was_blocked_q<=mem_req_valid_o && !mem_req_ready_i;
       held_addr_q<=mem_req_addr_o;
       if(state_q==COMPUTE && reduced_valid)begin
+        assert(activation_sum_beats_q==4)else $fatal(1,"parallel group did not retire all activation sums");
         assert(reduced_tag==tag_q)else $fatal(1,"parallel result crossed a task");
         for(integer c=0;c<16;c++)
           assert(reduced_data[c*48+32+:16]=={16{reduced_data[c*48+31]}})

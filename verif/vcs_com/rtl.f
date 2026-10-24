@@ -149,6 +149,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_profile_store.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv
+/home/etc/FPGA/Transformer_NPU/rtl/common/npu_signed_byte_sum_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv
@@ -173,6 +174,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_final_step.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/vector/npu_vector_exec_pipeline.sv

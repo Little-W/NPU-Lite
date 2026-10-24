@@ -178,6 +178,8 @@ module npu_matrix_engine #(
   logic group_requant_direct_task_valid;
   logic [2047:0] group_requant_direct_desc;
   logic group_requant_direct_done_ready;
+  logic direct_activation_sum_capable,direct_activation_sum_valid;
+  logic signed [31:0] direct_activation_sum;
   logic group_requant_l1_req_valid;
   logic group_requant_l1_req_write;
   logic [20:0] group_requant_l1_req_addr;
@@ -496,6 +498,8 @@ module npu_matrix_engine #(
   npu_matrix_group_requant_controller #(
     .DIRECT_RESULT_BYPASS(1'b1)
   ) u_group_requant_controller (
+    .direct_activation_sum_capable_i(direct_activation_sum_capable),
+    .direct_activation_sum_valid_i(direct_activation_sum_valid),.direct_activation_sum_i(direct_activation_sum),
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(group_requant_task_valid),
@@ -538,6 +542,8 @@ module npu_matrix_engine #(
         .W4A8_ONLY(W4A8_ONLY),
         .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE)
       ) u_multi_dtype_outer_engine (
+        .activation_sum_capable_o(direct_activation_sum_capable),
+        .activation_sum_valid_o(direct_activation_sum_valid),.activation_sum_o(direct_activation_sum),
     .fast_l1_req_valid_o,.fast_l1_req_ready_i,.fast_l1_req_addr_o,
     .fast_l1_rsp_valid_i,.fast_l1_rsp_ready_o,.fast_l1_rsp_data_i,.fast_l1_rsp_status_i,
         .clk_i(clk_i),
@@ -646,6 +652,7 @@ module npu_matrix_engine #(
         .panel_rsp_status_i(panel_rsp_status_i)
       );
     end else begin : g_no_outer_engine
+      assign direct_activation_sum_capable=0;assign direct_activation_sum_valid=0;assign direct_activation_sum=0;
       assign matrix_compute_window_cycles_o = 64'd0;
       assign matrix_active_step_cycles_o = 64'd0;
       assign matrix_active_pe_slots_o = 64'd0;

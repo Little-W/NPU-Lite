@@ -169,6 +169,7 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
             rsp_o.fault_q = req_i.direct_done_fault_addr_i;
             rsp_o.state_q = DONE;
           end else begin
+            if(req_i.direct_activation_sum_valid_i)rsp_o.activation_sum_q=req_i.direct_activation_sum_i;
             if ((DIRECT_RESULT_BYPASS || req_i.double_scratch) &&
                 req_i.group_q+1'b1 < req_i.group_count_q) begin
               rsp_o.direct_group_q = req_i.group_q+1'b1;
@@ -289,7 +290,9 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
                 end else if (req_i.profile_complete_q ||
                     (req_i.profile_rsp_fire && req_i.profile_rsp_q+5'd1 >= req_i.profile_beat_count_q)) begin
                   rsp_o.beat_q = 0;
-                  if (req_i.activation_sum_cache_hit_q) rsp_o.state_q = CACHE_SUM;
+                  if(req_i.direct_activation_sum_capable_i)begin
+                    rsp_o.context_before_scratch_q=0;rsp_o.state_q=PIPE_WAIT;
+                  end else if (req_i.activation_sum_cache_hit_q) rsp_o.state_q = CACHE_SUM;
                   else begin
                     rsp_o.activation_sum_q = 0;
                     rsp_o.activation_req_q = 0;
@@ -310,6 +313,8 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
               rsp_o.pipe_direct_done_q = 1'b0;
               rsp_o.state_q = DONE;
             end else begin
+              if(req_i.direct_activation_sum_capable_i)
+                rsp_o.activation_sum_q=req_i.pipe_direct_activation_sum_q;
               if ((DIRECT_RESULT_BYPASS || req_i.double_scratch) &&
                   req_i.direct_group_q+1'b1 < req_i.group_count_q) begin
                 rsp_o.direct_group_q = req_i.direct_group_q+1'b1;

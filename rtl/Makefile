@@ -672,6 +672,7 @@ direct-array-test:
 		engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		engines/matrix/direct/npu_matrix_direct_profile_store.sv \
 		engines/matrix/direct/npu_matrix_direct_array_controller.sv \
+	common/npu_signed_byte_sum_pipeline.sv \
 		engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv engines/matrix/memory/npu_matrix_parallel_group_buffer.sv engines/matrix/memory/npu_matrix_parallel_group_feeder.sv engines/matrix/direct/npu_matrix_direct_array_engine.sv \
 		engines/tb/npu_pipelined_memory_model.sv \
 		engines/tb/tb_npu_matrix_direct_array_engine.sv
@@ -716,6 +717,7 @@ direct-l1-test:
 		engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		engines/matrix/direct/npu_matrix_direct_profile_store.sv \
 		engines/matrix/direct/npu_matrix_direct_array_controller.sv \
+	common/npu_signed_byte_sum_pipeline.sv \
 		engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv engines/matrix/memory/npu_matrix_parallel_group_buffer.sv engines/matrix/memory/npu_matrix_parallel_group_feeder.sv engines/matrix/direct/npu_matrix_direct_array_engine.sv \
 		engines/tb/tb_npu_matrix_direct_l1.sv
 	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1
@@ -758,6 +760,7 @@ matrix-stream-test:
 		engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		engines/matrix/direct/npu_matrix_direct_profile_store.sv \
 		engines/matrix/direct/npu_matrix_direct_array_controller.sv \
+	common/npu_signed_byte_sum_pipeline.sv \
 		engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv engines/matrix/memory/npu_matrix_parallel_group_buffer.sv engines/matrix/memory/npu_matrix_parallel_group_feeder.sv engines/matrix/direct/npu_matrix_direct_array_engine.sv \
 		engines/matrix/array/npu_matrix_base_mul4x8.sv \
 		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv \
@@ -784,6 +787,7 @@ matrix-stream-test:
 		engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
 		engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
   engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv \
+  engines/matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv \
   engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv

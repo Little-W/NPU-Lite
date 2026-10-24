@@ -7684,3 +7684,24 @@ lane延迟/反压另6组通过。256项INT16正常12372→434拍；这不是整�
 - 新矩阵与Complex的物理核验并行运行，日志为`matrix_1024_production_physical.log`及
   `complex_8pv_production_physical.log`。使用冻结提交源码、独立父寄存驱动新宽口，
   VU13P-2/5ns/0.2ns不确定度与原物理IO预算；新配置尚未得到post-route结论。
+
+
+## 2026-10-24：扩容Matrix复用A取数响应进行仿射校正归约
+
+- 128PE宽前端新增II=1的INT8归约树，复用原有四个A响应，取消成功宽路径的独立ACT_SUM扫描；
+  原始W4A8部分和、zero-point、scale、宽域合并与最终RNE不变。下一组Direct提前完成时，其A和
+  与原始矩阵结果一起保存，缓存按实际Direct group寻址。旧配置与非宽路径保持原控制合同。
+- 远端完整Group Requant普通/反压回归通过，覆盖v2/v3/v4、K256/896/4864及数值/错误路径。
+  同一BFM首个N17/K256 ACCUM由303降至271拍；后续tile181至180拍。反压首任务366至330拍，
+  后续223至227拍，后者因握手相位变化略增；不能宣称所有场景等比例加速或完整模型已达标。
+  宽读36beat/group、PE发射数量不变，额外A校正读从32降至0。
+- 真实banked L1前端14例通过，含全-128、全127、交替极值的独立A和golden、非对齐、尾列、
+  首/中/末响应故障和无复位恢复；正常任务仍59拍，没有为归约增加取数/计算间隔。
+  旧16PE完整普通/反压、独立profile/组流水回归均通过；完整SoC lint无Error/MULTIDRIVEN/UNOPTFLAT。
+- 控制器的profile退休拆为61行子模块，主控制器967行，新增归约树33行（均不计注释）；
+  全库既有Program Sequencer超1000行的情况未在本次解决。
+- 远端证据根目录`.work/logs/vu13p_timing_20261023/`：
+  `matrix_fused_activation_sum_full.log`、`matrix_fused_activation_sum_real_l1.log`、
+  `matrix_fused_activation_sum_legacy16.log`、`matrix_fused_sum_controller_regression.log`、
+  `soc_fused_activation_sum_lint.log`、`fused_sum_module_line_audit.log`。
+  此项不改变ISA数值定义；CModel周期模型尚不能替代扩容后RTL的端到端周期测量。

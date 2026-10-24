@@ -611,7 +611,7 @@ module tb_npu_matrix_group_requant_engine #(
     // 128-PE模式的Direct A走独立256-bit口，下面只统计窄口的affine校正读。
     /* The wrapper-level single-beat handshake exposes two accepted request
      * cycles per 64-bit read in this latency model: 16 beats/group, 2 groups. */
-    if (activation_reads_after_first_tile != (PHYSICAL_PE_COUNT==128 ? 32 : 64))
+    if (activation_reads_after_first_tile != (PHYSICAL_PE_COUNT==128 ? 0 : 64))
       $fatal(1,"first ACCUM activation-sum request cycles=%0d; wide feeder removes Direct reads from the narrow port",
              activation_reads_after_first_tile);
 

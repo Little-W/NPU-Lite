@@ -49,6 +49,7 @@ module tb_npu_matrix_group_requant_group_pipeline;
   /* The shared single scale lane issues columns every two cycles.
    * A 64-cycle child exposes supply bubbles that a slow child can hide. */
   npu_matrix_group_requant_controller dut (
+    .direct_activation_sum_capable_i(1'b0),.direct_activation_sum_valid_i(1'b0),.direct_activation_sum_i(32'd0),
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .opcode_i(NPU_MATRIX_GROUP_REQUANT_GEMM),
