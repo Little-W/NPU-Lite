@@ -69,12 +69,12 @@ rtl_snapshot/engines/matrix/scalar/npu_matrix_scalar_l1_issue.sv
 rtl_snapshot/engines/matrix/scalar/npu_matrix_scalar_engine.sv
 rtl_snapshot/engines/matrix/array/npu_matrix_segmented_adder64.sv
 rtl_snapshot/engines/matrix/array/npu_matrix_outer_pe.sv
-rtl_snapshot/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv
+rtl_snapshot/engines/matrix/array/npu_matrix_parallel_pkg.sv rtl_snapshot/engines/matrix/array/npu_matrix_parallel_pe_bank.sv rtl_snapshot/engines/matrix/array/npu_matrix_time_multiplexed_array.sv rtl_snapshot/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv
 rtl_snapshot/engines/matrix/direct/npu_matrix_result_tile_store.sv
 rtl_snapshot/engines/matrix/direct/npu_matrix_direct_array_datapath.sv
 rtl_snapshot/engines/matrix/direct/npu_matrix_requant_pipeline.sv
 rtl_snapshot/engines/matrix/direct/npu_matrix_direct_array_controller.sv
-rtl_snapshot/engines/matrix/direct/npu_matrix_direct_array_engine.sv
+rtl_snapshot/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv rtl_snapshot/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv rtl_snapshot/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv rtl_snapshot/engines/matrix/direct/npu_matrix_direct_array_engine.sv
 rtl_snapshot/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv
 rtl_snapshot/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv
 rtl_snapshot/engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv

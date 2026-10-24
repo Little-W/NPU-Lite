@@ -12,6 +12,11 @@ module npu_matrix_engine #(
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
+  output logic fast_l1_req_valid_o,input logic fast_l1_req_ready_i,
+  output logic [20:0] fast_l1_req_addr_o,
+  input logic fast_l1_rsp_valid_i,output logic fast_l1_rsp_ready_o,
+  input logic [255:0] fast_l1_rsp_data_i,input logic [2:0] fast_l1_rsp_status_i,
+
 
   input  logic          task_valid_i,
   output logic          task_ready_o,
@@ -86,6 +91,10 @@ module npu_matrix_engine #(
 );
 
   import npu_engine_pkg::*;
+  generate if(!OUTER_ENABLE)begin:g_no_fast_read
+    assign fast_l1_req_valid_o=0;assign fast_l1_req_addr_o=0;assign fast_l1_rsp_ready_o=0;
+  end endgenerate
+
 
   initial begin : check_matrix_engine_parameters
     if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
@@ -529,6 +538,8 @@ module npu_matrix_engine #(
         .W4A8_ONLY(W4A8_ONLY),
         .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE)
       ) u_multi_dtype_outer_engine (
+    .fast_l1_req_valid_o,.fast_l1_req_ready_i,.fast_l1_req_addr_o,
+    .fast_l1_rsp_valid_i,.fast_l1_rsp_ready_o,.fast_l1_rsp_data_i,.fast_l1_rsp_status_i,
         .clk_i(clk_i),
         .reset_n(reset_n),
         .task_valid_i(multi_dtype_outer_task_valid),

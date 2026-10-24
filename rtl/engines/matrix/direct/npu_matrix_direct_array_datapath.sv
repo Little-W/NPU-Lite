@@ -8,11 +8,16 @@
  */
 module npu_matrix_direct_array_datapath #(
   parameter int unsigned PHYSICAL_PE_COUNT = 16,
-  parameter int unsigned OPERAND_FIFO_DEPTH = PHYSICAL_PE_COUNT == 16 ? 8 : 2,
+  parameter int unsigned OPERAND_FIFO_DEPTH = PHYSICAL_PE_COUNT >= 16 ? 8 : 2,
   parameter bit W4A8_ONLY = 1'b0
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
+  input logic parallel_mode_i,parallel_clear_i,
+  input npu_matrix_parallel_pkg::parallel_step_t parallel_i,
+  output logic parallel_ready_o,
+  output npu_matrix_parallel_pkg::parallel_result_t parallel_o,
+  input logic parallel_result_ready_i,
   input  logic          perf_clear_i,
   input  logic          accum_clear_i,
   input  logic          accum_restart_i,
@@ -78,6 +83,8 @@ module npu_matrix_direct_array_datapath #(
 );
 
   import npu_engine_pkg::*;
+  wire use_parallel=PHYSICAL_PE_COUNT==128 && parallel_mode_i;
+  wire parallel_clear=PHYSICAL_PE_COUNT==128 && parallel_clear_i;
 
   /* Generic result consumers use either the raw low INT32 word (GROUP_REQUANT)
    * or its INT32 saturation (normal output). Encode both overflow directions
@@ -141,7 +148,7 @@ module npu_matrix_direct_array_datapath #(
   logic [16*48-1:0] array_accums;
   logic array_pipeline_pending;
   logic array_physical_step_active;
-  logic [4:0] array_physical_active_pe_count;
+  logic [7:0] array_physical_active_pe_count;
   logic unused_a_empty_after;
   logic unused_b_empty_after;
 
@@ -151,7 +158,7 @@ module npu_matrix_direct_array_datapath #(
   logic [16*64-1:0] accum_load_data_q;
 
   /* 全部物理 phase、输入寄存器与结果边界退休后，才可采样逻辑结果。 */
-  localparam int unsigned RESULT_CAPTURE_STAGES = 16/PHYSICAL_PE_COUNT + 2;
+  localparam int unsigned RESULT_CAPTURE_STAGES = (PHYSICAL_PE_COUNT>=16 ? 1 : 16/PHYSICAL_PE_COUNT) + 2;
   logic [RESULT_CAPTURE_STAGES-1:0] result_capture_valid_q;
   // Tag 位段为 {context_id[3:0], a_group[3:0], b_group[1:0]}。
   logic [9:0] result_capture_tag_q [0:RESULT_CAPTURE_STAGES-1];
@@ -351,7 +358,7 @@ module npu_matrix_direct_array_datapath #(
     array_accum_control_context = 4'd0;
     // BRAM 读口需提前一拍发地址；十六 PE 的寄存器 context 为组合读，
     // 必须使用最终 tag，不能误读连拍发射的下一个 context。
-    array_accum_read_context = PHYSICAL_PE_COUNT == 16
+    array_accum_read_context = PHYSICAL_PE_COUNT >= 16
         ? result_capture_tag_last[9:6]
         : result_capture_tag_q[RESULT_CAPTURE_STAGES-2][9:6];
     array_accum_load_mask = 16'd0;
@@ -464,6 +471,13 @@ module npu_matrix_direct_array_datapath #(
       end
       array_accum_read_context = 4'd0;
     end
+    if(use_parallel || parallel_clear)begin
+      array_config_valid=parallel_clear;
+      array_config_topology=TOPOLOGY_1X16;array_config_dtype=NPU_DTYPE_INT8;
+      array_config_w4a8=1'b1;array_config_w6a8=1'b0;
+      array_operand_clear=parallel_clear;array_accum_clear=parallel_clear;
+      array_a_valid=1'b0;array_b_valid=1'b0;array_step_valid=1'b0;array_accum_load_valid=1'b0;
+    end
   end
 
   assign operand_load_ready_o =
@@ -480,6 +494,7 @@ module npu_matrix_direct_array_datapath #(
     else if(accum_clear_i || direct_step_accept)output_compute_drained_q<=1'b0;
     else output_compute_drained_q<=!array_pipeline_pending &&
       !(|result_capture_valid_q[RESULT_CAPTURE_STAGES-2:0]);
+
   end
   assign output_prepare_done_o = output_prepare_i && output_compute_drained_q &&
       (compact_c_i || result_store_prepared);
@@ -532,6 +547,8 @@ module npu_matrix_direct_array_datapath #(
     .OPERAND_FIFO_DEPTH(OPERAND_FIFO_DEPTH),
     .W4A8_ONLY(W4A8_ONLY)
   ) u_array (
+    .parallel_mode_i(use_parallel),.parallel_i(parallel_i),.parallel_ready_o(parallel_ready_o),
+    .parallel_o(parallel_o),.parallel_result_ready_i(parallel_result_ready_i),
     .clk_i(clk_i),
     .reset_n(reset_n),
     .config_valid_i(array_config_valid),
@@ -728,12 +745,12 @@ module npu_matrix_direct_array_datapath #(
     end else if (compute_step_i || array_physical_step_active) begin
       compute_window_cycles_o <= compute_window_cycles_o + 1'b1;
       available_pe_slots_o <= available_pe_slots_o + 64'(PHYSICAL_PE_COUNT);
-      if (direct_step_accept) begin
+      if (direct_step_accept || (use_parallel && parallel_i.valid && parallel_ready_o)) begin
         active_step_cycles_o <= active_step_cycles_o + 1'b1;
       end
       if (array_physical_step_active)
         active_pe_slots_o <= active_pe_slots_o +
-          {59'd0, array_physical_active_pe_count};
+          {56'd0, array_physical_active_pe_count};
     end
   end
 

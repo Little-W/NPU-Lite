@@ -4,9 +4,14 @@ module npu_l1_client_fabric #(
     parameter int unsigned L1_BYTES = 2 * 1024 * 1024,
     parameter int unsigned L1_BANKS = 16,
     parameter bit MATRIX_W4A8_ONLY = 1'b0,
+    parameter bit MATRIX_PARALLEL_READ_ENABLE = 1'b0,
     parameter bit NATIVE_DMA_ENABLE = 1'b0,
     parameter int NATIVE_DATA_W = 64
 ) (
+  input logic matrix_read_valid_i,output logic matrix_read_ready_o,
+  input logic [20:0] matrix_read_addr_i,
+  output logic matrix_read_rsp_valid_o,input logic matrix_read_rsp_ready_i,
+  output logic [255:0] matrix_read_rsp_data_o,output logic [2:0] matrix_read_rsp_status_o,
   input logic wide_read_valid_i,output logic wide_read_ready_o,
   input logic [20:0] wide_read_addr_i,
   output logic wide_read_rsp_valid_o,input logic wide_read_rsp_ready_i,
@@ -97,9 +102,10 @@ module npu_l1_client_fabric #(
     output logic any_req_fire_o
 );
     localparam int unsigned LANES = NATIVE_DATA_W/64;
-    localparam int unsigned CLIENTS = 7 + (NATIVE_DMA_ENABLE ? 2*LANES : 0);
+    localparam int unsigned MATRIX_BASE = 7 + (NATIVE_DMA_ENABLE ? 2*LANES : 0);
+    localparam int unsigned CLIENTS = MATRIX_BASE + (MATRIX_PARALLEL_READ_ENABLE ? 4 : 0);
     logic [CLIENTS-1:0] write_pending;
-    logic memory_idle;
+    logic memory_idle,matrix_read_idle;
     logic [1:0] wide_idle;
     logic [CLIENTS-1:0] req_valid, req_ready, req_write, rsp_valid, rsp_ready;
     logic [CLIENTS*21-1:0] req_addr;
@@ -153,7 +159,7 @@ module npu_l1_client_fabric #(
     assign any_req_fire_o = |(req_valid & req_ready);
 
     assign write_pending_o=write_pending[6:0];
-    assign l1_idle_o=memory_idle && (&wide_idle);
+    assign l1_idle_o=memory_idle && (&wide_idle) && matrix_read_idle;
     if(NATIVE_DMA_ENABLE)begin:g_native_dma
       npu_l1_wide_port #(.DATA_W(NATIVE_DATA_W),.L1_BYTES(L1_BYTES)) u_read(
         .clk_i(clk_i),
@@ -214,6 +220,22 @@ module npu_l1_client_fabric #(
       assign wide_read_rsp_valid_o=1'b0;assign wide_write_rsp_valid_o=1'b0;
       assign wide_read_rsp_data_o='0;
       assign wide_read_rsp_status_o='0;assign wide_write_rsp_status_o='0;
+    end
+
+    if(MATRIX_PARALLEL_READ_ENABLE)begin:g_matrix_read
+      npu_l1_wide_port #(.DATA_W(256),.L1_BYTES(L1_BYTES)) u_read(
+        .clk_i,.reset_n,.req_valid_i(matrix_read_valid_i),.req_ready_o(matrix_read_ready_o),
+        .req_write_i(1'b0),.req_addr_i(matrix_read_addr_i),.req_wdata_i(256'd0),.req_wstrb_i(32'd0),
+        .rsp_valid_o(matrix_read_rsp_valid_o),.rsp_ready_i(matrix_read_rsp_ready_i),
+        .rsp_rdata_o(matrix_read_rsp_data_o),.rsp_status_o(matrix_read_rsp_status_o),.idle_o(matrix_read_idle),
+        .lane_req_valid_o(req_valid[MATRIX_BASE+:4]),.lane_req_ready_i(req_ready[MATRIX_BASE+:4]),
+        .lane_req_write_o(req_write[MATRIX_BASE+:4]),.lane_req_addr_o(req_addr[MATRIX_BASE*21+:84]),
+        .lane_req_wdata_o(req_wdata[MATRIX_BASE*64+:256]),.lane_req_wstrb_o(req_wstrb[MATRIX_BASE*8+:32]),
+        .lane_rsp_valid_i(rsp_valid[MATRIX_BASE+:4]),.lane_rsp_ready_o(rsp_ready[MATRIX_BASE+:4]),
+        .lane_rsp_rdata_i(rsp_rdata[MATRIX_BASE*64+:256]),.lane_rsp_status_i(rsp_status[MATRIX_BASE*3+:12]));
+    end else begin:g_no_matrix_read
+      assign matrix_read_ready_o=0;assign matrix_read_rsp_valid_o=0;assign matrix_read_rsp_data_o=0;
+      assign matrix_read_rsp_status_o=0;assign matrix_read_idle=1;
     end
 
     npu_l1buf #(

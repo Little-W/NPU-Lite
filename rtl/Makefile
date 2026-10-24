@@ -659,7 +659,7 @@ direct-array-test:
 		engines/matrix/array/npu_matrix_base_mul4x8.sv \
 		engines/matrix/array/npu_matrix_segmented_adder64.sv \
 		engines/matrix/array/npu_matrix_outer_pe.sv \
-		engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		engines/matrix/array/npu_matrix_parallel_pkg.sv engines/matrix/array/npu_matrix_parallel_pe_bank.sv engines/matrix/array/npu_matrix_time_multiplexed_array.sv engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/direct/npu_matrix_result_tile_store.sv \
   engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
 		engines/matrix/direct/npu_matrix_requant_pipeline.sv \
@@ -672,7 +672,7 @@ direct-array-test:
 		engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		engines/matrix/direct/npu_matrix_direct_profile_store.sv \
 		engines/matrix/direct/npu_matrix_direct_array_controller.sv \
-		engines/matrix/direct/npu_matrix_direct_array_engine.sv \
+		engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv engines/matrix/memory/npu_matrix_parallel_group_buffer.sv engines/matrix/memory/npu_matrix_parallel_group_feeder.sv engines/matrix/direct/npu_matrix_direct_array_engine.sv \
 		engines/tb/npu_pipelined_memory_model.sv \
 		engines/tb/tb_npu_matrix_direct_array_engine.sv
 	mkdir -p $(BUILD_DIR)/direct_array
@@ -703,7 +703,7 @@ direct-l1-test:
 		engines/matrix/array/npu_matrix_base_mul4x8.sv \
 		engines/matrix/array/npu_matrix_segmented_adder64.sv \
 		engines/matrix/array/npu_matrix_outer_pe.sv \
-		engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		engines/matrix/array/npu_matrix_parallel_pkg.sv engines/matrix/array/npu_matrix_parallel_pe_bank.sv engines/matrix/array/npu_matrix_time_multiplexed_array.sv engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/direct/npu_matrix_result_tile_store.sv \
   engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
 		engines/matrix/direct/npu_matrix_requant_pipeline.sv \
@@ -716,7 +716,7 @@ direct-l1-test:
 		engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		engines/matrix/direct/npu_matrix_direct_profile_store.sv \
 		engines/matrix/direct/npu_matrix_direct_array_controller.sv \
-		engines/matrix/direct/npu_matrix_direct_array_engine.sv \
+		engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv engines/matrix/memory/npu_matrix_parallel_group_buffer.sv engines/matrix/memory/npu_matrix_parallel_group_feeder.sv engines/matrix/direct/npu_matrix_direct_array_engine.sv \
 		engines/tb/tb_npu_matrix_direct_l1.sv
 	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1
 	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1 +tail_rsp_delay
@@ -745,7 +745,7 @@ matrix-stream-test:
 		engines/matrix/scalar/npu_matrix_scalar_engine.sv \
 		engines/matrix/array/npu_matrix_segmented_adder64.sv \
 		engines/matrix/array/npu_matrix_outer_pe.sv \
-		engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		engines/matrix/array/npu_matrix_parallel_pkg.sv engines/matrix/array/npu_matrix_parallel_pe_bank.sv engines/matrix/array/npu_matrix_time_multiplexed_array.sv engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/direct/npu_matrix_result_tile_store.sv \
   engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
 		engines/matrix/direct/npu_matrix_requant_pipeline.sv \
@@ -758,7 +758,7 @@ matrix-stream-test:
 		engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		engines/matrix/direct/npu_matrix_direct_profile_store.sv \
 		engines/matrix/direct/npu_matrix_direct_array_controller.sv \
-		engines/matrix/direct/npu_matrix_direct_array_engine.sv \
+		engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv engines/matrix/memory/npu_matrix_parallel_group_buffer.sv engines/matrix/memory/npu_matrix_parallel_group_feeder.sv engines/matrix/direct/npu_matrix_direct_array_engine.sv \
 		engines/matrix/array/npu_matrix_base_mul4x8.sv \
 		engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv \
 		engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv \

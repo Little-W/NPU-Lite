@@ -13,6 +13,7 @@
 rtl/npu_rtl_pkg.sv
 rtl/common/npu_memory_bus_pkg.sv
 rtl/engines/npu_engine_pkg.sv
+rtl/engines/matrix/array/npu_matrix_parallel_pkg.sv
 rtl/common/npu_sync_sdp_ram.sv
 rtl/common/npu_sync_fifo.sv
 rtl/common/npu_unsigned_round_shift.sv
@@ -158,7 +159,7 @@ rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv
 rtl/engines/matrix/direct/npu_matrix_result_tile_store.sv
 rtl/engines/matrix/direct/npu_matrix_direct_array_datapath.sv
 rtl/engines/matrix/direct/npu_matrix_requant_pipeline.sv
-rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
+rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
 rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv
@@ -186,7 +187,7 @@ rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv
 rtl/engines/matrix/npu_matrix_engine.sv
 rtl/engines/matrix/array/npu_matrix_outer_pe.sv
-rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv
+rtl/engines/matrix/array/npu_matrix_parallel_pe_bank.sv rtl/engines/matrix/array/npu_matrix_time_multiplexed_array.sv rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv
 rtl/common/npu_carry_save_adder.sv
 rtl/engines/matrix/scalar/npu_matrix_scalar_datapath.sv
 rtl/engines/matrix/scalar/npu_matrix_scalar_pkg.sv

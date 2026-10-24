@@ -7605,3 +7605,25 @@ lane延迟/反压另6组通过。256项INT16正常12372→434拍；这不是整�
 回放通过。该传输测试明确 `no_model_inference=1`，不代表完整模型或10 token/s达标。
 初次混合日志因 RTL TX FIFO 调试回显造成 UTF-8 解码失败；现将原始 stderr 单独保存，
 不修改 UART 硬件、不用调试回显替代波形，也不把该失败隐藏为通过。
+
+## 2026-10-24：128物理PE共享阵列与真实L1宽读入口
+
+- 将扩展阵列实际接入 Direct→Matrix→Matrix/Vector→single-core→banked L1。
+  八平面×十六列共享 128 个物理 PE，W4A8 峰值 1024 MAC/cycle；旧命令复用 plane 0，
+  没有保留重复的十六 PE fallback。增加带回压的精确 48-bit 平面归并流水。
+- 连续 24 拍全物理发射、48组原始平面和/768列归并结果通过独立整数 golden；
+  原公开阵列测试在 16/128 PE 下均通过，包括多位宽、拓扑、16 context、seed 和 clear。
+  回归中修复 STREAM_GROUP_INIT 的旧代际可见性，以及非法 INT4 误标 context 有效的问题。
+- 真实 2MiB/16-bank L1 测试通过11项：N=1/7/15/16、地址偏移0/8/24、请求/响应反压，
+  首/中/末读错误的排空及无复位恢复。完整N=16单group为59拍，36个256-bit读beat、
+  两个连续1024-MAC物理步；反压案例81–89拍。
+- 完整 Group Requant 指令回归在128 PE配置下通过普通/反压运行，包含K=256/896/4864、
+  legacy v2与新宽域v3/v4、尾列、FINAL一次RNE、饱和及错误类别检查。N=17的四个Direct
+  子任务实际接受144个宽beat，只有8个PE逻辑步。普通模式前/后ACCUM为303/181拍，
+  反压366/223拍。窄口A读计数相应剔除已经迁移到独立宽口的Direct读取，数值golden不变。
+- 远端证据根目录 `.work/logs/vu13p_timing_20261023/`：
+  `matrix_shared_parallel_bank_1024_v2.log`、`matrix_parallel_array_compatibility_v4.log`、
+  `matrix_parallel_group_real_l1.log`、`matrix_1024_full_group_v3.log`；普通指令结果另见
+  `/tmp/npu_scaleup_20261024/full_group_v2.build.log`。新大阵列的OOC、完整SoC token和
+  10 token/s尚未验收，不能由局部测试推断通过。
+- 设计说明：[VU13P共享PE阵列与Complex并行扩容](../VU13P共享PE阵列与Complex并行扩容.md)。

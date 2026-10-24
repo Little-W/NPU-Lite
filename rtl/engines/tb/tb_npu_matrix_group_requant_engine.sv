@@ -7,6 +7,7 @@
  * +l1_stalls and +final_fault=0/3/15 exercise backpressure and error returns. */
 module tb_npu_matrix_group_requant_engine #(
   parameter bit W4A8_PROFILE = 1'b0,
+  parameter int unsigned PHYSICAL_PE_COUNT = 16,
   parameter integer L1_BASE_OFFSET = 0
 );
   logic stall_mode, inject_fault, fault_seen;
@@ -85,13 +86,51 @@ module tb_npu_matrix_group_requant_engine #(
   integer expected_dot [0:63];
   integer expected_shift;
 
+  logic fast_req_valid,fast_req_ready,fast_rsp_valid,fast_rsp_ready;
+  logic [20:0] fast_req_addr;
+  logic [255:0] fast_rsp_data,fast_snapshot;
+  logic [2:0] fast_rsp_status;
+  logic fast_fifo_valid,fast_fifo_ready;
+  logic [322:0] fast_head;
+  longint unsigned fast_clock_q;
+  integer fast_accepts,fast_returns;
+  wire fast_request_allowed=!stall_mode || fast_clock_q%7!=0;
+  wire fast_response_allowed=!stall_mode || fast_clock_q%11>=3;
+  wire fast_bad=({1'b0,fast_req_addr}+22'd32)>MEM_BYTES;
+  assign fast_req_ready=fast_fifo_ready && fast_request_allowed;
+  assign fast_rsp_valid=fast_fifo_valid && fast_clock_q>=fast_head[322:259] && fast_response_allowed;
+  assign {fast_rsp_status,fast_rsp_data}=fast_head[258:0];
+  always_comb begin
+    fast_snapshot=0;
+    for(integer j=0;j<32;j++)
+      if(fast_req_valid && !fast_bad)fast_snapshot[j*8+:8]=l1.mem[fast_req_addr+j];
+  end
+  // 与普通端口共享同一byte image；此BFM验证完整数值/协议，不用于bank带宽成绩。
+  npu_sync_fifo #(.WIDTH(323),.DEPTH(8),.CUT_READY(1),.REGISTER_STORAGE(1)) u_fast_responses(
+    .clk_i(clk),.reset_n,.clear_i(1'b0),
+    .s_valid_i(fast_req_valid && fast_request_allowed),.s_ready_o(fast_fifo_ready),
+    .s_data_i({fast_clock_q+64'd6,fast_bad ? 3'd1 : 3'd0,fast_snapshot}),
+    .m_valid_o(fast_fifo_valid),.m_ready_i(fast_rsp_valid && fast_rsp_ready),.m_data_o(fast_head),.empty_after_o());
+  always_ff @(posedge clk or negedge reset_n)
+    if(!reset_n)begin fast_clock_q<=0;fast_accepts<=0;fast_returns<=0;end
+    else begin
+      fast_clock_q<=fast_clock_q+1'b1;
+      if(fast_req_valid && fast_req_ready)fast_accepts<=fast_accepts+1;
+      if(fast_rsp_valid && fast_rsp_ready)fast_returns<=fast_returns+1;
+      if(done_valid && (fast_accepts!=fast_returns || fast_fifo_valid))
+        $fatal(1,"GROUP_REQUANT done before wide read drain");
+    end
+
   npu_matrix_engine #(
-    .OUTER_ENABLE(1'b1), .SCALAR_ENABLE(1'b0),
+    .OUTER_ENABLE(1'b1), .SCALAR_ENABLE(1'b0), .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
     .W4A8_ONLY(W4A8_PROFILE),
     .MQR1_REQUANT_ENABLE(!W4A8_PROFILE),
     .BASE_MUL_ROWS(8), .BASE_MUL_COLS(16)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
+    .fast_l1_req_valid_o(fast_req_valid),.fast_l1_req_ready_i(fast_req_ready),
+    .fast_l1_req_addr_o(fast_req_addr),.fast_l1_rsp_valid_i(fast_rsp_valid),
+    .fast_l1_rsp_ready_o(fast_rsp_ready),.fast_l1_rsp_data_i(fast_rsp_data),.fast_l1_rsp_status_i(fast_rsp_status),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .opcode_i(opcode), .desc_i(desc), .command_id_i(12'h055),
     .numeric_event_o(numeric_event),
@@ -569,10 +608,11 @@ module tb_npu_matrix_group_requant_engine #(
       $fatal(1,"16-column common shifts used %0d writes expected=2",
              shift0_write_count);
     activation_reads_after_first_tile = activation_sum_read_count;
+    // 128-PE模式的Direct A走独立256-bit口，下面只统计窄口的affine校正读。
     /* The wrapper-level single-beat handshake exposes two accepted request
      * cycles per 64-bit read in this latency model: 16 beats/group, 2 groups. */
-    if (activation_reads_after_first_tile != 64)
-      $fatal(1,"first ACCUM activation-sum request cycles=%0d expected=64",
+    if (activation_reads_after_first_tile != (PHYSICAL_PE_COUNT==128 ? 32 : 64))
+      $fatal(1,"first ACCUM activation-sum request cycles=%0d; wide feeder removes Direct reads from the narrow port",
              activation_reads_after_first_tile);
 
     load_tile(16,1);
@@ -587,8 +627,8 @@ module tb_npu_matrix_group_requant_engine #(
      * request cycles in this wrapper model).  The cached group sums remove
      * the other 32 cycles that the original controller read solely for
      * affine zero-point correction. */
-    if (activation_sum_read_count-activation_reads_after_first_tile != 32)
-      $fatal(1,"second ACCUM activation reads=%0d expected Direct-only=32",
+    if (activation_sum_read_count-activation_reads_after_first_tile != (PHYSICAL_PE_COUNT==128 ? 0 : 32))
+      $fatal(1,"second ACCUM activation reads=%0d; cached affine sums must not be re-read",
              activation_sum_read_count-activation_reads_after_first_tile);
     if (second_accum_cycles >= first_accum_cycles)
       $fatal(1,"cached ACCUM cycles=%0d did not improve first=%0d",
@@ -644,6 +684,10 @@ module tb_npu_matrix_group_requant_engine #(
              read_s16(SCRATCH_BASE),expected,expected_dot[16]);
     if (read_u32(STATE_BASE+56) != 2)
       $fatal(1,"FINAL did not publish count=2");
+    if(PHYSICAL_PE_COUNT==128 && fast_accepts!=36*direct_task_count)
+      $fatal(1,"large Matrix did not execute every group through the wide feeder: %0d/%0d",fast_accepts,direct_task_count);
+    $display("GROUP_REQUANT_MATRIX_PROFILE physical_pe=%0d first_accum=%0d second_accum=%0d wide_reads=%0d pe_steps=%0d",
+      PHYSICAL_PE_COUNT,first_accum_cycles,second_accum_cycles,fast_accepts,pe_issue_count);
     if (direct_task_count != 4 || pe_issue_count == 0)
       $fatal(1,"GROUP_REQUANT did not reuse Direct array direct=%0d pe_issue=%0d",
              direct_task_count,pe_issue_count);

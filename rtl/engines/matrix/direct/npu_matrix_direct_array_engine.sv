@@ -4,12 +4,16 @@
  */
 module npu_matrix_direct_array_engine #(
   parameter int unsigned PHYSICAL_PE_COUNT = 16,
-  parameter int unsigned OPERAND_FIFO_DEPTH = PHYSICAL_PE_COUNT == 16 ? 8 : 2,
+  parameter int unsigned OPERAND_FIFO_DEPTH = PHYSICAL_PE_COUNT >= 16 ? 8 : 2,
   parameter bit W4A8_ONLY = 1'b0,
   parameter bit MQR1_REQUANT_ENABLE = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
+  output logic fast_l1_req_valid_o,input logic fast_l1_req_ready_i,
+  output logic [20:0] fast_l1_req_addr_o,
+  input logic fast_l1_rsp_valid_i,output logic fast_l1_rsp_ready_o,
+  input logic [255:0] fast_l1_rsp_data_i,input logic [2:0] fast_l1_rsp_status_i,
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic [7:0]    opcode_i,
@@ -75,6 +79,57 @@ module npu_matrix_direct_array_engine #(
   input  logic [32*64-1:0] panel_rsp_rdata_i,
   input  logic [2:0]    panel_rsp_status_i
 );
+
+  logic legacy_task_ready,legacy_done_valid;
+  logic [7:0] legacy_done_status;
+  logic [47:0] legacy_done_fault;
+  logic [63:0] legacy_done_progress;
+  logic fast_candidate,fast_active,fast_clear,fast_task_ready,fast_done;
+  logic [7:0] fast_status;
+  logic [47:0] fast_fault;
+  logic [63:0] fast_progress;
+  logic [511:0] fast_result;
+  npu_matrix_parallel_pkg::parallel_step_t parallel_request;
+  npu_matrix_parallel_pkg::parallel_result_t parallel_result;
+  logic parallel_ready,parallel_result_ready;
+  assign task_ready_o=legacy_task_ready && !fast_active && (!fast_candidate || fast_task_ready);
+  assign done_valid_o=fast_active ? fast_done : legacy_done_valid;
+  assign done_status_o=fast_active ? fast_status : legacy_done_status;
+  assign done_fault_addr_o=fast_active ? fast_fault : legacy_done_fault;
+  assign done_progress_o=fast_active ? fast_progress : legacy_done_progress;
+  generate if(PHYSICAL_PE_COUNT==128)begin:g_parallel_group
+    logic [2047:0] expected_descriptor;
+    // 仅精确匹配公开的K128子任务布局；其他合法任务仍使用同一PE组的传统命令端口。
+    // 全descriptor匹配同时排除高地址位、保留字段和不同stride，不能仅凭M/K走捷径。
+    npu_matrix_group_requant_direct_desc u_shape(
+      .activation_addr_i(desc_i[64+:21]),.weights_addr_i(desc_i[128+:21]),
+      .output_addr_i(desc_i[256+:21]),.group_i(6'd0),
+      .tile_columns_i(desc_i[544+:5]),.double_scratch_i(1'b0),.descriptor_o(expected_descriptor));
+    wire [21:0] fast_a_end={1'b0,desc_i[64+:21]}+22'd128;
+    wire [21:0] fast_b_end={1'b0,desc_i[128+:21]}+22'd1024;
+    wire [21:0] fast_c_end={1'b0,desc_i[256+:21]}+22'd64;
+    assign fast_candidate=result_only_i && opcode_i==npu_engine_pkg::NPU_MATRIX_DIRECT_GEMM &&
+        desc_i==expected_descriptor && desc_i[544+:32]>=1 && desc_i[544+:32]<=16 &&
+        desc_i[64+:3]==0 && desc_i[128+:3]==0 && desc_i[256+:3]==0 &&
+        fast_a_end<=22'h200000 && fast_b_end<=22'h200000 && fast_c_end<=22'h200000;
+    npu_matrix_parallel_group_feeder u_feeder(
+      .clk_i,.reset_n,.task_valid_i(task_valid_i && fast_candidate && legacy_task_ready && !fast_active),
+      .task_ready_o(fast_task_ready),.a_base_i(desc_i[64+:21]),.b_base_i(desc_i[128+:21]),
+      .columns_i(desc_i[544+:5]),.tag_i(command_id_i),.active_o(fast_active),.array_clear_o(fast_clear),
+      .array_o(parallel_request),.array_ready_i(parallel_ready),
+      .array_i(parallel_result),.array_result_ready_o(parallel_result_ready),
+      .done_valid_o(fast_done),.done_ready_i(done_ready_i),.done_status_o(fast_status),
+      .done_fault_addr_o(fast_fault),.done_progress_o(fast_progress),.result_o(fast_result),
+      .mem_req_valid_o(fast_l1_req_valid_o),.mem_req_ready_i(fast_l1_req_ready_i),
+      .mem_req_addr_o(fast_l1_req_addr_o),.mem_rsp_valid_i(fast_l1_rsp_valid_i),
+      .mem_rsp_ready_o(fast_l1_rsp_ready_o),.mem_rsp_data_i(fast_l1_rsp_data_i),
+      .mem_rsp_status_i(fast_l1_rsp_status_i));
+  end else begin:g_no_parallel_group
+    assign {fast_candidate,fast_active,fast_clear,fast_done,fast_task_ready}=5'd0;
+    assign fast_status=0;assign fast_fault=0;assign fast_progress=0;assign fast_result=0;
+    assign parallel_request='0;assign parallel_result_ready=1'b1;
+    assign fast_l1_req_valid_o=1'b0;assign fast_l1_req_addr_o=0;assign fast_l1_rsp_ready_o=1'b0;
+  end endgenerate
 
   logic accum_clear;
   logic accum_restart;
@@ -233,18 +288,18 @@ module npu_matrix_direct_array_engine #(
   ) u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(task_valid_i),
-    .task_ready_o(task_ready_o),
+    .task_valid_i(task_valid_i && !fast_candidate && !fast_active),
+    .task_ready_o(legacy_task_ready),
     .opcode_i(opcode_i),
     .command_id_i(command_id_i),
     .desc_i(desc_i),
     .result_only_i(result_only_i),
     .task_supported_o(decoded_task_supported),
-    .done_valid_o(done_valid_o),
-    .done_ready_i(done_ready_i),
-    .done_status_o(done_status_o),
-    .done_fault_addr_o(done_fault_addr_o),
-    .done_progress_o(done_progress_o),
+    .done_valid_o(legacy_done_valid),
+    .done_ready_i(done_ready_i && !fast_active),
+    .done_status_o(legacy_done_status),
+    .done_fault_addr_o(legacy_done_fault),
+    .done_progress_o(legacy_done_progress),
     .l1_req_valid_o(l1_req_valid_o),
     .l1_req_ready_i(l1_req_ready_i),
     .l1_req_write_o(l1_req_write_o),
@@ -356,6 +411,8 @@ module npu_matrix_direct_array_engine #(
     .OPERAND_FIFO_DEPTH(OPERAND_FIFO_DEPTH),
     .W4A8_ONLY(W4A8_ONLY)
   ) u_datapath (
+    .parallel_mode_i(fast_active),.parallel_clear_i(fast_clear),.parallel_i(parallel_request),
+    .parallel_ready_o(parallel_ready),.parallel_o(parallel_result),.parallel_result_ready_i(parallel_result_ready),
     .clk_i(clk_i),
     .reset_n(reset_n),
     .perf_clear_i((task_valid_i && task_ready_o) ||
@@ -422,9 +479,9 @@ module npu_matrix_direct_array_engine #(
 
   assign direct_array_candidate_o = task_supported_o;
   assign local_psum_valid_o = 1'b0;
-  assign matrix_array_issue_o = compute_step && compute_step_ready;
+  assign matrix_array_issue_o = (compute_step && compute_step_ready) || (parallel_request.valid && parallel_ready);
   assign array_uop_ready_o = task_ready_o && array_datapath_uop_ready;
   /* GROUP_REQUANT consumes this registered, narrowed result without an L1 round trip.
    * Standalone Direct tasks keep their ordinary compact-C store behavior. */
-  assign direct_result_o = group_requant_partial;
+  assign direct_result_o = fast_active ? fast_result : group_requant_partial;
 endmodule

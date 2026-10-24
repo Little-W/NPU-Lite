@@ -128,6 +128,10 @@ module npu_single_core_engines #(
   logic wide_read_valid,wide_read_ready,wide_read_rsp_valid,wide_read_rsp_ready;
   logic wide_write_valid,wide_write_ready,wide_write_rsp_valid,wide_write_rsp_ready;
   logic [20:0] wide_read_addr,wide_write_addr;
+  logic fast_l1_req_valid,fast_l1_req_ready,fast_l1_rsp_valid,fast_l1_rsp_ready;
+  logic [20:0] fast_l1_req_addr;
+  logic [255:0] fast_l1_rsp_data;
+  logic [2:0] fast_l1_rsp_status;
   logic [DATA_W-1:0] wide_read_rsp_data,wide_write_data;
   logic [DATA_W/8-1:0] wide_write_strb;
   logic [2:0] wide_read_rsp_status,wide_write_rsp_status;
@@ -334,6 +338,10 @@ module npu_single_core_engines #(
     .VECTOR_ENABLE(VECTOR_ENABLE), .BASE_MUL_ROWS(BASE_MUL_ROWS),
     .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_matrix_vector_engine (
+    .fast_l1_req_valid_o(fast_l1_req_valid),.fast_l1_req_ready_i(fast_l1_req_ready),
+    .fast_l1_req_addr_o(fast_l1_req_addr),.fast_l1_rsp_valid_i(fast_l1_rsp_valid),
+    .fast_l1_rsp_ready_o(fast_l1_rsp_ready),.fast_l1_rsp_data_i(fast_l1_rsp_data),
+    .fast_l1_rsp_status_i(fast_l1_rsp_status),
     .clk_i, .reset_n,
     .matrix_task_valid_i(engine_task_i[1].valid),
     .matrix_task_ready_o(engine_task_ready_o[1]),
@@ -429,8 +437,13 @@ module npu_single_core_engines #(
   npu_l1_client_fabric #(
     .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),
     .NATIVE_DMA_ENABLE(1),.NATIVE_DATA_W(DATA_W),
+    .MATRIX_PARALLEL_READ_ENABLE(MATRIX_PHYSICAL_PE_COUNT==128),
     .MATRIX_W4A8_ONLY(MATRIX_W4A8_ONLY)
   ) u_l1_fabric (
+    .matrix_read_valid_i(fast_l1_req_valid),.matrix_read_ready_o(fast_l1_req_ready),
+    .matrix_read_addr_i(fast_l1_req_addr),.matrix_read_rsp_valid_o(fast_l1_rsp_valid),
+    .matrix_read_rsp_ready_i(fast_l1_rsp_ready),.matrix_read_rsp_data_o(fast_l1_rsp_data),
+    .matrix_read_rsp_status_o(fast_l1_rsp_status),
     .wide_read_valid_i(wide_read_valid),
     .wide_read_ready_o(wide_read_ready),
     .wide_read_addr_i(wide_read_addr),

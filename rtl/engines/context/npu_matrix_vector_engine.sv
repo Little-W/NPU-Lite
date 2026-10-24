@@ -20,6 +20,11 @@ module npu_matrix_vector_engine #(
 ) (
   input  logic                       clk_i,
   input  logic                       reset_n,
+  output logic fast_l1_req_valid_o,input logic fast_l1_req_ready_i,
+  output logic [20:0] fast_l1_req_addr_o,
+  input logic fast_l1_rsp_valid_i,output logic fast_l1_rsp_ready_o,
+  input logic [255:0] fast_l1_rsp_data_i,input logic [2:0] fast_l1_rsp_status_i,
+
 
   input  logic                       matrix_task_valid_i,
   output logic                       matrix_task_ready_o,
@@ -247,6 +252,8 @@ module npu_matrix_vector_engine #(
     .BASE_MUL_ROWS(BASE_MUL_ROWS),
     .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_matrix_engine (
+    .fast_l1_req_valid_o,.fast_l1_req_ready_i,.fast_l1_req_addr_o,
+    .fast_l1_rsp_valid_i,.fast_l1_rsp_ready_o,.fast_l1_rsp_data_i,.fast_l1_rsp_status_i,
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(matrix_engine_task_valid),

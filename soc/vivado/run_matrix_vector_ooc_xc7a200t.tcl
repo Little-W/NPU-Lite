@@ -1,5 +1,5 @@
-if {$argc < 2 || $argc > 5} {
-  puts stderr "usage: run_matrix_vector_ooc_xc7a200t.tcl BUILD_DIR JOBS ?SCALAR_ENABLE? ?VECTOR_ENABLE? ?MATRIX_W4A8_ONLY?"
+if {$argc < 2 || $argc > 6} {
+  puts stderr "usage: run_matrix_vector_ooc_xc7a200t.tcl BUILD_DIR JOBS ?SCALAR_ENABLE? ?VECTOR_ENABLE? ?MATRIX_W4A8_ONLY? ?PHYSICAL_PE_COUNT?"
   exit 2
 }
 
@@ -11,6 +11,8 @@ set vector_enable 1
 if {$argc >= 4} { set vector_enable [lindex $argv 3] }
 set w4a8_only 0
 if {$argc >= 5} { set w4a8_only [lindex $argv 4] }
+set physical_pe_count 16
+if {$argc >= 6} { set physical_pe_count [lindex $argv 5] }
 set root [file normalize [file join [file dirname [info script]] ../..]]
 source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
 set ooc_config [npu_ooc_config]
@@ -31,6 +33,7 @@ if {$vector_enable ni {0 1}} {
 if {$w4a8_only ni {0 1}} {
   error "MATRIX_W4A8_ONLY must be 0 or 1"
 }
+if {$physical_pe_count ni {4 8 16 128}} {error "PHYSICAL_PE_COUNT must be 4, 8, 16 or 128"}
 set_param general.maxThreads $jobs
 file mkdir $build_dir
 
@@ -77,7 +80,7 @@ set sources [list \
   $root/rtl/engines/matrix/scalar/npu_matrix_scalar_engine.sv \
   $root/rtl/engines/matrix/array/npu_matrix_segmented_adder64.sv \
   $root/rtl/engines/matrix/array/npu_matrix_outer_pe.sv \
-  $root/rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+  $root/rtl/engines/matrix/array/npu_matrix_parallel_pkg.sv $root/rtl/engines/matrix/array/npu_matrix_parallel_pe_bank.sv $root/rtl/engines/matrix/array/npu_matrix_time_multiplexed_array.sv $root/rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
   $root/rtl/engines/matrix/direct/npu_matrix_result_tile_store.sv \
   $root/rtl/engines/matrix/direct/npu_matrix_direct_array_datapath.sv \
   $root/rtl/engines/matrix/direct/npu_matrix_requant_pipeline.sv \
@@ -90,7 +93,7 @@ set sources [list \
   $root/rtl/engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv \
   $root/rtl/engines/matrix/direct/npu_matrix_direct_profile_store.sv \
   $root/rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv \
-  $root/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv \
+  $root/rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv $root/rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv $root/rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv $root/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv \
   $root/rtl/engines/matrix/npu_matrix_engine.sv \
   $root/rtl/engines/vector/npu_vector_exec_pipeline.sv \
   $root/rtl/engines/vector/npu_vector_datapath.sv \
@@ -129,6 +132,7 @@ synth_design -top npu_matrix_vector_engine -part $part_name \
   -mode out_of_context -flatten_hierarchy rebuilt -directive $synth_directive \
   -generic SCALAR_ENABLE=$scalar_enable \
   -generic VECTOR_ENABLE=$vector_enable \
+  -generic PHYSICAL_PE_COUNT=$physical_pe_count \
   -generic MATRIX_W4A8_ONLY=$w4a8_only
 opt_design
 report_utilization -hierarchical -file $build_dir/utilization_hier.rpt

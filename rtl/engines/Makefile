@@ -74,7 +74,7 @@ MATRIX_SRCS := \
 	matrix/scalar/npu_matrix_scalar_engine.sv \
 	matrix/array/npu_matrix_segmented_adder64.sv \
 	matrix/array/npu_matrix_outer_pe.sv \
-	matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+	matrix/array/npu_matrix_parallel_pkg.sv matrix/array/npu_matrix_parallel_pe_bank.sv matrix/array/npu_matrix_time_multiplexed_array.sv matrix/array/npu_reconfigurable_matrix_vector_array.sv \
 	matrix/direct/npu_matrix_result_tile_store.sv \
   matrix/direct/npu_matrix_direct_array_datapath.sv \
 	matrix/direct/npu_matrix_requant_pipeline.sv \
@@ -87,7 +87,7 @@ MATRIX_SRCS := \
 	matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 	matrix/direct/npu_matrix_direct_profile_store.sv \
 	matrix/direct/npu_matrix_direct_array_controller.sv \
-	matrix/direct/npu_matrix_direct_array_engine.sv \
+	matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/direct/npu_matrix_direct_array_engine.sv \
 	matrix/npu_matrix_engine.sv
 MV_ENGINE_SRCS := \
 	$(MATRIX_SRCS) \
@@ -386,7 +386,7 @@ matrix-array-context:
 		--Mdir $(OBJ_ROOT)/matrix-array-context \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		matrix/array/npu_matrix_base_mul4x8.sv matrix/array/npu_matrix_segmented_adder64.sv \
-		matrix/array/npu_matrix_outer_pe.sv matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		matrix/array/npu_matrix_outer_pe.sv matrix/array/npu_matrix_parallel_pkg.sv matrix/array/npu_matrix_parallel_pe_bank.sv matrix/array/npu_matrix_time_multiplexed_array.sv matrix/array/npu_reconfigurable_matrix_vector_array.sv \
 		tb/tb_npu_reconfigurable_matrix_vector_array.sv
 	$(OBJ_ROOT)/matrix-array-context/Vtb_npu_reconfigurable_matrix_vector_array
 
@@ -402,7 +402,7 @@ matrix-direct-array:
 		matrix/array/npu_matrix_base_mul4x8.sv \
 		matrix/array/npu_matrix_segmented_adder64.sv \
 		matrix/array/npu_matrix_outer_pe.sv \
-		matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		matrix/array/npu_matrix_parallel_pkg.sv matrix/array/npu_matrix_parallel_pe_bank.sv matrix/array/npu_matrix_time_multiplexed_array.sv matrix/array/npu_reconfigurable_matrix_vector_array.sv \
 		matrix/direct/npu_matrix_result_tile_store.sv \
   matrix/direct/npu_matrix_direct_array_datapath.sv \
 		matrix/direct/npu_matrix_requant_pipeline.sv \
@@ -415,7 +415,7 @@ matrix-direct-array:
 		matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		matrix/direct/npu_matrix_direct_profile_store.sv \
 		matrix/direct/npu_matrix_direct_array_controller.sv \
-		matrix/direct/npu_matrix_direct_array_engine.sv \
+		matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/direct/npu_matrix_direct_array_engine.sv \
 		tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_matrix_direct_array_engine.sv
 	vvp $(OBJ_ROOT)/matrix-direct-array/tb_npu_matrix_direct_array_engine.vvp \
@@ -433,7 +433,7 @@ matrix-direct-array-verilator:
 		--Mdir $(OBJ_ROOT)/matrix-direct-array-verilator \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		matrix/array/npu_matrix_base_mul4x8.sv matrix/array/npu_matrix_segmented_adder64.sv \
-		matrix/array/npu_matrix_outer_pe.sv matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		matrix/array/npu_matrix_outer_pe.sv matrix/array/npu_matrix_parallel_pkg.sv matrix/array/npu_matrix_parallel_pe_bank.sv matrix/array/npu_matrix_time_multiplexed_array.sv matrix/array/npu_reconfigurable_matrix_vector_array.sv \
 		matrix/direct/npu_matrix_result_tile_store.sv \
   matrix/direct/npu_matrix_direct_array_datapath.sv matrix/direct/npu_matrix_requant_pipeline.sv \
 		matrix/direct/npu_matrix_direct_array_pkg.sv \
@@ -444,7 +444,7 @@ matrix-direct-array-verilator:
 		matrix/direct/npu_matrix_direct_array_status.sv \
 		matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		matrix/direct/npu_matrix_direct_profile_store.sv \
-		matrix/direct/npu_matrix_direct_array_controller.sv matrix/direct/npu_matrix_direct_array_engine.sv \
+		matrix/direct/npu_matrix_direct_array_controller.sv matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/direct/npu_matrix_direct_array_engine.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_direct_array_engine.sv
 	$(OBJ_ROOT)/matrix-direct-array-verilator/Vtb_npu_matrix_direct_array_engine \
 		$(DIRECT_ARRAY_PLUSARGS)
@@ -468,7 +468,7 @@ matrix-cache-credit:
 		matrix/array/npu_matrix_base_mul4x8.sv \
 		matrix/array/npu_matrix_segmented_adder64.sv \
 		matrix/array/npu_matrix_outer_pe.sv \
-		matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+		matrix/array/npu_matrix_parallel_pkg.sv matrix/array/npu_matrix_parallel_pe_bank.sv matrix/array/npu_matrix_time_multiplexed_array.sv matrix/array/npu_reconfigurable_matrix_vector_array.sv \
 		matrix/direct/npu_matrix_result_tile_store.sv \
   matrix/direct/npu_matrix_direct_array_datapath.sv \
 		tb/tb_npu_matrix_direct_cache_credit.sv; \
@@ -512,6 +512,7 @@ matrix-group-requant-exec:
 	mkdir -p $(OBJ_ROOT)/matrix-group-requant-exec
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_group_requant_engine \
 		-GL1_BASE_OFFSET=$(MATRIX_L1_BASE_OFFSET) \
+		-GPHYSICAL_PE_COUNT=$(MATRIX_PHYSICAL_PE_COUNT) \
 		--Mdir $(OBJ_ROOT)/matrix-group-requant-exec \
 		../npu_rtl_pkg.sv $(PKG) \
 		../control/frontend/npu_inline_desc_decode_pkg.sv \

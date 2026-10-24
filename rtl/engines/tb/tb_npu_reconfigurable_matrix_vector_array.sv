@@ -40,13 +40,14 @@ module tb_npu_reconfigurable_matrix_vector_array #(parameter int PHYSICAL_PE_COU
   logic [15:0] pe_enable;
   logic [16*48-1:0] accums;
   logic physical_step_active;
-  logic [4:0] physical_active_pe_count;
+  logic [7:0] physical_active_pe_count;
   logic pipeline_pending;
 
   longint signed expected [0:15];
   longint signed expected_context [0:15][0:15];
 
   npu_reconfigurable_matrix_vector_array #(.PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT)) dut (
+    .parallel_mode_i(1'b0),.parallel_i('0),.parallel_ready_o(),.parallel_o(),.parallel_result_ready_i(1'b1),
     .clk_i(clk),
     .reset_n(reset_n),
     .config_valid_i(config_valid),
@@ -83,6 +84,32 @@ module tb_npu_reconfigurable_matrix_vector_array #(parameter int PHYSICAL_PE_COU
     .physical_active_pe_count_o(physical_active_pe_count),
     .pipeline_pending_o(pipeline_pending)
   );
+
+  generate if(PHYSICAL_PE_COUNT<=16)begin:g_check_small
+    initial begin
+    if ($bits(dut.g_time_multiplexed.u_array.g_pe[0].u_pe.operand_a_i) != 64 ||
+        $bits(dut.g_time_multiplexed.u_array.g_pe[0].u_pe.operand_b_i) != 32 ||
+        $bits(dut.g_time_multiplexed.u_array.g_pe[0].u_pe.group_pair01_q) != 68 ||
+        $bits(dut.g_time_multiplexed.u_array.g_pe[0].u_pe.contribution_comb) != (PHYSICAL_PE_COUNT == 16 ? 64 : 48) ||
+        $bits(dut.g_time_multiplexed.u_array.g_pe[0].u_pe.active_contribution) != (PHYSICAL_PE_COUNT == 16 ? 64 : 48) ||
+        $bits(dut.g_time_multiplexed.u_array.g_pe[0].u_pe.lane_accum_sum) != (PHYSICAL_PE_COUNT == 16 ? 64 : 48) ||
+        $bits(dut.g_time_multiplexed.u_array.g_pe[0].u_pe.accum_o) != 48 ||
+        $bits(dut.accums_o) != 768)
+      $fatal(1, "Integrated Matrix shared-width contract changed");
+    end
+  end else begin:g_check_large
+    initial begin
+    if ($bits(dut.g_parallel.u_bank.g_plane[0].g_column[0].u_pe.operand_a_i) != 64 ||
+        $bits(dut.g_parallel.u_bank.g_plane[0].g_column[0].u_pe.operand_b_i) != 32 ||
+        $bits(dut.g_parallel.u_bank.g_plane[0].g_column[0].u_pe.group_pair01_q) != 68 ||
+        $bits(dut.g_parallel.u_bank.g_plane[0].g_column[0].u_pe.contribution_comb) != (PHYSICAL_PE_COUNT >= 16 ? 64 : 48) ||
+        $bits(dut.g_parallel.u_bank.g_plane[0].g_column[0].u_pe.active_contribution) != (PHYSICAL_PE_COUNT >= 16 ? 64 : 48) ||
+        $bits(dut.g_parallel.u_bank.g_plane[0].g_column[0].u_pe.lane_accum_sum) != (PHYSICAL_PE_COUNT >= 16 ? 64 : 48) ||
+        $bits(dut.g_parallel.u_bank.g_plane[0].g_column[0].u_pe.accum_o) != 48 ||
+        $bits(dut.accums_o) != 768)
+      $fatal(1, "Integrated Matrix shared-width contract changed");
+    end
+  end endgenerate
 
   always #5 clk = ~clk;
 
@@ -528,15 +555,6 @@ module tb_npu_reconfigurable_matrix_vector_array #(parameter int PHYSICAL_PE_COU
     pe_enable = 16'hffff;
     // 检查真实集成实例，不用 standalone PE 的 64-bit 默认加法器
     // 代替 Direct 阵列已折叠的 48-bit 累加状态和读出端口。
-    if ($bits(dut.g_pe[0].u_pe.operand_a_i) != 64 ||
-        $bits(dut.g_pe[0].u_pe.operand_b_i) != 32 ||
-        $bits(dut.g_pe[0].u_pe.group_pair01_q) != 68 ||
-        $bits(dut.g_pe[0].u_pe.contribution_comb) != (PHYSICAL_PE_COUNT == 16 ? 64 : 48) ||
-        $bits(dut.g_pe[0].u_pe.active_contribution) != (PHYSICAL_PE_COUNT == 16 ? 64 : 48) ||
-        $bits(dut.g_pe[0].u_pe.lane_accum_sum) != (PHYSICAL_PE_COUNT == 16 ? 64 : 48) ||
-        $bits(dut.g_pe[0].u_pe.accum_o) != 48 ||
-        $bits(dut.accums_o) != 768)
-      $fatal(1, "Integrated Matrix shared-width contract changed");
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 

@@ -129,7 +129,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/array/npu_matrix_base_mul4x8.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/array/npu_matrix_outer_pe.sv
-/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/array/npu_matrix_parallel_pkg.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/array/npu_matrix_parallel_pe_bank.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/array/npu_matrix_time_multiplexed_array.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/scalar/npu_matrix_scalar_local_psum_ram.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_carry_save_adder.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/scalar/npu_matrix_scalar_datapath.sv
@@ -149,7 +149,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_quant_output_pack.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_profile_store.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv
-/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv

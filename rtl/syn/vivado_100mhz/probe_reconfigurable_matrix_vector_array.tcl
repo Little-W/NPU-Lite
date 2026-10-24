@@ -21,7 +21,7 @@ set sources [list \
     $root/rtl/engines/matrix/array/npu_matrix_base_mul4x8.sv \
     $root/rtl/engines/matrix/array/npu_matrix_segmented_adder64.sv \
     $root/rtl/engines/matrix/array/npu_matrix_outer_pe.sv \
-    $root/rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
+    $root/rtl/engines/matrix/array/npu_matrix_parallel_pkg.sv $root/rtl/engines/matrix/array/npu_matrix_parallel_pe_bank.sv $root/rtl/engines/matrix/array/npu_matrix_time_multiplexed_array.sv $root/rtl/engines/matrix/array/npu_reconfigurable_matrix_vector_array.sv \
     $script_dir/reconfigurable_matrix_vector_array_probe.sv]
 
 set snapshots {}
