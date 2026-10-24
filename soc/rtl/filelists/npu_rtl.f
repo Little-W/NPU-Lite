@@ -160,7 +160,12 @@ rtl/engines/matrix/direct/npu_matrix_result_tile_store.sv
 rtl/engines/matrix/direct/npu_matrix_direct_array_datapath.sv
 rtl/engines/matrix/direct/npu_matrix_requant_pipeline.sv
 rtl/common/npu_signed_byte_sum_pipeline.sv
-rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
+rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv rtl/engines/matrix/tiles/npu_matrix_parallel_row_merge.sv
+rtl/engines/matrix/memory/npu_matrix_parallel_tile_buffer.sv
+rtl/engines/matrix/direct/npu_matrix_parallel_tile_decode.sv
+rtl/engines/matrix/direct/npu_matrix_parallel_tile_engine.sv
+rtl/engines/matrix/direct/npu_matrix_parallel_execution.sv
+rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
 rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv

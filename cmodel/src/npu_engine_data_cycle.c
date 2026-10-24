@@ -1244,7 +1244,9 @@ static void npu_engine_data_prepare_compute(
             if (mqr4->descriptor_version ==
                     NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
                 mqr4->descriptor_version ==
-                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE ||
+                mqr4->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH) {
                 physical_columns = npu_engine_data_ceil_div(
                     mqr4->tile_columns, NPU_REF_MATRIX_SCALE_LANES);
                 if (mqr4->phase == NPU_MATRIX_MQR4_PHASE_ACCUM) {
@@ -1288,6 +1290,10 @@ static void npu_engine_data_prepare_compute(
                     npu_engine_data_ceil_div(mqr4->n, 8u));
             }
             if (groups != 0u) {
+                if (mqr4->descriptor_version ==
+                        NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH) {
+                    groups = npu_engine_data_mul_limit(groups, mqr4->rows);
+                }
                 model->compute_stage = NPU_ENGINE_DATA_COMPUTE_ME;
                 model->compute_stage_remaining = groups;
                 model->compute_groups = groups;

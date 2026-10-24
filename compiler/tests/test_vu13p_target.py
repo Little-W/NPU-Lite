@@ -29,9 +29,31 @@ class Vu13pTargetTests(unittest.TestCase):
                 for task in matrices:
                     self.assertLess(task.descriptor['common']['src0']['addr'], 2 << 20)
                     self.assertEqual(task.planning['physical_pe_count'], pe)
-                    self.assertEqual(task.planning['active_pe_count'], min(pe, 16))
+                    self.assertEqual(task.planning['active_pe_count'], pe)
                     self.assertEqual(task.planning['base_multiplier_count'], pe * 8)
-                    self.assertEqual(task.planning['logical_macs_per_cycle'], min(pe, 16) * 8)
+                    self.assertEqual(task.planning['logical_macs_per_cycle'], pe * 8)
+
+    def test_shared_array_handles_prefill_rows_and_tails(self) -> None:
+        for rows in (2, 3, 4, 8, 16, 17):
+            with self.subTest(rows=rows):
+                document = {
+                    'schema_version': 1, 'model': {'name': 'prefill'},
+                    'inputs': [{'name': 'x', 'shape': [rows, 128], 'dtype': 'int8'}],
+                    'constants': [{'name': 'w', 'shape': [128, 16],
+                                   'dtype': 'int4', 'data': [1] * 2048}],
+                    'operators': [{'name': 'projection', 'type': 'MatMul',
+                                   'inputs': ['x', 'w'], 'outputs': ['y'],
+                                   'attributes': {'output_dtype': 'int32'}}],
+                    'outputs': ['y'],
+                }
+                result = compiler.compile_model_document(
+                    document, target=compiler.TargetConfig(matrix_physical_pes=128))
+                matrices = [t for t in result.tasks if t.opcode == 'DIRECT_GEMM']
+                self.assertEqual(len(matrices), (rows + 15) // 16)
+                for task in matrices:
+                    self.assertEqual(task.planning['active_pe_count'], 128)
+                    self.assertEqual(task.planning['logical_macs_per_cycle'], 1024)
+                    self.assertLessEqual(task.planning['m'], 16)
 
     def test_aref_uses_high_address_and_lref_rejects_truncation(self) -> None:
         tensor = {'addr': 0x180000, 'space': 'l1', 'dtype': 'int8'}

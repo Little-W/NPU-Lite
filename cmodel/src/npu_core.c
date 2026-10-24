@@ -1972,7 +1972,9 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
             if (desc->descriptor_version ==
                     NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
                 desc->descriptor_version ==
-                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE) {
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE ||
+                desc->descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH) {
                 uint64_t physical_columns = npu_ceil_div_u64(
                     desc->tile_columns, mqr4_scale_lanes);
 
@@ -2016,6 +2018,11 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                         9u);
                 } else {
                     engine_cycles = 1u;
+                }
+                if (desc->descriptor_version ==
+                        NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH) {
+                    engine_cycles = npu_timing_mul_limit(
+                        engine_cycles, desc->rows);
                 }
             } else {
             /*
@@ -2150,7 +2157,9 @@ npu_status_t npu_execute_task(npu_model_t *model,
             status = (slot->request.desc.matrix_mqr4.descriptor_version ==
                     NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
                 slot->request.desc.matrix_mqr4.descriptor_version ==
-                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE)
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE ||
+                slot->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH)
                 ? npu_matrix_mqr4_tiled_execute(
                     model, &slot->request.desc.matrix_mqr4,
                     &trace, &progress)

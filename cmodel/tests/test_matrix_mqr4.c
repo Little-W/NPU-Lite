@@ -827,6 +827,270 @@ static int mqr4_test_tiled_n17_matches_monolithic(
     return 0;
 }
 
+static int mqr4_test_batch_rows_match_independent_rows(void)
+{
+    npu_matrix_mqr4_desc_t golden;
+    npu_matrix_mqr4_desc_t batch;
+    npu_matrix_mqr4_trace_t trace;
+    npu_complex_desc_t dynamic = {0};
+    enum { BATCH_ROWS = 4 };
+    int16_t expected[BATCH_ROWS][QWEN25_MQR4_FIXTURE_N];
+    uint32_t row;
+    uint32_t group;
+    uint32_t column;
+    uint64_t progress;
+    uint64_t profile_bytes;
+    const uint32_t source_stride = QWEN25_MQR4_FIXTURE_K * 4u;
+    const uint32_t code_stride = (QWEN25_MQR4_FIXTURE_K + 7u) & ~7u;
+    const uint32_t output_stride =
+        (QWEN25_MQR4_FIXTURE_N * 2u + 7u) & ~7u;
+    const uint32_t shift_stride =
+        (QWEN25_MQR4_FIXTURE_N + 7u) & ~7u;
+    const uint32_t wide_stride =
+        QWEN25_MQR4_FIXTURE_N * NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES;
+    const uint32_t summary_stride = NPU_MATRIX_MQR4_SUMMARY_BYTES;
+
+    mqr4_test_build_fixture();
+    mqr4_test_put_u32(mqr4_test_ddr, MQR4_PROFILE_DDR + 20u, 0u);
+    golden = mqr4_test_desc();
+    golden.bias_addr = 0u;
+    golden.bias_region_bytes = 0u;
+    golden.source.region_bytes = source_stride;
+    for (row = 1u; row < BATCH_ROWS; row++) {
+        for (column = 0u; column < QWEN25_MQR4_FIXTURE_K; column++) {
+            mqr4_test_float_bits_t word;
+            word.bits = mqr4_test_get_u32(
+                mqr4_test_l1, MQR4_SOURCE_L1 + (uint64_t)column * 4u);
+            word.value *= (column % 2u == 0u ? 1.75f : -0.625f) * (float)row;
+            mqr4_test_put_u32(mqr4_test_l1,
+                MQR4_SOURCE_L1 + (uint64_t)row * source_stride +
+                    (uint64_t)column * 4u, word.bits);
+        }
+    }
+    for (row = 0u; row < BATCH_ROWS; row++) {
+        npu_matrix_mqr4_desc_t reference = golden;
+
+        reference.source.addr += (uint64_t)row * source_stride;
+        reference.output.addr = MQR4_OUTPUT_L1 + (uint64_t)row * output_stride;
+        reference.output.region_bytes = output_stride;
+        reference.rows = 1u;
+        TEST_CHECK_STATUS(
+            npu_matrix_mqr4_wide_dynamic_execute(
+                &mqr4_test_model, &reference, &trace, &progress),
+            NPU_STATUS_SUCCESS);
+        for (column = 0u; column < QWEN25_MQR4_FIXTURE_N; column++) {
+            expected[row][column] = (int16_t)mqr4_test_get_i16(
+                mqr4_test_l1, reference.output.addr + (uint64_t)column * 2u);
+        }
+    }
+
+    batch = golden;
+    batch.descriptor_version =
+        NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH;
+    batch.rows = BATCH_ROWS;
+    batch.source.region_bytes = (uint64_t)BATCH_ROWS * source_stride;
+    batch.activation_codes = test_tensor(
+        NPU_DTYPE_INT8, MQR4_ACTIVATION_L1,
+        (uint64_t)BATCH_ROWS * code_stride, (uint64_t)BATCH_ROWS * code_stride);
+    batch.weights = test_tensor(
+        NPU_DTYPE_INT4, MQR4_V2_WEIGHT_L1, 2u * 1024u, 2u * 1024u);
+    batch.output = test_tensor(
+        NPU_DTYPE_INT16, MQR4_V2_OUTPUT_L1,
+        (uint64_t)BATCH_ROWS * output_stride, (uint64_t)BATCH_ROWS * output_stride);
+    batch.common_shifts = test_tensor(
+        NPU_DTYPE_INT8, MQR4_V2_SHIFT_L1,
+        (uint64_t)BATCH_ROWS * shift_stride,
+        (uint64_t)BATCH_ROWS * shift_stride);
+    batch.wide_accumulators = test_tensor(
+        NPU_DTYPE_INT32, MQR4_V2_WIDE_L1,
+        (uint64_t)BATCH_ROWS * wide_stride, (uint64_t)BATCH_ROWS * wide_stride);
+    batch.profile_space = NPU_SPACE_L1;
+    batch.profile_addr = MQR4_V2_PROFILE_L1;
+    batch.bias_space = NPU_SPACE_L1;
+    batch.bias_addr = 0u;
+    batch.bias_region_bytes = 0u;
+    profile_bytes = NPU_MATRIX_MQR4_HEADER_BYTES +
+        2u * QWEN25_MQR4_FIXTURE_N * NPU_MATRIX_MQR4_ENTRY_BYTES;
+    batch.profile_region_bytes = profile_bytes;
+    batch.state = test_tensor(
+        NPU_DTYPE_INT8, MQR4_V2_STATE_L1,
+        (uint64_t)BATCH_ROWS * NPU_MATRIX_MQR4_STATE_BYTES,
+        (uint64_t)BATCH_ROWS * NPU_MATRIX_MQR4_STATE_BYTES);
+    batch.summaries = test_tensor(
+        NPU_DTYPE_INT32, MQR4_V2_SUMMARY_L1,
+        (uint64_t)BATCH_ROWS * summary_stride, (uint64_t)BATCH_ROWS * summary_stride);
+    batch.output_scale_space = NPU_SPACE_L1;
+    batch.output_scale_addr = MQR4_V2_SCALE_L1;
+    batch.output_scale_region_bytes = BATCH_ROWS * 4u;
+    batch.tile_column_base = 0u;
+    batch.tile_columns = QWEN25_MQR4_FIXTURE_N;
+    batch.total_tiles = 1u;
+
+    (void)memcpy(&mqr4_test_l1[MQR4_V2_WEIGHT_L1],
+                 &mqr4_test_ddr[MQR4_WEIGHT_DDR], 2u * 1024u);
+    test_clear_bytes(&mqr4_test_l1[MQR4_V2_PROFILE_L1], profile_bytes);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1,
+                      NPU_MATRIX_MQR4_MAGIC);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 4u,
+                      NPU_MATRIX_MQR4_FIXED_PROFILE_VERSION);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 8u,
+                      NPU_MATRIX_MQR4_GROUP_SIZE);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 12u, 2u);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 16u,
+                      QWEN25_MQR4_FIXTURE_N);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 20u, 0u);
+    mqr4_test_put_u32(mqr4_test_l1, MQR4_V2_PROFILE_L1 + 28u,
+                      NPU_MATRIX_MQR4_ENTRY_BYTES);
+    for (group = 0u; group < 2u; group++) {
+        for (column = 0u; column < QWEN25_MQR4_FIXTURE_N; column++) {
+            uint64_t source_entry = MQR4_PROFILE_DDR +
+                NPU_MATRIX_MQR4_HEADER_BYTES +
+                ((uint64_t)group * QWEN25_MQR4_FIXTURE_N + column) *
+                    NPU_MATRIX_MQR4_ENTRY_BYTES;
+            uint64_t target_entry = MQR4_V2_PROFILE_L1 +
+                NPU_MATRIX_MQR4_HEADER_BYTES +
+                ((uint64_t)group * QWEN25_MQR4_FIXTURE_N + column) *
+                    NPU_MATRIX_MQR4_ENTRY_BYTES;
+            mqr4_test_float_bits_t scale;
+            int32_t multiplier;
+            uint8_t shift;
+
+            scale.bits = mqr4_test_get_u32(mqr4_test_ddr, source_entry);
+            mqr4_test_fixed_point(scale.value, &multiplier, &shift);
+            mqr4_test_put_u32(
+                mqr4_test_l1, target_entry, (uint32_t)multiplier);
+            mqr4_test_l1[target_entry + 4u] = shift;
+            mqr4_test_l1[target_entry + 5u] =
+                mqr4_test_ddr[source_entry + 4u];
+        }
+    }
+
+    for (row = 0u; row < BATCH_ROWS; row++) {
+        uint64_t state_addr = batch.state.addr +
+            (uint64_t)row * NPU_MATRIX_MQR4_STATE_BYTES;
+        npu_tensor_t state = batch.state;
+
+        state.addr = state_addr;
+        state.region_bytes = NPU_MATRIX_MQR4_STATE_BYTES;
+        mqr4_test_put_u32(
+            mqr4_test_l1, state_addr, NPU_MATRIX_MQR4_STATE_MAGIC);
+        mqr4_test_put_u32(
+            mqr4_test_l1, state_addr + 4u,
+            NPU_MATRIX_MQR4_DESC_VERSION_TILED);
+        mqr4_test_put_u32(mqr4_test_l1, state_addr + 8u, 0u);
+        mqr4_test_put_u32(mqr4_test_l1, state_addr + 12u, 1u);
+        mqr4_test_put_u32(
+            mqr4_test_l1, state_addr + 20u,
+            QWEN25_MQR4_FIXTURE_CLIPPING_BITS);
+        dynamic.rows = 1u;
+        dynamic.length = QWEN25_MQR4_FIXTURE_K;
+        dynamic.valid_length = QWEN25_MQR4_FIXTURE_K;
+        dynamic.function = NPU_FUNC_DYNAMIC_A8;
+        dynamic.round_mode = NPU_ROUND_NEAREST_EVEN;
+        dynamic.overflow_mode = NPU_OVERFLOW_SATURATE;
+        dynamic.src0 = batch.source;
+        dynamic.src0.addr += (uint64_t)row * source_stride;
+        dynamic.src0.region_bytes = source_stride;
+        dynamic.src1 = state;
+        dynamic.dst = batch.activation_codes;
+        dynamic.dst.addr += (uint64_t)row * code_stride;
+        dynamic.dst.region_bytes = code_stride;
+        TEST_CHECK_STATUS(
+            npu_complex_execute(
+                &mqr4_test_model, NPU_COMPLEX_DYNAMIC_A8,
+                &dynamic, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == QWEN25_MQR4_FIXTURE_K);
+    }
+
+    batch.phase = NPU_MATRIX_MQR4_PHASE_ACCUM;
+    batch.first_tile = 1u;
+    batch.last_tile = 1u;
+    batch.output.region_bytes = 128u;
+    batch.common_shifts.region_bytes = BATCH_ROWS * shift_stride;
+    batch.wide_accumulators.region_bytes = BATCH_ROWS * wide_stride;
+    TEST_CHECK_STATUS(
+        npu_matrix_mqr4_tiled_execute(
+            &mqr4_test_model, &batch, &trace, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == BATCH_ROWS * QWEN25_MQR4_FIXTURE_N);
+
+    batch.phase = NPU_MATRIX_MQR4_PHASE_REDUCE;
+    batch.first_tile = 1u;
+    batch.last_tile = 1u;
+    TEST_CHECK_STATUS(
+        npu_matrix_mqr4_tiled_execute(
+            &mqr4_test_model, &batch, &trace, &progress),
+        NPU_STATUS_SUCCESS);
+    batch.phase = NPU_MATRIX_MQR4_PHASE_FINAL;
+    batch.first_tile = 1u;
+    batch.last_tile = 1u;
+    batch.output.region_bytes = (uint64_t)BATCH_ROWS * output_stride;
+    TEST_CHECK_STATUS(
+        npu_matrix_mqr4_tiled_execute(
+            &mqr4_test_model, &batch, &trace, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == BATCH_ROWS * QWEN25_MQR4_FIXTURE_N);
+    for (row = 0u; row < BATCH_ROWS; row++) {
+        for (column = 0u; column < QWEN25_MQR4_FIXTURE_N; column++) {
+            TEST_CHECK(mqr4_test_get_i16(
+                mqr4_test_l1, batch.output.addr +
+                    (uint64_t)row * output_stride + (uint64_t)column * 2u) ==
+                expected[row][column]);
+        }
+    }
+    /* A descriptor points at tile-local column 16, not the start of N=19.
+     * Preserve the preceding test's exact raw values and row scales while
+     * changing row strides, so a whole-row region check cannot pass by luck. */
+    {
+        npu_matrix_mqr4_desc_t tail = batch;
+        const uint32_t tail_wide = 0x51000u, tail_shift = 0x52000u;
+        const uint32_t tail_output = 0x53000u, tail_state = 0x50000u;
+        tail.n = 19u;
+        tail.tile_column_base = 16u;
+        tail.total_tiles = 2u;
+        tail.first_tile = 0u;
+        tail.last_tile = 1u;
+        tail.wide_accumulators.addr = tail_wide;
+        tail.wide_accumulators.region_bytes = 480u;
+        tail.common_shifts.addr = tail_shift;
+        tail.common_shifts.region_bytes = 75u;
+        tail.output.addr = tail_output;
+        tail.output.region_bytes = 126u;
+        tail.state.addr = tail_state;
+        tail.summaries.addr = 0x54000u;
+        tail.summaries.region_bytes = BATCH_ROWS * 64u;
+        (void)memset(mqr4_test_l1 + tail_output, 0xa5, 160u);
+        for (row = 0u; row < BATCH_ROWS; row++) {
+            (void)memcpy(mqr4_test_l1 + tail_state + row * 64u,
+                         mqr4_test_l1 + batch.state.addr + row * 64u, 64u);
+            mqr4_test_put_u32(mqr4_test_l1, tail_state + row * 64u + 12u, 2u);
+            mqr4_test_put_u32(mqr4_test_l1, tail_state + row * 64u + 48u, 2u);
+            mqr4_test_put_u32(mqr4_test_l1, tail_state + row * 64u + 52u, 2u);
+            mqr4_test_put_u32(mqr4_test_l1, tail_state + row * 64u + 56u, 1u);
+            (void)memcpy(mqr4_test_l1 + tail_wide + row * 152u,
+                         mqr4_test_l1 + batch.wide_accumulators.addr + row * wide_stride,
+                         QWEN25_MQR4_FIXTURE_N * 8u);
+            (void)memcpy(mqr4_test_l1 + tail_shift + row * 24u,
+                         mqr4_test_l1 + batch.common_shifts.addr + row * shift_stride,
+                         QWEN25_MQR4_FIXTURE_N);
+        }
+        tail.wide_accumulators.region_bytes--;
+        TEST_CHECK_STATUS(npu_matrix_mqr4_tiled_execute(
+            &mqr4_test_model, &tail, &trace, &progress), NPU_STATUS_BAD_DESC);
+        tail.wide_accumulators.region_bytes++;
+        TEST_CHECK_STATUS(npu_matrix_mqr4_tiled_execute(
+            &mqr4_test_model, &tail, &trace, &progress), NPU_STATUS_SUCCESS);
+        for (row = 0u; row < BATCH_ROWS; row++) {
+            for (column = 0u; column < QWEN25_MQR4_FIXTURE_N; column++)
+                TEST_CHECK(mqr4_test_get_i16(mqr4_test_l1,
+                    tail_output + row * 40u + column * 2u) == expected[row][column]);
+            TEST_CHECK(mqr4_test_l1[tail_output + row * 40u + 6u] == 0xa5u);
+        }
+    }
+    return 0;
+}
+
 static npu_matrix_mqr4_desc_t mqr4_test_desc(void)
 {
     npu_matrix_mqr4_desc_t desc = {0};
@@ -1611,6 +1875,9 @@ int test_matrix_mqr4(void)
         }
     }
     line = mqr4_test_tiled_n17_matches_monolithic(0u, 1u);
+    if (line != 0) return line;
+
+    line = mqr4_test_batch_rows_match_independent_rows();
     if (line != 0) return line;
 
     /* 128-PE/8-PV只改变执行组织；复用同一CPU v11数值golden和N17尾列门禁。 */

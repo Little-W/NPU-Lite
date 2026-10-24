@@ -62,6 +62,7 @@ MQR4_V2_SUMMARY_BYTES = 32
 # single-bank descriptors, while newly compiled graphs select ping-pong mode.
 MQR4_V2_DIRECT_SCRATCH_BYTES = 128
 MQR4_TILED_DESC_VERSION = 3
+MQR4_BATCH_DESC_VERSION = 4
 MQR4_TILED_WIDE_BYTES = 8
 
 
@@ -312,8 +313,10 @@ def build_mqr4_v2_tiled_document(
     output_l1_alt: int | None = None,
     final_output_l1: int | None = None,
     profile_entry_bytes: int = MQR4_V2_ENTRY_BYTES,
+    batch_rows: int = 1,
+    panel_batch_tiles: int = 1,
 ) -> dict[str, Any]:
-    """Create an assembler-ready, explicit-DMA MQR4 v2 M=1 graph.
+    """Create an assembler-ready, explicit-DMA MQR4 Linear graph.
 
     The graph stages every Matrix boundary tensor in L1, runs external
     Complex DYNAMIC_A8, then ACCUM tiles, one REDUCE, FINAL tiles, and an
@@ -324,16 +327,31 @@ def build_mqr4_v2_tiled_document(
     layout lets DMA and Complex consume up to 256 columns per command without
     changing the Matrix descriptor ABI.
     Wide accumulators and common shifts stay resident
-    in L1 for the whole Linear whenever the complete arrays fit.  Very wide
+    in L1 for the whole Linear whenever the complete arrays fit. ``batch_rows``
+    optionally emits the bounded v4 form, sharing panels across 2..4 rows
+    while keeping row-local quantization state and accumulators. Very wide
     outputs such as LM-head retain the tile-local DDR spill fallback through
-    ``wide_spill_ddr`` and ``shift_spill_ddr``.  No CPU summary reduction is
-    represented.
+    ``wide_spill_ddr`` and ``shift_spill_ddr`` in single-row mode. Batch mode
+    requires a resident wide working set and contiguous final-output buffer.
+    No CPU summary reduction is represented.
     """
 
     if not name or k < 256 or k > 4864 or k % MQR4_V2_GROUP_SIZE:
         raise QuantizationContractError("MQR4 v2 requires a name and K=256..4864 divisible by 128")
     if n <= 0:
         raise QuantizationContractError("MQR4 v2 N must be positive")
+    if (isinstance(batch_rows, bool) or not isinstance(batch_rows, int)
+            or not 1 <= batch_rows <= 4):
+        raise QuantizationContractError("MQR4 batch_rows must be in 1..4")
+    if (isinstance(panel_batch_tiles, bool)
+            or not isinstance(panel_batch_tiles, int)
+            or not 1 <= panel_batch_tiles <= 16):
+        raise QuantizationContractError(
+            "MQR4 panel_batch_tiles must be in 1..16"
+        )
+    batch_mode = batch_rows > 1
+    if batch_mode and n % 8:
+        raise QuantizationContractError("MQR4 batch mode requires N divisible by eight for row-aligned shifts")
     if profile_entry_bytes not in (MQR4_V2_ENTRY_BYTES, MQR4_V3_ENTRY_BYTES):
         raise QuantizationContractError("MQR4 profile entry must be 4 or 8 bytes")
     if final_output_l1 is not None and (
@@ -341,7 +359,7 @@ def build_mqr4_v2_tiled_document(
         or not isinstance(final_output_l1, int)
         or final_output_l1 < 0
         or final_output_l1 & 0xf
-        or final_output_l1 + n * 2 > (1 << 20)
+        or final_output_l1 + n * batch_rows * 2 > (1 << 20)
     ):
         raise QuantizationContractError(
             "MQR4 contiguous FINAL output must be 16-byte aligned inside 1 MiB L1"
@@ -365,11 +383,46 @@ def build_mqr4_v2_tiled_document(
     if not capacity["fits_one_mib"]:
         raise QuantizationContractError("MQR4 v2 tile-local working set exceeds 1 MiB L1")
     resident_wide = capacity["resident_fits_one_mib"] != 0
+    if batch_mode and not resident_wide:
+        raise QuantizationContractError(
+            "MQR4 batch mode requires resident wide accumulators in L1"
+        )
+    if batch_mode and final_output_l1 is None:
+        raise QuantizationContractError(
+            "MQR4 batch mode requires contiguous final_output_l1"
+        )
     if (weight_l1_alt is None) != (profile_l1_alt is None):
         raise QuantizationContractError(
             "MQR4 v2 weight/profile alternate buffers must be configured together"
         )
     double_buffer = weight_l1_alt is not None
+    if panel_batch_tiles > 1 and not double_buffer:
+        raise QuantizationContractError(
+            "MQR4 grouped panel prefetch requires two L1 panel banks"
+        )
+    if panel_batch_tiles > 1:
+        bank_tiles = min(panel_batch_tiles, tiles)
+        weight_span = bank_tiles * groups * 1024
+        profile_span = sum(profile_tile_bytes[:bank_tiles])
+        bank_ranges = [
+            (int(weight_l1), int(weight_l1) + weight_span, "weight[0]"),
+            (int(weight_l1_alt), int(weight_l1_alt) + weight_span,
+             "weight[1]"),
+            (int(profile_l1), int(profile_l1) + profile_span, "profile[0]"),
+            (int(profile_l1_alt), int(profile_l1_alt) + profile_span,
+             "profile[1]"),
+        ]
+        for start, stop, label in bank_ranges:
+            if start < 0 or start & 0xF or stop > (1 << 20):
+                raise QuantizationContractError(
+                    f"MQR4 grouped {label} panel buffer is outside aligned 1 MiB L1"
+                )
+        for index, (start, stop, label) in enumerate(bank_ranges):
+            for other_start, other_stop, other_label in bank_ranges[:index]:
+                if start < other_stop and stop > other_start:
+                    raise QuantizationContractError(
+                        f"MQR4 grouped L1 buffers overlap: {other_label} and {label}"
+                    )
     tensors: dict[str, dict[str, Any]] = {}
 
     def tensor(key: str, address: int, space: str, dtype: str, size: int) -> None:
@@ -379,25 +432,41 @@ def build_mqr4_v2_tiled_document(
     # Byte aliases make DMA counts unambiguous while Matrix consumes the
     # same addresses with their architectural dtypes.
     for suffix, ddr, l1, size in (
-        ("source", source_ddr, source_l1, k * 4),
-        ("state", state_ddr, state_l1, MQR4_V2_STATE_BYTES),
+        ("source", source_ddr, source_l1, k * 4 * batch_rows),
+        ("state", state_ddr, state_l1, MQR4_V2_STATE_BYTES * batch_rows),
     ):
         tensor(f"{suffix}_ddr_bytes", ddr, "ddr", "int8", size)
         tensor(f"{suffix}_l1_bytes", l1, "l1", "int8", size)
-    tensor("source", source_l1, "l1", "int32", k * 4)
-    tensor("state", state_l1, "l1", "int8", MQR4_V2_STATE_BYTES)
-    tensor("codes", codes_l1, "l1", "int8", k)
-    tensor("summaries", summaries_l1, "l1", "int32", tiles * MQR4_V2_SUMMARY_BYTES)
-    tensor("output_scale", output_scale_l1, "l1", "int32", 4)
+    tensor("source", source_l1, "l1", "int32", k * 4 * batch_rows)
+    tensor("state", state_l1, "l1", "int8", MQR4_V2_STATE_BYTES * batch_rows)
+    tensor("codes", codes_l1, "l1", "int8", k * batch_rows)
+    tensor("summaries", summaries_l1, "l1", "int32",
+           tiles * MQR4_V2_SUMMARY_BYTES * batch_rows)
+    tensor("output_scale", output_scale_l1, "l1", "int32", 4 * batch_rows)
+    batch_descriptor_index = batch_rows if batch_mode else 1
     for tile in range(tiles):
         columns = min(16, n - tile * 16)
         base = tile * 16
-        tile_weight_l1 = (
-            int(weight_l1_alt) if double_buffer and tile & 1 else weight_l1
-        )
-        tile_profile_l1 = (
-            int(profile_l1_alt) if double_buffer and tile & 1 else profile_l1
-        )
+        if panel_batch_tiles > 1:
+            bank = (tile // panel_batch_tiles) & 1
+            tile_weight_l1 = (
+                int(weight_l1_alt) if bank else int(weight_l1)
+            ) + (tile % panel_batch_tiles) * groups * 1024
+            profile_bank_base = (
+                int(profile_l1_alt) if bank else int(profile_l1)
+            )
+            batch_start = tile - (tile % panel_batch_tiles)
+            tile_profile_l1 = profile_bank_base + sum(
+                profile_tile_bytes[index]
+                for index in range(batch_start, tile)
+            )
+        else:
+            tile_weight_l1 = (
+                int(weight_l1_alt) if double_buffer and tile & 1 else weight_l1
+            )
+            tile_profile_l1 = (
+                int(profile_l1_alt) if double_buffer and tile & 1 else profile_l1
+            )
         tensor(f"weight_ddr_{tile}_bytes", weight_ddr + tile * groups * 1024,
                "ddr", "int8", groups * 1024)
         tensor(f"weight_l1_{tile}_bytes", tile_weight_l1,
@@ -414,9 +483,10 @@ def build_mqr4_v2_tiled_document(
                         if resident_wide else wide_l1)
         tile_shifts_l1 = shifts_l1 + base if resident_wide else shifts_l1
         tensor(f"wide_{tile}", tile_wide_l1,
-               "l1", "int32", columns * MQR4_TILED_WIDE_BYTES)
+               "l1", "int32", columns * MQR4_TILED_WIDE_BYTES +
+               (batch_rows - 1) * n * MQR4_TILED_WIDE_BYTES)
         tensor(f"shifts_{tile}", tile_shifts_l1,
-               "l1", "int8", columns)
+               "l1", "int8", columns + (batch_rows - 1) * n)
         if not resident_wide:
             tensor(f"wide_l1_{tile}_bytes", wide_l1,
                    "l1", "int8", columns * MQR4_TILED_WIDE_BYTES)
@@ -439,16 +509,18 @@ def build_mqr4_v2_tiled_document(
         )
         if final_output_l1 is not None:
             tensor(f"final_output_{tile}", tile_final_l1, "l1", "int16",
-                   columns * 2)
+                   columns * 2 + (batch_rows - 1) * n * 2)
         tensor(f"output_l1_{tile}_bytes", tile_final_l1, "l1", "int8",
-               columns * 2 if final_output_l1 is not None
+               (columns * 2 + (batch_rows - 1) * n * 2)
+               if final_output_l1 is not None
                else MQR4_V2_DIRECT_SCRATCH_BYTES)
         tensor(f"output_ddr_{tile}_bytes", output_ddr + base * 2,
                "ddr", "int8", columns * 2)
 
     operations: list[dict[str, Any]] = []
     previous_dma: str | None = None
-    for suffix, size in (("source", k * 4), ("state", 64)):
+    for suffix, size in (("source", k * 4 * batch_rows),
+                         ("state", MQR4_V2_STATE_BYTES * batch_rows)):
         operation: dict[str, Any] = {
             "name": f"{name}_dma_{suffix}", "engine": "dma", "opcode": "COPY_1D",
             "fields": {"common": {"src0": f"{suffix}_ddr_bytes",
@@ -459,15 +531,81 @@ def build_mqr4_v2_tiled_document(
             operation["depends_on"] = [previous_dma]
         operations.append(operation)
         previous_dma = operation["name"]
-    operations.append({
-        "name": f"{name}_dynamic_a8", "engine": "complex", "opcode": "DYNAMIC_A8",
-        "depends_on": [f"{name}_dma_state"],
-        "fields": {"common": {"src0": "source", "src1": "state", "dst": "codes"},
-                   "complex": {"descriptor_addr": descriptor_ddr,
-                               "rows": 1, "length": k}},
-    })
-    previous = f"{name}_dynamic_a8"
+    dynamic_rows = range(batch_rows) if batch_mode else range(1)
+    previous_dynamic = f"{name}_dma_state"
+    for row in dynamic_rows:
+        if batch_mode:
+            tensor(f"source_row_{row}", source_l1 + row * k * 4,
+                   "l1", "int32", k * 4)
+            tensor(f"state_row_{row}", state_l1 + row * MQR4_V2_STATE_BYTES,
+                   "l1", "int8", MQR4_V2_STATE_BYTES)
+            tensor(f"codes_row_{row}", codes_l1 + row * k,
+                   "l1", "int8", k)
+        source_name = f"source_row_{row}" if batch_mode else "source"
+        state_name = f"state_row_{row}" if batch_mode else "state"
+        codes_name = f"codes_row_{row}" if batch_mode else "codes"
+        dynamic_name = (f"{name}_dynamic_a8_{row}" if batch_mode
+                        else f"{name}_dynamic_a8")
+        operations.append({
+            "name": dynamic_name, "engine": "complex", "opcode": "DYNAMIC_A8",
+            "depends_on": [previous_dynamic],
+            "fields": {"common": {"src0": source_name, "src1": state_name,
+                                    "dst": codes_name},
+                       "complex": {"descriptor_addr": descriptor_ddr + 256 * row,
+                                   "rows": 1, "length": k}},
+        })
+        previous_dynamic = dynamic_name
+    previous = previous_dynamic
     buffer_consumer: list[str | None] = [None, None]
+
+    def append_panel_batch_dma(batch_index: int, dependencies: list[str]) -> str:
+        batch_start = batch_index * panel_batch_tiles
+        batch_stop = min(tiles, batch_start + panel_batch_tiles)
+        bank = batch_index & 1
+        panel_count = batch_stop - batch_start
+        weight_count = panel_count * groups * 1024
+        profile_count = sum(profile_tile_bytes[batch_start:batch_stop])
+        weight_bank = int(weight_l1_alt) if bank else int(weight_l1)
+        profile_bank = int(profile_l1_alt) if bank else int(profile_l1)
+        weight_name = f"weight_ddr_batch_{batch_index}_bytes"
+        weight_l1_name = f"weight_l1_batch_{batch_index}_bytes"
+        profile_name = f"profile_ddr_batch_{batch_index}_bytes"
+        profile_l1_name = f"profile_l1_batch_{batch_index}_bytes"
+        tensor(weight_name,
+               weight_ddr + batch_start * groups * 1024,
+               "ddr", "int8", weight_count)
+        tensor(weight_l1_name, weight_bank, "l1", "int8", weight_count)
+        tensor(profile_name,
+               profile_ddr + profile_offsets[batch_start],
+               "ddr", "int8", profile_count)
+        tensor(profile_l1_name, profile_bank, "l1", "int8", profile_count)
+        weight_op = {
+            "name": f"{name}_dma_weight_batch_{batch_index}",
+            "engine": "dma", "opcode": "COPY_1D",
+            "depends_on": list(dependencies),
+            "fields": {"common": {"src0": weight_name,
+                                    "dst": weight_l1_name},
+                       "dma": {"shape": [weight_count],
+                               "count": weight_count}},
+        }
+        profile_op = {
+            "name": f"{name}_dma_profile_batch_{batch_index}",
+            "engine": "dma", "opcode": "COPY_1D",
+            "depends_on": [weight_op["name"]],
+            "fields": {"common": {"src0": profile_name,
+                                    "dst": profile_l1_name},
+                       "dma": {"shape": [profile_count],
+                               "count": profile_count}},
+        }
+        operations.extend((weight_op, profile_op))
+        return profile_op["name"]
+
+    panel_batch_ready: dict[int, str] = {}
+    if panel_batch_tiles > 1:
+        panel_batch_ready[0] = append_panel_batch_dma(
+            0, [f"{name}_dma_state"]
+        )
+
     def matrix_phase(phase_name: str, tile: int, descriptor_index: int,
                      depends: list[str]) -> dict[str, Any]:
         base = tile * 16
@@ -482,10 +620,14 @@ def build_mqr4_v2_tiled_document(
             "src2": f"profile_{tile}", "dst": destination,
             "aux0": "codes", "aux1": f"wide_{tile}",
         }
-        continuation = phase_name in ("accum", "final") and tile != 0
-        inline_first = phase_name in ("reduce", "final") and tile == 0
+        continuation = (not batch_mode and
+                        phase_name in ("accum", "final") and tile != 0)
+        inline_first = (not batch_mode and
+                        phase_name in ("reduce", "final") and tile == 0)
         matrix_fields = {
-            "descriptor_version": MQR4_TILED_DESC_VERSION,
+            "descriptor_version": (MQR4_BATCH_DESC_VERSION if batch_mode
+                                    else MQR4_TILED_DESC_VERSION),
+            "rows": batch_rows,
             "n": n, "k": k, "phase": phase_name,
             "profile_entry_bytes": profile_entry_bytes,
             "tile_column_base": base, "tile_columns": columns,
@@ -509,41 +651,77 @@ def build_mqr4_v2_tiled_document(
             "fields": {"common": dict(matrix_common), "matrix": matrix_fields},
         }
 
+    batch_descriptor_index = 1 + batch_rows if batch_mode else 1
     for tile in range(tiles):
         columns = min(16, n - tile * 16)
         buffer_index = tile & 1
-        for suffix, count in (("weight", groups * 1024),
-                              ("profile", profile_tile_bytes[tile])):
-            if double_buffer and suffix == "weight":
+        if panel_batch_tiles > 1:
+            batch_index = tile // panel_batch_tiles
+            batch_start = batch_index * panel_batch_tiles
+            if (tile == batch_start + 1
+                    and batch_index + 1 < (tiles + panel_batch_tiles - 1)
+                    // panel_batch_tiles):
+                next_batch = batch_index + 1
+                next_bank = next_batch & 1
+                dma_dependencies = [
+                    buffer_consumer[next_bank]
+                    or f"{name}_dma_state"
+                ]
+                panel_batch_ready[next_batch] = append_panel_batch_dma(
+                    next_batch, dma_dependencies
+                )
+        else:
+            for suffix, count in (("weight", groups * 1024),
+                                  ("profile", profile_tile_bytes[tile])):
+                if double_buffer and suffix == "weight":
                 # Both panel banks become available with the state image.  A
                 # bank may be refilled only after Matrix has consumed tile-2.
                 # Placing tile+1 DMA after tile Matrix in command order lets
                 # the independent DMA and Matrix engines run concurrently.
-                dma_dependencies = [
-                    buffer_consumer[buffer_index]
-                    or f"{name}_dma_state"
-                ]
-            else:
-                dma_dependencies = [previous]
-            op = {
-                "name": f"{name}_dma_{suffix}_{tile}", "engine": "dma",
-                "opcode": "COPY_1D", "depends_on": dma_dependencies,
-                "fields": {"common": {
-                    "src0": f"{suffix}_ddr_{tile}_bytes",
-                    "dst": f"{suffix}_l1_{tile}_bytes"},
-                    "dma": {"shape": [count], "count": count}},
-            }
-            operations.append(op)
-            previous = op["name"]
-        operations.append(matrix_phase("accum", tile, 1, [previous]))
-        if double_buffer:
+                    dma_dependencies = [
+                        buffer_consumer[buffer_index]
+                        or f"{name}_dma_state"
+                    ]
+                else:
+                    dma_dependencies = [previous]
+                op = {
+                    "name": f"{name}_dma_{suffix}_{tile}", "engine": "dma",
+                    "opcode": "COPY_1D", "depends_on": dma_dependencies,
+                    "fields": {"common": {
+                        "src0": f"{suffix}_ddr_{tile}_bytes",
+                        "dst": f"{suffix}_l1_{tile}_bytes"},
+                        "dma": {"shape": [count], "count": count}},
+                }
+                operations.append(op)
+                previous = op["name"]
+        accum = matrix_phase(
+            "accum", tile,
+            batch_descriptor_index if batch_mode else 1,
+            [previous],
+        )
+        operations.append(accum)
+        batch_descriptor_index += int(batch_mode)
+        if panel_batch_tiles > 1:
+            matrix_dependencies = (
+                [previous_dynamic] if tile == 0
+                else [f"{name}_accum_{tile - 1}"]
+            )
+            if tile % panel_batch_tiles == 0:
+                matrix_dependencies.append(panel_batch_ready[batch_index])
+            accum["depends_on"] = matrix_dependencies
+        elif double_buffer:
             matrix_dependencies = [previous]
             if tile == 0:
-                matrix_dependencies.append(f"{name}_dynamic_a8")
+                matrix_dependencies.append(previous_dynamic)
             else:
                 matrix_dependencies.append(f"{name}_accum_{tile - 1}")
             operations[-1]["depends_on"] = matrix_dependencies
             buffer_consumer[buffer_index] = f"{name}_accum_{tile}"
+        if (panel_batch_tiles > 1
+                and (tile + 1) % panel_batch_tiles == 0):
+            buffer_consumer[(tile // panel_batch_tiles) & 1] = (
+                f"{name}_accum_{tile}"
+            )
         previous = f"{name}_accum_{tile}"
         if not resident_wide:
             for suffix, count in (
@@ -561,8 +739,11 @@ def build_mqr4_v2_tiled_document(
                 operations.append(op)
                 previous = op["name"]
     reduce_op = matrix_phase(
-        "reduce", 0, 2, [previous]
+        "reduce", 0,
+        batch_descriptor_index if batch_mode else 2,
+        [previous],
     )
+    batch_descriptor_index += int(batch_mode)
     reduce_op["fields"]["matrix"]["first_tile"] = True
     reduce_op["fields"]["matrix"]["last_tile"] = True
     operations.append(reduce_op)
@@ -597,9 +778,14 @@ def build_mqr4_v2_tiled_document(
         if overlap_final_dma and final_output_l1 is None and tile >= 2:
             final_dependencies.append(f"{name}_dma_output_{tile - 2}")
         operations.append(matrix_phase(
-            "final", tile, 3, final_dependencies,
+            "final", tile,
+            batch_descriptor_index if batch_mode else 3,
+            final_dependencies,
         ))
+        batch_descriptor_index += int(batch_mode)
         previous = f"{name}_final_{tile}"
+        if batch_mode:
+            continue
         output_bytes = columns * 2
         operations.append({
             "name": f"{name}_dma_output_{tile}", "engine": "dma",
@@ -614,6 +800,20 @@ def build_mqr4_v2_tiled_document(
         })
         if not overlap_final_dma:
             previous = f"{name}_dma_output_{tile}"
+    if batch_mode:
+        output_bytes = n * batch_rows * 2
+        tensor("batch_output_l1_bytes", int(final_output_l1), "l1", "int8",
+               output_bytes)
+        tensor("batch_output_ddr_bytes", output_ddr, "ddr", "int8",
+               output_bytes)
+        operations.append({
+            "name": f"{name}_dma_output_batch", "engine": "dma",
+            "opcode": "COPY_1D", "depends_on": [previous],
+            "fields": {"common": {
+                "src0": "batch_output_l1_bytes",
+                "dst": "batch_output_ddr_bytes"},
+                "dma": {"shape": [output_bytes], "count": output_bytes}},
+        })
     return {"schema_version": 1, "target": {"axi_addr_bits": 40},
             "tensors": tensors, "operations": operations}
 

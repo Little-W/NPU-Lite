@@ -77,8 +77,9 @@ DDR 带宽或消除重读取。10 token/s 必须按完整 UART 输出时间单�
 ## 参考实现与物理核验边界
 
 CModel的`matrix_physical_pes`允许4/8/16/128，`online_pv_lanes`允许4/8。新增硬件
-没有改变数学定义，CPU量化golden仍适用；周期模型不能简单按PE数缩放。传统十六列命令在
-128PE配置中使用plane0，不能把`16/128`截断为零，group controller与内存访问也不能删去。
+没有改变数学定义，CPU量化golden仍适用；周期模型不能简单按PE数缩放。普通Direct的新宽入口
+在M/K两个方向分配八个plane；未接入该入口的特殊分组/量化命令仍复用plane0。旧物理分期参数
+不能把`16/128`截断为零，group controller与内存访问也不能删去。
 
 Matrix OOC入口的第六个可选参数选择物理PE数；Complex OOC使用环境变量
 `NPU_COMPLEX_ONLINE_LANES=8`。带父寄存上下文的物理核验同时驱动新宽读口的独立FF、
@@ -103,9 +104,9 @@ Profile退休逻辑独立为无额外存储的控制快照子模块，保持同�
 与完整对话测量，不能从单个group减少的拍数直接推断token/s。
 
 编译器TargetConfig允许128物理PE，并将资源容量与普通命令的实际并行度分开记录。
-普通DIRECT_GEMM仍仅启用plane0，`active_pe_count=min(16, physical_pe_count)`；
-它的`logical_macs_per_cycle`不能写成1024。只有符合私有group入口的分K调度才能利用八个平面，
-模型权重和既有指令无需重编码。此能力声明不等于编译器已完成大M批量prefill调度。
+128PE配置下，满足通用tile入口的普通DIRECT_GEMM记录`active_pe_count=128`，W4A8峰值为
+1024 MAC/cycle；特殊入口保留plane0的容量声明。模型权重和既有指令无需重编码。峰值容量不是
+任意尾块的有效运算量，也不等于完整模型已经采用按层批量prefill。
 
 ## Complex控制准入与tag时序
 
@@ -131,3 +132,53 @@ chat对象目录同时编码两侧总线宽度、PE数与PV lane数，根前端�
 
 大阵列仿真的遥测在正常百万拍窗口前增加10000/100000/500000拍启动点，保持实际UART文本
 与遥测分流。计时仍使用CPU输出完整文字的实际周期，启动进度不是输出token，也不代表性能验收。
+
+
+## 通用Direct的M/K共享映射
+
+128个PE仍是同一物理bank，不为M=1和prefill另建乘法阵列。公开Direct的普通W4A8、W8A8、
+W16A16描述符可使用宽入口：单tile的M/N为1..16，K为1..4864，支持compact/padded A、
+M=1的compact C及读取INT32 C继续累加。更大M/N由编译器分块；独立重量化和特殊部分和格式仍经
+原控制端复用同一PE bank，不能把那些格式未经验证地解释成普通Direct。
+
+令并行行数$R=2^{\lceil\log_2(\min(M,8))\rceil}$，K分片数$S=8/R$。plane $p$计算行
+$p\bmod R$，K组为$step\times S+\lfloor p/R\rfloor$；每PE每拍分别容纳8/4/1个
+W4A8/W8A8/W16A16 MAC。M>8使用第二行块，同一缓存中的B继续广播。三个精确48-bit合并级
+只归约属于同一输出行的K部分和；行之间不相加。16个单读单写BRAM bank保存各行列的48-bit
+部分和，输出时一次INT32饱和，C种子先符号扩展再参加累加。
+
+操作数缓存用规范SDP RAM，保存最多16个K向量步；同步读和两项packet FIFO有独立信用。
+A/B响应错误停止新请求、维持已经拉起的受阻请求并排空在途事务；C读写错误返回任务错误，后续
+新命令可恢复。默认16PE路径和原私有K128分组入口均保留数值及反压兼容。
+
+N=16、K充足且M按1/2/4/8分配时，所有128PE都能在计算拍工作，W4A8容量为1024 MAC/cycle，
+200MHz对应409.6 GOPS（MAC计两次运算）；W8A8为512 MAC/cycle，W16A16为128 MAC/cycle。
+N很窄、M非二次幂、K尾部或工作量不足时会掩码部分PE，不应声称这些任务也有1024个有效MAC。
+输入装载、部分和合并、输出握手不属于满阵列计算拍；当前有界缓存控制仍有这些间隙，不能据此
+声称全任务利用率达到95%。
+
+## 快速prefill的量化Linear片段
+
+`compiler/tvm_backend/quantized_prefill_linear.py`按可用L1选择1..4个token row及双缓冲面板组。
+每个row保留独立的Dynamic A8、clipping、宽定点累加、最终INT16输出scale和一次RNE；静态W4
+码本、zero point及profile不改。四行共用一次权重/profile DDR搬运，相关读取量为四次独立调用的
+四分之一。source、codes、state、wide、shift、summary、output及两个权重/profile bank均有
+不重叠的64-byte对齐分配；当前分组ABI将该scratch限定在第一MiB，2MiB硬件不等于已用满2MiB。
+
+片段同时提供DMA AREF所需的GADDR基址表，禁止将40-bit地址截断为24-bit偏移。宽projection的
+指令分成有界事件epoch，通过稀疏的ordered EVENT_REARM_RANGE排空旧任务再复用ID，保留epoch
+内部DMA/Matrix重叠。编译器和驱动必须采用片段给出的基址配置。每行独立A8的最后一个操作成为
+首个Matrix命令的依赖，避免把旧单行操作名误用于多行双缓冲。
+
+该片段是批量Linear的可编译试验接口。分组控制器目前仍逐row调用私有split-K计算，再进行分组
+scale合并；它并未自动改成一次多行raw-result回传。完整prefill必须按layer组织多个token、保持
+各自activation，按绝对position做RoPE，并正确处理causal attention、KV更新和最后一行LM-head。
+现有SoC chat程序尚未切换到完整按层批量入口；不能把片段的75%静态读取节省外推为完整首token
+四倍加速，或据此宣称10 token/s通过。
+
+
+批量描述符的wide、shift、FINAL output指针已经含当前tile列偏移，因此最小region长度必须为
+$(rows-1)\times row\_stride+tile\_columns\times element\_bytes$，而非$rows\times N$
+对应的完整行长度。shift按8byte、INT16输出row按8byte对齐；四行scale至少16byte，不能截断
+row-count的高位。RTL/CModel/assembler采用同一检查。编译片段当前对非8列倍数的N选择单行，
+避免把未填充的连续row布局误用成硬件的对齐stride；后续可由编译器显式padding推广。

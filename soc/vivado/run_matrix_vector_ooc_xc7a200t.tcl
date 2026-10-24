@@ -95,7 +95,12 @@ set sources [list \
   $root/rtl/engines/matrix/direct/npu_matrix_direct_profile_store.sv \
   $root/rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv \
   $root/rtl/common/npu_signed_byte_sum_pipeline.sv \
-  $root/rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv $root/rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv $root/rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv $root/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv \
+  $root/rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv $root/rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv $root/rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv $root/rtl/engines/matrix/tiles/npu_matrix_parallel_row_merge.sv \
+  $root/rtl/engines/matrix/memory/npu_matrix_parallel_tile_buffer.sv \
+  $root/rtl/engines/matrix/direct/npu_matrix_parallel_tile_decode.sv \
+  $root/rtl/engines/matrix/direct/npu_matrix_parallel_tile_engine.sv \
+  $root/rtl/engines/matrix/direct/npu_matrix_parallel_execution.sv \
+  $root/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv \
   $root/rtl/engines/matrix/npu_matrix_engine.sv \
   $root/rtl/engines/vector/npu_vector_exec_pipeline.sv \
   $root/rtl/engines/vector/npu_vector_datapath.sv \

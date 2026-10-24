@@ -600,7 +600,9 @@ static void npu_engine_execute(npu_engine_cycle_t *adapter)
             status = (adapter->request.desc.matrix_mqr4.descriptor_version ==
                     NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
                 adapter->request.desc.matrix_mqr4.descriptor_version ==
-                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE)
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE ||
+                adapter->request.desc.matrix_mqr4.descriptor_version ==
+                    NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH)
                 ? npu_matrix_mqr4_tiled_execute(
                     adapter->functional_model,
                     &adapter->request.desc.matrix_mqr4,

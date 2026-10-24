@@ -663,7 +663,9 @@ static npu_status_t npu_wire_decode_common(
            cmd->opcode == NPU_MATRIX_MQR4_GEMM &&
            (common->desc_version == NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
             common->desc_version ==
-                NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE))) ||
+                NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE ||
+            common->desc_version ==
+                NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH))) ||
         common->desc_type != (uint8_t)cmd->engine ||
         common->desc_bytes != expected ||
         (common->numeric_cfg & 0xfffe0000u) != 0u ||
@@ -1821,7 +1823,9 @@ static npu_status_t npu_wire_decode_matrix_mqr4(
     uint32_t phase_flags = npu_wire_u32(wire, 0x5cu);
     uint8_t tiled =
         common->desc_version == NPU_MATRIX_MQR4_DESC_VERSION_TILED ||
-        common->desc_version == NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE;
+        common->desc_version == NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE ||
+        common->desc_version ==
+            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH;
     npu_status_t status;
 
     if (common->numeric_cfg != numeric_required ||
@@ -1840,7 +1844,12 @@ static npu_status_t npu_wire_decode_matrix_mqr4(
     desc->first_tile = (uint8_t)(phase_flags & 1u);
     desc->last_tile = (uint8_t)((phase_flags >> 1u) & 1u);
 
-    if (desc->rows != 1u || desc->n == 0u || desc->k == 0u) {
+    if (desc->n == 0u || desc->k == 0u ||
+        (desc->descriptor_version ==
+             NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH
+            ? (desc->rows < 2u ||
+               desc->rows > NPU_MATRIX_MQR4_MAX_BATCH_ROWS)
+            : desc->rows != 1u)) {
         return NPU_STATUS_BAD_SHAPE;
     }
     if (tiled != 0u) {

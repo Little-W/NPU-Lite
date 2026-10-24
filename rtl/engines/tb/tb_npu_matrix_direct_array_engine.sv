@@ -8,6 +8,7 @@ module tb_npu_matrix_direct_array_engine #(
   import npu_engine_pkg::*;
 
   /* Reserve independent A, B, and C panel regions. */
+  localparam integer PHYSICAL_PHASES = PHYSICAL_PE_COUNT>=16 ? 1 : 16/PHYSICAL_PE_COUNT;
   localparam integer MEM_BYTES = L1_BASE_OFFSET + 262144;
   localparam integer A_BASE = L1_BASE_OFFSET + 0;
   localparam integer B_BASE = L1_BASE_OFFSET + 65536;
@@ -111,6 +112,45 @@ module tb_npu_matrix_direct_array_engine #(
   localparam integer ST_QUANT_WAIT = 21;
   localparam integer ST_BLOCK_CLEAR = 22;
   localparam integer ST_DONE = 23;
+  logic [511:0] public_raw_result;
+  logic wide_valid,wide_ready,wide_rsp_valid,wide_rsp_ready;
+  logic [20:0] wide_addr;logic [255:0] wide_data;
+  logic [20:0] wide_queue_addr[16];integer wide_queue_due[16];
+  integer wide_read_q,wide_write_q,wide_count_q,wide_cycle_q;
+  integer wide_case_count,case_max_pe,wide_weight_requests;
+  // 1/2注入A首拍或B中段读错误；3/4注入C写/累加种子读错误。
+  integer inject_fault=0;
+  wire [20:0] injected_addr=inject_fault==1 ? A_BASE : B_BASE+21'd160;
+  wire [2:0] wide_status=(inject_fault==1 || inject_fault==2) &&
+      wide_queue_addr[wide_read_q]==injected_addr ? 3'd1 : 3'd0;
+  wire wide_fire=wide_valid && wide_ready;
+  wire wide_return=wide_rsp_valid && wide_rsp_ready;
+  assign wide_ready=wide_count_q<8 && (!panel_gaps || wide_cycle_q%5!=0);
+  assign wide_rsp_valid=wide_count_q!=0 && wide_cycle_q>=wide_queue_due[wide_read_q];
+  always_comb begin
+    wide_data=0;
+    for(integer b=0;b<32;b++)wide_data[b*8+:8]=l1.mem[wide_queue_addr[wide_read_q]+b];
+  end
+  always @(posedge clk or negedge reset_n)begin
+    if(!reset_n)begin wide_weight_requests<=0;wide_read_q<=0;wide_write_q<=0;wide_count_q<=0;wide_cycle_q<=0;case_max_pe<=0;end
+    else begin
+      wide_cycle_q<=wide_cycle_q+1;
+      if(task_valid && task_ready)case_max_pe<=0;
+      else if(dut.u_datapath.array_physical_active_pe_count>case_max_pe)
+        case_max_pe<=dut.u_datapath.array_physical_active_pe_count;
+      if(wide_fire)begin
+        if(wide_addr>=B_BASE && wide_addr<C_BASE)wide_weight_requests<=wide_weight_requests+1;
+        wide_queue_addr[wide_write_q]<=wide_addr;wide_queue_due[wide_write_q]<=wide_cycle_q+3;
+        wide_write_q<=(wide_write_q+1)%16;
+      end
+      if(wide_return)wide_read_q<=(wide_read_q+1)%16;
+      case({wide_fire,wide_return})
+        2'b10:wide_count_q<=wide_count_q+1;
+        2'b01:wide_count_q<=wide_count_q-1;
+        default:begin end
+      endcase
+    end
+  end
   logic matrix_array_issue;
   logic [63:0] compute_window_cycles;
   logic [63:0] active_step_cycles;
@@ -149,6 +189,9 @@ module tb_npu_matrix_direct_array_engine #(
     .command_id_i(command_id),
     .desc_i(desc),
     .result_only_i(1'b0),
+    .fast_l1_req_valid_o(wide_valid),.fast_l1_req_ready_i(wide_ready),.fast_l1_req_addr_o(wide_addr),
+    .fast_l1_rsp_valid_i(wide_rsp_valid),.fast_l1_rsp_ready_o(wide_rsp_ready),
+    .fast_l1_rsp_data_i(wide_data),.fast_l1_rsp_status_i(wide_status),
     .task_supported_o(task_supported),
     .direct_array_candidate_o(direct_array_candidate),
     .local_psum_valid_o(local_psum_valid),
@@ -157,7 +200,7 @@ module tb_npu_matrix_direct_array_engine #(
     .active_step_cycles_o(active_step_cycles),
     .active_pe_slots_o(active_pe_slots),
     .available_pe_slots_o(available_pe_slots),
-    .direct_result_o(),
+    .direct_result_o(public_raw_result),
     .array_uop_valid_i(array_uop_valid),
     .array_uop_ready_o(array_uop_ready),
     .array_uop_mode_i(array_uop_mode),
@@ -333,7 +376,9 @@ module tb_npu_matrix_direct_array_engine #(
             panel_data_q[lane*64 +: 64] <= 64'd0;
           end
         end
-        panel_status_q <= 3'd0;
+        panel_status_q <= ((inject_fault==3 && panel_req_write) ||
+                           (inject_fault==4 && !panel_req_write && panel_req_dtype==NPU_DTYPE_INT32))
+                          ? 3'd1 : 3'd0;
       end
     end
   end
@@ -607,8 +652,8 @@ module tb_npu_matrix_direct_array_engine #(
       if (active_step_cycles != (64'(group_count) * 64'd16) ||
           active_pe_slots != (64'(group_count) * 64'd256) ||
           (!panel_gaps &&
-           (compute_window_cycles != (64'(group_count) * 64'(16*(16/PHYSICAL_PE_COUNT)+1)) ||
-            available_pe_slots != (64'(group_count) * 64'((16*(16/PHYSICAL_PE_COUNT)+1)*PHYSICAL_PE_COUNT)))) ||
+           (compute_window_cycles != (64'(group_count) * 64'(16*PHYSICAL_PHASES+1)) ||
+            available_pe_slots != (64'(group_count) * 64'((16*PHYSICAL_PHASES+1)*PHYSICAL_PE_COUNT)))) ||
           (panel_gaps && available_pe_slots < active_pe_slots))
         $fatal(1,
                "grouped W4A8 %s PE counters window=%0d step=%0d active=%0d available=%0d",
@@ -961,6 +1006,7 @@ module tb_npu_matrix_direct_array_engine #(
     integer compact_group_bytes;
     integer l1_read_count_before;
     integer b_only_count_before;
+    integer required_steps,split,phases,wide_weights_before;bit wide_case;
     begin
       if (b_int4) begin
         a_tile_stride = ((k_size + 7) / 8) * 128;
@@ -995,6 +1041,7 @@ module tb_npu_matrix_direct_array_engine #(
         expected_contexts = ((m_size + 3) / 4) * ((n_size + 3) / 4);
       for (integer index = 0; index < MEM_BYTES; index++)
         l1.mem[index] = 8'd0;
+      wide_weights_before=wide_weight_requests;
       l1_read_count_before = l1_read_request_count;
       b_only_count_before = b_only_request_count;
       for (integer row = 0; row < m_size; row++)
@@ -1134,6 +1181,13 @@ module tb_npu_matrix_direct_array_engine #(
       #1;
       if (!task_supported || !direct_array_candidate)
         $fatal(1, "%s descriptor was not accepted", label);
+      wide_case=PHYSICAL_PE_COUNT==128 && dut.fast_candidate;
+      if(PHYSICAL_PE_COUNT==128 && !q4_block_partials && !q6_block_partials &&
+          dtype!=npu_engine_pkg::NPU_DTYPE_INT4 && !wide_case)
+        $fatal(1,"%s canonical shape did not use unified wide tile",label);
+      split=m_size<=1 ? 8 : m_size<=2 ? 4 : m_size<=4 ? 2 : 1;
+      required_steps=wide_case ? ((expected_groups+split-1)/split)*(m_size>8 ? 2 : 1) : expected_groups*expected_contexts;
+      phases=PHYSICAL_PE_COUNT>=16 ? 1 : 16/PHYSICAL_PE_COUNT;
       @(negedge clk);
       task_valid = 1'b1;
       @(negedge clk);
@@ -1143,7 +1197,7 @@ module tb_npu_matrix_direct_array_engine #(
       while (!done_valid && timeout < 200000) begin
         @(posedge clk);
         timeout++;
-        if (dut.compute_step && dut.compute_step_ready)
+        if (matrix_array_issue)
           compute_cycles++;
       end
       if (!done_valid)
@@ -1166,6 +1220,15 @@ module tb_npu_matrix_direct_array_engine #(
                dut.u_datapath.accum_load_active_q,
                dut.u_datapath.array_a_valid, dut.u_datapath.array_a_ready,
                dut.u_datapath.array_b_valid, dut.u_datapath.array_b_ready);
+      if(inject_fault!=0)begin
+        if(done_status!=memory_status_to_task(3'd1) || done_progress!=0 ||
+            done_fault_addr!=(inject_fault<=2 ? 48'(injected_addr) : 48'(C_BASE)))
+          $fatal(1,"%s wrong fault status=%0d address=%h",label,done_status,done_fault_addr);
+        if(wide_count_q!=0)$fatal(1,"%s failed to drain wide responses",label);
+        $display("UNIFIED_TILE_FAULT_PASS %s status=%0d cycles=%0d",label,done_status,timeout);
+        @(negedge clk);
+        return;
+      end
       if (done_status != npu_engine_pkg::NPU_STATUS_SUCCESS)
         $fatal(1, "%s status=%0d fault=%h", label, done_status,
                done_fault_addr);
@@ -1174,23 +1237,22 @@ module tb_npu_matrix_direct_array_engine #(
           : (q4_block_partials
               ? ((64'(k_size) + 31) / 32) * n_size : m_size * n_size)))
         $fatal(1, "%s progress=%0d", label, done_progress);
-      if (compute_cycles != expected_groups * expected_contexts)
+      if (compute_cycles != required_steps)
         $fatal(1, "%s logical array steps=%0d expected=%0d",
-               label, compute_cycles, expected_groups * expected_contexts);
-      if (active_step_cycles !=
-          expected_groups * expected_contexts)
+               label, compute_cycles, required_steps);
+      if (active_step_cycles != required_steps)
         $fatal(1, "%s accepted logical steps=%0d expected=%0d",
                label, active_step_cycles,
-               expected_groups * expected_contexts);
-      if (!panel_gaps &&
+               required_steps);
+      if (!wide_case && !panel_gaps &&
           (compute_window_cycles <
-             expected_groups * expected_contexts * (16/PHYSICAL_PE_COUNT) ||
+             expected_groups * expected_contexts * phases ||
            compute_window_cycles >
-             expected_groups * expected_contexts * (16/PHYSICAL_PE_COUNT+1) + 1))
+             expected_groups * expected_contexts * (phases+1) + 1))
         $fatal(1, "%s configured-PE compute window=%0d outside [%0d,%0d]",
                label, compute_window_cycles,
-               expected_groups * expected_contexts * (16/PHYSICAL_PE_COUNT),
-               expected_groups * expected_contexts * (16/PHYSICAL_PE_COUNT+1) + 1);
+               expected_groups * expected_contexts * phases,
+               expected_groups * expected_contexts * (phases+1) + 1);
       if (active_pe_slots !=
           expected_groups * m_size * n_size)
         $fatal(1, "%s active PE slots=%0d expected=%0d", label,
@@ -1199,7 +1261,7 @@ module tb_npu_matrix_direct_array_engine #(
       if (available_pe_slots != compute_window_cycles * PHYSICAL_PE_COUNT)
         $fatal(1, "%s available PE slots=%0d window-derived=%0d", label,
                available_pe_slots, compute_window_cycles * PHYSICAL_PE_COUNT);
-      if ((dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4 ||
+      if (!wide_case && (dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4 ||
            q6_block_partials) &&
           m_size == 1) begin
         if (l1_read_request_count - l1_read_count_before !=
@@ -1258,6 +1320,16 @@ module tb_npu_matrix_direct_array_engine #(
                      label, row, col, read_s32(address), expected);
           end
       end
+      if(wide_case)begin
+        if(wide_weight_requests-wide_weights_before!=expected_groups*(dtype==NPU_DTYPE_INT16 ? 1 : 2))
+          $fatal(1,"%s re-read weights across row blocks",label);
+        if(wide_case_count===32'bx)wide_case_count=0;
+        wide_case_count++;
+        if(n_size==16 && (m_size==1 || m_size==2 || m_size==4 || m_size==8 || m_size==16) &&
+            expected_groups>=split && case_max_pe!=128)
+          $fatal(1,"%s did not activate all128 physical PEs",label);
+        $display("UNIFIED_TILE_PASS shape=%0dx%0dx%0d dtype=%0d w4=%0d steps=%0d max_pe=%0d",m_size,k_size,n_size,dtype,b_int4,compute_cycles,case_max_pe);
+      end
       // GROUP_REQUANT receives the original low INT32 partial, while the normal
       // output saturates. Verify both contracts independently, including
       // overflow; a compressed result tile must not saturate this raw port.
@@ -1315,7 +1387,7 @@ module tb_npu_matrix_direct_array_engine #(
       end
       if (!array_uop_rsp_valid)
         $fatal(1, "array micro-op response timeout");
-      if (cycle_count - accept_cycle < (PHYSICAL_PE_COUNT == 16 ? 5 : 7) ||
+      if (cycle_count - accept_cycle < (PHYSICAL_PE_COUNT >= 16 ? 5 : 7) ||
           cycle_count - accept_cycle > 8)
         $fatal(
           1,
@@ -1455,6 +1527,13 @@ module tb_npu_matrix_direct_array_engine #(
     run_w4a8_grouped_requant_case(1024, "qwen_k1024");
     run_w4a8_grouped_requant_case(1280, "qwen_k1280");
     run_w4a8_grouped_requant_case(4864, "qwen_down_proj_k4864");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 16, 128, 0, 1'b1, 1'b1, "w4-full-1x16", 1'b1);
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 2, 16, 128, 0, 1'b1, 1'b0, "w4-full-2x16", 1'b1);
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 4, 16, 128, 0, 1'b1, 1'b0, "w4-full-4x16", 1'b1);
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 8, 16, 128, 0, 1'b1, 1'b0, "w4-full-8x16", 1'b1);
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 128, 0, 1'b1, 1'b0, "w4-full-16x16", 1'b1);
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 3, 7, 129, 0, 1'b1, 1'b0, "w4-irregular-tail", 1'b1);
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 9, 16, 65, 0, 1'b1, 1'b0, "w4-two-row-blocks", 1'b1);
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 7, 11, 9, 0, 1'b1, 1'b0,
              "int8_general_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 4, 13, 17, 0, 1'b1, 1'b0,
@@ -1496,6 +1575,18 @@ module tb_npu_matrix_direct_array_engine #(
              "int16_second_tile_sequence");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 8, 0, 1'b0, 1'b0,
              "int8_second_tile_sequence");
+    if(PHYSICAL_PE_COUNT==128)begin
+      inject_fault=1;
+      run_case(NPU_DTYPE_INT8,4,16,128,0,1,0,"wide_A_fault",1);
+      inject_fault=2;
+      run_case(NPU_DTYPE_INT8,4,16,128,0,1,0,"wide_B_fault",1);
+      inject_fault=3;
+      run_case(NPU_DTYPE_INT8,4,16,128,0,1,0,"wide_output_fault",1);
+      inject_fault=4;
+      run_case(NPU_DTYPE_INT8,4,16,128,37,1,0,"wide_C_seed_fault",1);
+      inject_fault=0;
+      run_case(NPU_DTYPE_INT8,4,16,128,37,1,0,"wide_fault_recovery",1);
+    end
     if (panel_gaps && panel_req_backpressure_cycles == 0)
       $fatal(1, "panel_gaps did not exercise request backpressure");
     if (panel_gaps)

@@ -140,12 +140,12 @@ class TargetConfig:
 
     @property
     def outer_pe_count(self) -> int:
-        # 与RTL物理bank一致；128PE扩展的普通命令仅使用plane0，不能直接按128列估算。
+        # 与RTL的共享物理PE bank一致；普通Direct支持M/K两个方向分配plane。
         return self.matrix_physical_pes
 
     @property
     def legacy_outer_pe_count(self) -> int:
-        # 普通DIRECT_GEMM不等同于私有K128分组入口，扩展bank也只启用一个16列平面。
+        # 特殊分组输出/不符合通用tile入口的命令仍复用plane0，不能虚报宽阵列。
         return min(16, self.matrix_physical_pes)
 
     @property
@@ -2938,6 +2938,10 @@ def make_direct_matrix_tasks(
             k_size, plan.dtype, plan.weight_dtype
         )
         accumulate_c = k_start != 0
+        # Canonical Direct tiles share all eight planes in the 128-PE target.
+        # Keep the fallback ceiling for descriptors outside the verified ingress.
+        active_pe_count = (target.outer_pe_count if k_size <= 4864
+                           else target.legacy_outer_pe_count)
         command_m = min(
             DIRECT_PANEL_TILE,
             plan.m - row_tile * DIRECT_PANEL_TILE,
@@ -3043,7 +3047,7 @@ def make_direct_matrix_tasks(
                 ),
                 "topology": topology,
                 "physical_pe_count": target.outer_pe_count,
-                "active_pe_count": target.legacy_outer_pe_count,
+                "active_pe_count": active_pe_count,
                 "pe_count": target.outer_pe_count,
                 "base_multiplier_a_bits": 4,
                 "base_multiplier_b_bits": 8,
@@ -3075,7 +3079,7 @@ def make_direct_matrix_tasks(
                     }[plan.dtype]
                 ),
                 "logical_macs_per_cycle": (
-                    target.legacy_outer_pe_count * (8 if w4a8 else {
+                    active_pe_count * (8 if w4a8 else {
                         "int8": 4, "int16": 1
                     }[plan.dtype])
                 ),

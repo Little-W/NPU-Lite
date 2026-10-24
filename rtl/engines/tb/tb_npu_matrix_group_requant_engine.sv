@@ -18,7 +18,7 @@ module tb_npu_matrix_group_requant_engine #(
   integer cycle_count;
   import npu_engine_pkg::*;
 
-  localparam integer MEM_BYTES = L1_BASE_OFFSET + 8192;
+  localparam integer MEM_BYTES = L1_BASE_OFFSET + 12288;
   localparam integer ACT_BASE = L1_BASE_OFFSET + 'h000;
   localparam integer BATCH_ACT_BASE = L1_BASE_OFFSET + 'h1000;
   localparam integer WEIGHT_BASE = L1_BASE_OFFSET + 'h100;
@@ -754,6 +754,41 @@ module tb_npu_matrix_group_requant_engine #(
       end
     end
     $display("PASS: GROUP_REQUANT v4 four-row accumulate/reduce/final");
+
+    // 最后一个tile仅有3列；新首地址包含列偏移，row stride仍由全N=19生成。
+    for(integer row=0;row<4;row++)begin
+      for(integer b=0;b<24;b++)
+        l1.mem[L1_BASE_OFFSET+'h2000+row*152+b]=l1.mem[BATCH_WIDE_BASE+row*128+b];
+      for(integer b=0;b<3;b++)
+        l1.mem[L1_BASE_OFFSET+'h2400+row*24+b]=l1.mem[BATCH_SHIFT_BASE+row*16+b];
+      for(integer b=0;b<40;b++)l1.mem[L1_BASE_OFFSET+'h2500+row*40+b]=8'ha5;
+      for(integer b=0;b<64;b++)
+        l1.mem[L1_BASE_OFFSET+'h2600+row*64+b]=l1.mem[BATCH_STATE_BASE+row*64+b];
+      write_u32(L1_BASE_OFFSET+'h2600+row*64+12,2);
+      write_u32(L1_BASE_OFFSET+'h2600+row*64+48,2);
+      write_u32(L1_BASE_OFFSET+'h2600+row*64+52,2);
+      write_u32(L1_BASE_OFFSET+'h2600+row*64+56,1);
+    end
+    make_batch_desc(3,2);
+    put32('h44,19);put32('h50,16);put32('h54,3);put32('hc4,2);
+    put64('h30,64'(L1_BASE_OFFSET+'h2000));put64('h88,480);
+    put64('h90,64'(L1_BASE_OFFSET+'h2400));put32('ha8,75);
+    put64('h20,64'(L1_BASE_OFFSET+'h2500));put64('h78,126);
+    put64('hb8,64'(L1_BASE_OFFSET+'h2600));
+    put64('hc8,64'(L1_BASE_OFFSET+'h2800));put32('hd0,256);
+    submit_success(12);
+    for(integer row=0;row<4;row++)begin
+      expected_shift=l1.mem[L1_BASE_OFFSET+'h2600+row*64+30];
+      for(integer column=0;column<3;column++)begin
+        expected=rne_reference(expected_dot[row*16+column],expected_shift);
+        if(read_s16(L1_BASE_OFFSET+'h2500+row*40+column*2)!==expected)
+          $fatal(1,"batch tail row=%0d col=%0d mismatch",row,column);
+      end
+      if(l1.mem[L1_BASE_OFFSET+'h2500+row*40+6]!=8'ha5)
+        $fatal(1,"batch tail overwrote row padding row=%0d",row);
+    end
+    $display("PASS: GROUP_REQUANT v4 N19 four-row tail exact regions and strobes");
+
 
     /* A dense high-amplitude row needs output_shift=64.  This guards the
      * 0..126 M4TS shift contract and catches the former artificial 63 limit. */

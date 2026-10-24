@@ -150,7 +150,12 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_profile_store.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_array_controller.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_signed_byte_sum_pipeline.sv
-/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/tiles/npu_matrix_plane_reduce_pipeline.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/memory/npu_matrix_parallel_group_buffer.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/memory/npu_matrix_parallel_group_feeder.sv /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/tiles/npu_matrix_parallel_row_merge.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/memory/npu_matrix_parallel_tile_buffer.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_parallel_tile_decode.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_parallel_tile_engine.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_parallel_execution.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/direct/npu_matrix_direct_array_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_desc_decode.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack_pkg.sv

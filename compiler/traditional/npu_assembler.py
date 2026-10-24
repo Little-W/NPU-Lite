@@ -1268,7 +1268,7 @@ def encode_mqr4_descriptor(
 ) -> tuple[int, int, bytes, int]:
     version = parse_int(
         fields.get("descriptor_version", 1),
-        f"{location}.descriptor_version", 1, 3,
+        f"{location}.descriptor_version", 1, 4,
     )
     roles = {
         "source": resolve_tensor(common.get("src0"), tensors, f"{location}.src0"),
@@ -1309,6 +1309,9 @@ def encode_mqr4_descriptor(
         raise fail(location, "source and activation_codes must reside in the 2 MiB L1")
     n = parse_int(fields.get("n"), f"{location}.n", 1, 1 << 20)
     k = parse_int(fields.get("k"), f"{location}.k", 256, 4864)
+    rows = parse_int(fields.get("rows", 1), f"{location}.rows", 1, 4)
+    if (version == 4 and rows < 2) or (version != 4 and rows != 1):
+        raise fail(f"{location}.rows", "batch v4 requires 2..4 rows; v1-v3 require one")
     if k % 128:
         raise fail(f"{location}.k", "must be divisible by group size 128")
     base = parse_int(fields.get("tile_column_base", 0), f"{location}.tile_column_base", 0, n - 1)
@@ -1380,6 +1383,31 @@ def encode_mqr4_descriptor(
         )
         if state_bytes < 64 or summary_bytes < total_tiles * 32:
             raise fail(location, "v2 requires a 64-byte state and one 32-byte summary per tile")
+        if version == 4:
+            def align8(value: int) -> int:
+                return (value + 7) & ~7
+            batch_minimums = {
+                "source": align8(k * 4) * rows,
+                "activation_codes": align8(k) * rows,
+                "common_shifts": align8(n) * (rows - 1) + columns,
+                "wide_accumulators": n * 8 * (rows - 1) + columns * 8,
+                "state": 64 * rows,
+                "summaries": total_tiles * 32 * rows,
+                "output_scale": 4 * rows,
+            }
+            if phase == 3:
+                batch_minimums["output"] = align8(n * 2) * (rows - 1) + columns * 2
+            for role, minimum in batch_minimums.items():
+                actual = parse_int(
+                    roles[role]["region_bytes"],
+                    f"{location}.{role}.region_bytes", 1, 1 << 21,
+                )
+                if actual < minimum:
+                    raise fail(
+                        f"{location}.{role}.region_bytes",
+                        f"batch v4 needs at least {minimum} bytes for {rows} rows",
+                    )
+        if version >= 2:
             groups = k // 128
             profile_entry_bytes = parse_int(
                 fields.get("profile_entry_bytes", 8),
@@ -1397,18 +1425,18 @@ def encode_mqr4_descriptor(
                 minimums = {
                     "weights": groups * 1024,
                     "profile": 64 + groups * profile_group_bytes,
-                "activation_codes": k,
-                "wide_accumulators": columns * (8 if version == 3 else 16),
-                "common_shifts": columns,
-            }
-        elif phase == 2:
-            minimums = {"output_scale": 4}
-        else:
-            minimums = {
-                "output": columns * 2,
-                "wide_accumulators": columns * (8 if version == 3 else 16),
-                "common_shifts": columns,
-            }
+                    "activation_codes": k,
+                    "wide_accumulators": columns * (8 if version in (3, 4) else 16),
+                    "common_shifts": columns,
+                }
+            elif phase == 2:
+                minimums = {"output_scale": 4}
+            else:
+                minimums = {
+                    "output": columns * 2,
+                    "wide_accumulators": columns * (8 if version in (3, 4) else 16),
+                    "common_shifts": columns,
+                }
         for role, minimum in minimums.items():
             actual = parse_int(
                 roles[role]["region_bytes"],
@@ -1437,7 +1465,7 @@ def encode_mqr4_descriptor(
         struct.pack_into("<Q", descriptor, offset, tensor_addr(roles[role], f"{location}.{role}"))
     struct.pack_into("<I", descriptor, 0x38, 0x10C2)
     struct.pack_into("<I", descriptor, 0x3C, parse_int(fields.get("user_tag", 0), f"{location}.user_tag", 0, 0xFFFFFFFF))
-    struct.pack_into("<III", descriptor, 0x40, 1, n, k)
+    struct.pack_into("<III", descriptor, 0x40, rows, n, k)
     struct.pack_into("<III", descriptor, 0x50, base, columns, phase)
     if version >= 2:
         struct.pack_into("<I", descriptor, 0x5C, int(first) | (int(last) << 1))

@@ -80,6 +80,113 @@ def _header_array_bytes(header: str, symbol: str) -> bytes:
 
 
 class AwqW4A8LoweringTests(unittest.TestCase):
+    def test_mqr4_grouped_panel_prefetch_coalesces_four_tiles(self):
+        weight_banks = (0x50000, 0x54000)
+        profile_banks = (0x58000, 0x59000)
+        fragment = build_mqr4_v2_tiled_document(
+            name="grouped", k=256, n=128,
+            source_ddr=0x100000, weight_ddr=0x200000,
+            profile_ddr=0x300000, state_ddr=0x400000,
+            output_ddr=0x500000, descriptor_ddr=0x600000,
+            wide_spill_ddr=0x700000, shift_spill_ddr=0x800000,
+            source_l1=0x10000, weight_l1=weight_banks[0],
+            weight_l1_alt=weight_banks[1],
+            profile_l1=profile_banks[0], profile_l1_alt=profile_banks[1],
+            state_l1=0x40000, codes_l1=0x41000, wide_l1=0x42000,
+            shifts_l1=0x43000, summaries_l1=0x44000,
+            output_l1=0x45000, output_scale_l1=0x46000,
+            final_output_l1=0x48000, profile_entry_bytes=8,
+            panel_batch_tiles=4,
+        )
+        operations = fragment["operations"]
+        weight_dma = [op for op in operations if op["name"].startswith(
+            "grouped_dma_weight_batch_")]
+        profile_dma = [op for op in operations if op["name"].startswith(
+            "grouped_dma_profile_batch_")]
+        self.assertEqual(len(weight_dma), 2)
+        self.assertEqual(len(profile_dma), 2)
+        self.assertEqual(
+            [op["fields"]["dma"]["count"] for op in weight_dma],
+            [4 * 2 * 1024, 4 * 2 * 1024],
+        )
+        self.assertEqual(
+            [op["fields"]["dma"]["count"] for op in profile_dma],
+            [4 * (64 + 2 * 16 * 8)] * 2,
+        )
+        for tile in range(8):
+            bank = (tile // 4) & 1
+            self.assertEqual(
+                fragment["tensors"][f"weight_{tile}"]["addr"],
+                weight_banks[bank] + (tile % 4) * 2 * 1024,
+            )
+        accum = [op for op in operations if op["name"].startswith(
+            "grouped_accum_")]
+        self.assertEqual(len(accum), 8)
+        compiled, _ = npu_assembler.compile_document(fragment)
+        self.assertEqual(len(compiled), len(operations))
+
+    def test_mqr4_grouped_panel_prefetch_rejects_overlapping_l1_banks(self):
+        with self.assertRaisesRegex(QuantizationContractError, "overlap"):
+            build_mqr4_v2_tiled_document(
+                name="grouped_bad", k=256, n=128,
+                source_ddr=0x100000, weight_ddr=0x200000,
+                profile_ddr=0x300000, state_ddr=0x400000,
+                output_ddr=0x500000, descriptor_ddr=0x600000,
+                wide_spill_ddr=0x700000, shift_spill_ddr=0x800000,
+                source_l1=0x10000, weight_l1=0x50000,
+                weight_l1_alt=0x54000, profile_l1=0x58000,
+                profile_l1_alt=0x58000, state_l1=0x40000,
+                codes_l1=0x41000, wide_l1=0x42000,
+                shifts_l1=0x43000, summaries_l1=0x44000,
+                output_l1=0x45000, output_scale_l1=0x46000,
+                final_output_l1=0x48000, panel_batch_tiles=4,
+            )
+
+    def test_mqr4_batch_graph_shares_panel_and_keeps_rows_private(self):
+        fragment = build_mqr4_v2_tiled_document(
+            name="batch", k=256, n=32,
+            source_ddr=0x100000, weight_ddr=0x200000,
+            profile_ddr=0x300000, state_ddr=0x400000,
+            output_ddr=0x500000, descriptor_ddr=0x600000,
+            wide_spill_ddr=0x700000, shift_spill_ddr=0x800000,
+            source_l1=0x10000, weight_l1=0x20000, profile_l1=0x30000,
+            state_l1=0x40000, codes_l1=0x41000, wide_l1=0x42000,
+            shifts_l1=0x43000, summaries_l1=0x44000,
+            output_l1=0x45000, output_scale_l1=0x46000,
+            final_output_l1=0x48000, profile_entry_bytes=4,
+            batch_rows=2,
+        )
+        ops = fragment["operations"]
+        dynamic = [op for op in ops if op["opcode"] == "DYNAMIC_A8"]
+        self.assertEqual(len(dynamic), 2)
+        self.assertEqual({op["fields"]["complex"]["rows"] for op in dynamic}, {1})
+        self.assertEqual([op["fields"]["common"]["src0"] for op in dynamic],
+                         ["source_row_0", "source_row_1"])
+        self.assertEqual([op["fields"]["common"]["dst"] for op in dynamic],
+                         ["codes_row_0", "codes_row_1"])
+        matrix = [op for op in ops if op["engine"] == "matrix"]
+        self.assertTrue(matrix)
+        self.assertTrue(all(op["opcode"] == "MQR4_GEMM" for op in matrix))
+        self.assertEqual({op["fields"]["matrix"]["descriptor_version"]
+                          for op in matrix}, {4})
+        self.assertEqual({op["fields"]["matrix"]["rows"] for op in matrix}, {2})
+        self.assertEqual(len({op["fields"]["matrix"]["descriptor_addr"]
+                              for op in matrix}), len(matrix))
+        batch_copy = [op for op in ops if op.get("opcode") == "COPY_1D" and
+                             op["name"].endswith("dma_output_batch")
+                      ]
+        self.assertEqual(len(batch_copy), 1)
+        self.assertEqual(batch_copy[0]["fields"]["dma"]["count"], 128)
+        self.assertFalse(any(op["name"].endswith("dma_output_0") for op in ops))
+        self.assertEqual(fragment["tensors"]["source"]["region_bytes"], 2048)
+        self.assertEqual(fragment["tensors"]["state"]["region_bytes"], 128)
+        compiled, _ = npu_assembler.compile_document(fragment)
+        descriptors = [op.descriptor for op in compiled if op.engine_opcode == 0x47]
+        self.assertEqual(len(descriptors), len(matrix))
+        self.assertTrue(all(desc[0] == 4 and
+                            struct.unpack_from("<I", desc, 0x40)[0] == 2
+                            for desc in descriptors))
+
     def _fixture(self):
         k, n, group_size = 256, 24, 128
         codes = np.fromfunction(
@@ -723,7 +830,7 @@ class AwqW4A8LoweringTests(unittest.TestCase):
             for item in operations if item.engine == "matrix"
         ))
         self.assertEqual(len({item.descriptor_addr for item in operations
-                              if item.descriptor}), 4)
+                              if item.descriptor}), 2)
         dynamic = operations[2].descriptor
         self.assertEqual(struct.unpack_from("<I", dynamic, 0x38)[0], 0x11046)
         self.assertEqual(struct.unpack_from("<IIII", dynamic, 0x40),
@@ -733,7 +840,7 @@ class AwqW4A8LoweringTests(unittest.TestCase):
             if item.engine == "matrix" and item.descriptor
         ]
         self.assertEqual([struct.unpack_from("<I", item, 0x58)[0]
-                          for item in matrix_descriptors], [1, 2, 3])
+                          for item in matrix_descriptors], [1])
         self.assertEqual(
             sum(item.opcode == 54 for item in operations), 2
         )

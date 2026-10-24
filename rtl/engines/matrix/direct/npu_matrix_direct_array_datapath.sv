@@ -13,6 +13,7 @@ module npu_matrix_direct_array_datapath #(
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
+  input logic [1:0] parallel_dtype_i,input logic parallel_w4a8_i,
   input logic parallel_mode_i,parallel_clear_i,
   input npu_matrix_parallel_pkg::parallel_step_t parallel_i,
   output logic parallel_ready_o,
@@ -473,8 +474,8 @@ module npu_matrix_direct_array_datapath #(
     end
     if(use_parallel || parallel_clear)begin
       array_config_valid=parallel_clear;
-      array_config_topology=TOPOLOGY_1X16;array_config_dtype=NPU_DTYPE_INT8;
-      array_config_w4a8=1'b1;array_config_w6a8=1'b0;
+      array_config_topology=TOPOLOGY_1X16;array_config_dtype=parallel_dtype_i;
+      array_config_w4a8=parallel_w4a8_i;array_config_w6a8=1'b0;
       array_operand_clear=parallel_clear;array_accum_clear=parallel_clear;
       array_a_valid=1'b0;array_b_valid=1'b0;array_step_valid=1'b0;array_accum_load_valid=1'b0;
     end
@@ -742,9 +743,12 @@ module npu_matrix_direct_array_datapath #(
       active_step_cycles_o <= 64'd0;
       active_pe_slots_o <= 64'd0;
       available_pe_slots_o <= 64'd0;
-    end else if (compute_step_i || array_physical_step_active) begin
-      compute_window_cycles_o <= compute_window_cycles_o + 1'b1;
-      available_pe_slots_o <= available_pe_slots_o + 64'(PHYSICAL_PE_COUNT);
+    end else begin
+      if (compute_step_i || array_physical_step_active) begin
+        compute_window_cycles_o <= compute_window_cycles_o + 1'b1;
+        available_pe_slots_o <= available_pe_slots_o + 64'(PHYSICAL_PE_COUNT);
+      end
+      // 接受与物理执行相差一拍，不能用上一拍physical_valid门控当前接受计数。
       if (direct_step_accept || (use_parallel && parallel_i.valid && parallel_ready_o)) begin
         active_step_cycles_o <= active_step_cycles_o + 1'b1;
       end

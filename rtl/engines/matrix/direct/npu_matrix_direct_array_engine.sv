@@ -92,8 +92,8 @@ module npu_matrix_direct_array_engine #(
   logic [63:0] fast_progress;
   logic [511:0] fast_result;
   logic signed [31:0] fast_activation_sum;
-  assign activation_sum_capable_o=fast_candidate;
-  assign activation_sum_valid_o=fast_active && fast_done && fast_status==npu_engine_pkg::NPU_STATUS_SUCCESS;
+  assign activation_sum_capable_o=private_sum_capable;
+  assign activation_sum_valid_o=private_sum_valid;
   assign activation_sum_o=fast_activation_sum;
   npu_matrix_parallel_pkg::parallel_step_t parallel_request;
   npu_matrix_parallel_pkg::parallel_result_t parallel_result;
@@ -103,40 +103,37 @@ module npu_matrix_direct_array_engine #(
   assign done_status_o=fast_active ? fast_status : legacy_done_status;
   assign done_fault_addr_o=fast_active ? fast_fault : legacy_done_fault;
   assign done_progress_o=fast_active ? fast_progress : legacy_done_progress;
+  logic tile_write_write;logic [1023:0] tile_rsp_data;
+  logic tile_active,tile_compact_c,tile_write_valid,tile_write_ready,tile_rsp_valid,tile_rsp_ready;
+  logic [20:0] tile_write_base;logic [2:0] tile_write_pair,tile_rsp_status;
+  logic [1023:0] tile_write_data;
+  logic [1:0] parallel_dtype;logic parallel_w4;
+  logic private_sum_capable,private_sum_valid;
   generate if(PHYSICAL_PE_COUNT==128)begin:g_parallel_group
-    logic [2047:0] expected_descriptor;
-    // 仅精确匹配公开的K128子任务布局；其他合法任务仍使用同一PE组的传统命令端口。
-    // 全descriptor匹配同时排除高地址位、保留字段和不同stride，不能仅凭M/K走捷径。
-    npu_matrix_group_requant_direct_desc u_shape(
-      .activation_addr_i(desc_i[64+:21]),.weights_addr_i(desc_i[128+:21]),
-      .output_addr_i(desc_i[256+:21]),.group_i(6'd0),
-      .tile_columns_i(desc_i[544+:5]),.double_scratch_i(1'b0),.descriptor_o(expected_descriptor));
-    wire [21:0] fast_a_end={1'b0,desc_i[64+:21]}+22'd128;
-    wire [21:0] fast_b_end={1'b0,desc_i[128+:21]}+22'd1024;
-    wire [21:0] fast_c_end={1'b0,desc_i[256+:21]}+22'd64;
-    assign fast_candidate=result_only_i && opcode_i==npu_engine_pkg::NPU_MATRIX_DIRECT_GEMM &&
-        desc_i==expected_descriptor && desc_i[544+:32]>=1 && desc_i[544+:32]<=16 &&
-        desc_i[64+:3]==0 && desc_i[128+:3]==0 && desc_i[256+:3]==0 &&
-        fast_a_end<=22'h200000 && fast_b_end<=22'h200000 && fast_c_end<=22'h200000;
-    npu_matrix_parallel_group_feeder u_feeder(
-      .clk_i,.reset_n,.task_valid_i(task_valid_i && fast_candidate && legacy_task_ready && !fast_active),
-      .task_ready_o(fast_task_ready),.a_base_i(desc_i[64+:21]),.b_base_i(desc_i[128+:21]),
-      .columns_i(desc_i[544+:5]),.tag_i(command_id_i),.active_o(fast_active),.array_clear_o(fast_clear),
-      .array_o(parallel_request),.array_ready_i(parallel_ready),
+    npu_matrix_parallel_execution u_execution(
+      .clk_i,.reset_n,.task_valid_i(task_valid_i && legacy_task_ready && !fast_active),
+      .task_ready_o(fast_task_ready),.opcode_i,.command_id_i,.desc_i,.result_only_i,.w4_only_i(W4A8_ONLY),
+      .candidate_o(fast_candidate),.active_o(fast_active),.array_clear_o(fast_clear),
+      .sum_capable_o(private_sum_capable),.sum_valid_o(private_sum_valid),.sum_o(fast_activation_sum),
+      .dtype_o(parallel_dtype),.w4_o(parallel_w4),.array_o(parallel_request),.array_ready_i(parallel_ready),
       .array_i(parallel_result),.array_result_ready_o(parallel_result_ready),
       .done_valid_o(fast_done),.done_ready_i(done_ready_i),.done_status_o(fast_status),
-      .done_fault_addr_o(fast_fault),.done_progress_o(fast_progress),.result_o(fast_result),
-      .activation_sum_o(fast_activation_sum),
-      .mem_req_valid_o(fast_l1_req_valid_o),.mem_req_ready_i(fast_l1_req_ready_i),
-      .mem_req_addr_o(fast_l1_req_addr_o),.mem_rsp_valid_i(fast_l1_rsp_valid_i),
-      .mem_rsp_ready_o(fast_l1_rsp_ready_o),.mem_rsp_data_i(fast_l1_rsp_data_i),
-      .mem_rsp_status_i(fast_l1_rsp_status_i));
+      .done_fault_o(fast_fault),.done_progress_o(fast_progress),.result_o(fast_result),
+      .mem_req_valid_o(fast_l1_req_valid_o),.mem_req_ready_i(fast_l1_req_ready_i),.mem_req_addr_o(fast_l1_req_addr_o),
+      .mem_rsp_valid_i(fast_l1_rsp_valid_i),.mem_rsp_ready_o(fast_l1_rsp_ready_o),
+      .mem_rsp_data_i(fast_l1_rsp_data_i),.mem_rsp_status_i(fast_l1_rsp_status_i),
+      .tile_active_o(tile_active),.compact_c_o(tile_compact_c),.write_valid_o(tile_write_valid),.write_write_o(tile_write_write),
+      .write_ready_i(tile_write_ready),.write_base_o(tile_write_base),.write_pair_o(tile_write_pair),
+      .write_data_o(tile_write_data),.write_rsp_valid_i(tile_rsp_valid),.write_rsp_ready_o(tile_rsp_ready),
+      .write_rsp_status_i(tile_rsp_status),.write_rsp_data_i(tile_rsp_data));
   end else begin:g_no_parallel_group
-    assign {fast_candidate,fast_active,fast_clear,fast_done,fast_task_ready}=5'd0;
-    assign fast_activation_sum=0;
+    assign {fast_candidate,fast_active,fast_clear,fast_done,fast_task_ready}=0;
+    assign {private_sum_capable,private_sum_valid}=0;assign fast_activation_sum=0;
     assign fast_status=0;assign fast_fault=0;assign fast_progress=0;assign fast_result=0;
-    assign parallel_request='0;assign parallel_result_ready=1'b1;
-    assign fast_l1_req_valid_o=1'b0;assign fast_l1_req_addr_o=0;assign fast_l1_rsp_ready_o=1'b0;
+    assign parallel_request='0;assign parallel_result_ready=1;assign parallel_dtype=npu_engine_pkg::NPU_DTYPE_INT8;
+    assign parallel_w4=1;assign fast_l1_req_valid_o=0;assign fast_l1_req_addr_o=0;assign fast_l1_rsp_ready_o=0;
+    assign tile_write_write=0;assign tile_active=0;assign tile_compact_c=0;assign tile_write_valid=0;assign tile_write_base=0;
+    assign tile_write_pair=0;assign tile_write_data=0;assign tile_rsp_ready=0;
   end endgenerate
 
   logic accum_clear;
@@ -221,26 +218,41 @@ module npu_matrix_direct_array_engine #(
   assign raw_panel_req_ready = raw_panel_req_write
     ? (!panel_read_hold_valid_q && panel_req_ready_i)
     : (!panel_read_hold_valid_q || panel_req_ready_i);
-  assign panel_req_valid_o = panel_read_hold_valid_q || raw_panel_req_valid;
-  assign panel_req_write_o = panel_read_hold_valid_q
+  logic legacy_panel_rsp_ready;
+  logic legacy_l1_valid,legacy_l1_write,legacy_l1_rsp_ready;
+  logic [20:0] legacy_l1_addr;logic [63:0] legacy_l1_data;logic [7:0] legacy_l1_strobe;
+  assign tile_write_ready=tile_compact_c ? l1_req_ready_i : panel_req_ready_i;
+  assign tile_rsp_valid=tile_compact_c ? l1_rsp_valid_i : panel_rsp_valid_i;
+  assign tile_rsp_data=tile_compact_c ? {960'd0,l1_rsp_rdata_i} : panel_rsp_rdata_i[1023:0];
+  assign tile_rsp_status=tile_compact_c ? l1_rsp_status_i : panel_rsp_status_i;
+  assign panel_rsp_ready_o=tile_active ? (!tile_compact_c && tile_rsp_ready) : legacy_panel_rsp_ready;
+  assign l1_req_valid_o=tile_active ? (tile_compact_c && tile_write_valid) : legacy_l1_valid;
+  assign l1_req_write_o=tile_active ? tile_write_write : legacy_l1_write;
+  assign l1_req_addr_o=tile_active ? tile_write_base+{15'd0,tile_write_pair,3'b000} : legacy_l1_addr;
+  assign l1_req_wdata_o=tile_active ? tile_write_data[63:0] : legacy_l1_data;
+  assign l1_req_wstrb_o=tile_active ? 8'hff : legacy_l1_strobe;
+  assign l1_rsp_ready_o=tile_active ? (tile_compact_c && tile_rsp_ready) : legacy_l1_rsp_ready;
+  assign panel_req_valid_o = tile_active ? (!tile_compact_c && tile_write_valid) :
+      panel_read_hold_valid_q || raw_panel_req_valid;
+  assign panel_req_write_o = tile_active ? tile_write_write : panel_read_hold_valid_q
     ? 1'b0 : raw_panel_req_write;
-  assign panel_req_b_only_o = panel_read_hold_valid_q
+  assign panel_req_b_only_o = tile_active ? 1'b0 : panel_read_hold_valid_q
     ? panel_read_hold_b_only_q : raw_panel_req_b_only;
-  assign panel_req_compact_a_o = panel_read_hold_valid_q
+  assign panel_req_compact_a_o = tile_active ? 1'b0 : panel_read_hold_valid_q
     ? panel_read_hold_compact_a_q : raw_panel_req_compact_a;
-  assign panel_req_dtype_o = panel_read_hold_valid_q
+  assign panel_req_dtype_o = tile_active ? npu_engine_pkg::NPU_DTYPE_INT32 : panel_read_hold_valid_q
     ? panel_read_hold_dtype_q : raw_panel_req_dtype;
-  assign panel_req_a_base_o = panel_read_hold_valid_q
+  assign panel_req_a_base_o = tile_active ? 21'd0 : panel_read_hold_valid_q
     ? panel_read_hold_a_base_q : raw_panel_req_a_base;
-  assign panel_req_b_base_o = panel_read_hold_valid_q
+  assign panel_req_b_base_o = tile_active ? 21'd0 : panel_read_hold_valid_q
     ? panel_read_hold_b_base_q : raw_panel_req_b_base;
-  assign panel_req_c_base_o = panel_read_hold_valid_q
+  assign panel_req_c_base_o = tile_active ? tile_write_base : panel_read_hold_valid_q
     ? panel_read_hold_c_base_q : raw_panel_req_c_base;
-  assign panel_req_group_o = panel_read_hold_valid_q
+  assign panel_req_group_o = tile_active ? 15'd0 : panel_read_hold_valid_q
     ? panel_read_hold_group_q : raw_panel_req_group;
-  assign panel_req_pair_o = panel_read_hold_valid_q
+  assign panel_req_pair_o = tile_active ? tile_write_pair : panel_read_hold_valid_q
     ? panel_read_hold_pair_q : raw_panel_req_pair;
-  assign panel_req_wdata_o = raw_panel_req_wdata;
+  assign panel_req_wdata_o = tile_active ? tile_write_data : raw_panel_req_wdata;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -308,14 +320,14 @@ module npu_matrix_direct_array_engine #(
     .done_status_o(legacy_done_status),
     .done_fault_addr_o(legacy_done_fault),
     .done_progress_o(legacy_done_progress),
-    .l1_req_valid_o(l1_req_valid_o),
-    .l1_req_ready_i(l1_req_ready_i),
-    .l1_req_write_o(l1_req_write_o),
-    .l1_req_addr_o(l1_req_addr_o),
-    .l1_req_wdata_o(l1_req_wdata_o),
-    .l1_req_wstrb_o(l1_req_wstrb_o),
-    .l1_rsp_valid_i(l1_rsp_valid_i),
-    .l1_rsp_ready_o(l1_rsp_ready_o),
+    .l1_req_valid_o(legacy_l1_valid),
+    .l1_req_ready_i(l1_req_ready_i && !tile_active),
+    .l1_req_write_o(legacy_l1_write),
+    .l1_req_addr_o(legacy_l1_addr),
+    .l1_req_wdata_o(legacy_l1_data),
+    .l1_req_wstrb_o(legacy_l1_strobe),
+    .l1_rsp_valid_i(l1_rsp_valid_i && !tile_active),
+    .l1_rsp_ready_o(legacy_l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata_i),
     .l1_rsp_status_i(l1_rsp_status_i),
     .panel_req_valid_o(raw_panel_req_valid),
@@ -330,8 +342,8 @@ module npu_matrix_direct_array_engine #(
     .panel_req_group_o(raw_panel_req_group),
     .panel_req_pair_o(raw_panel_req_pair),
     .panel_req_wdata_o(raw_panel_req_wdata),
-    .panel_rsp_valid_i(panel_rsp_valid_i),
-    .panel_rsp_ready_o(panel_rsp_ready_o),
+    .panel_rsp_valid_i(panel_rsp_valid_i && !tile_active),
+    .panel_rsp_ready_o(legacy_panel_rsp_ready),
     .panel_rsp_rdata_i(panel_rsp_rdata_i),
     .panel_rsp_status_i(panel_rsp_status_i),
     .accum_clear_o(accum_clear),
@@ -419,7 +431,7 @@ module npu_matrix_direct_array_engine #(
     .OPERAND_FIFO_DEPTH(OPERAND_FIFO_DEPTH),
     .W4A8_ONLY(W4A8_ONLY)
   ) u_datapath (
-    .parallel_mode_i(fast_active),.parallel_clear_i(fast_clear),.parallel_i(parallel_request),
+    .parallel_dtype_i(parallel_dtype),.parallel_w4a8_i(parallel_w4),.parallel_mode_i(fast_active),.parallel_clear_i(fast_clear),.parallel_i(parallel_request),
     .parallel_ready_o(parallel_ready),.parallel_o(parallel_result),.parallel_result_ready_i(parallel_result_ready),
     .clk_i(clk_i),
     .reset_n(reset_n),

@@ -9,9 +9,9 @@ module tb_npu_matrix_group_requant_desc_decode;
   logic first;
   logic last;
   logic [31:0] rows, n, k, tile_base, tile_cols, total_tiles;
-  logic [19:0] source_addr, weights_addr, profile_addr, output_addr;
-  logic [19:0] activation_addr, wide_addr, common_shift_addr, bias_addr;
-  logic [19:0] output_scale_addr, state_addr, summary_addr;
+  logic [20:0] source_addr, weights_addr, profile_addr, output_addr;
+  logic [20:0] activation_addr, wide_addr, common_shift_addr, bias_addr;
+  logic [20:0] output_scale_addr, state_addr, summary_addr;
   logic [63:0] source_bytes, weights_bytes, profile_bytes, output_bytes;
   logic [63:0] activation_bytes, wide_bytes;
   logic [31:0] state_bytes, summary_bytes, summary_stride;
@@ -94,7 +94,7 @@ module tb_npu_matrix_group_requant_desc_decode;
     desc[216*8 +: 8] = 8'd0;
     check_valid(1'b1, "v2_l1_accum");
     if (!v2 || phase != 2'd1 || !first || last || n != 17 || k != 256 ||
-        total_tiles != 2 || state_addr != 20'h08000 || summary_addr != 20'h08100)
+        total_tiles != 2 || state_addr != 21'h08000 || summary_addr != 21'h08100)
       $fatal(1, "GROUP_REQUANT v2 fields v2=%0b phase=%0d first=%0b last=%0b n=%0d k=%0d tiles=%0d state=%05x summary=%05x",
              v2, phase, first, last, n, k, total_tiles, state_addr, summary_addr);
     desc[32 +: 1] = 1'b1;
@@ -124,8 +124,21 @@ module tb_npu_matrix_group_requant_desc_decode;
     if (!compact_wide || rows != 2)
       $fatal(1, "GROUP_REQUANT v4 rows decode compact=%0b rows=%0d",
              compact_wide, rows);
-    put64(136, 64'd271);
+    put64(136, 64'd263);
     check_valid(1'b0, "v4_short_wide_rows_rejected");
+    // 四行N=19的最后3列：指针已偏移16列，region为last-row offset+tail。
+    put32(64,32'd4);put32(68,32'd19);put32(80,32'd16);put32(84,32'd3);
+    put32(88,32'd3);put32(92,32'd2);
+    put64(96,64'd4096);put64(128,64'd1024);
+    put64(136,64'd480);put32(168,32'd75);put64(120,64'd126);
+    put32(192,32'd256);put32(208,32'd256);put32(176,32'd16);
+    check_valid(1'b1,"v4_last_tile_exact_regions");
+    put64(136,64'd479);check_valid(1'b0,"v4_last_tile_short_wide");put64(136,64'd480);
+    put32(168,32'd74);check_valid(1'b0,"v4_last_tile_short_shift");put32(168,32'd75);
+    put64(120,64'd125);check_valid(1'b0,"v4_last_tile_short_output");put64(120,64'd126);
+    put32(176,32'd15);check_valid(1'b0,"v4_four_row_short_scale");put32(176,32'd16);
+    put32(68,32'd17);put32(80,32'd0);put32(84,32'd16);
+    put32(88,32'd1);put32(92,32'd1);put64(120,64'd64);
     desc[7:0] = 8'd2;
     put32(64, 32'd1);
     put64(96, 64'd1024);
@@ -140,9 +153,9 @@ module tb_npu_matrix_group_requant_desc_decode;
     check_valid(1'b0, "unaligned_common_shift_rejected");
     put64(144, 64'h0000_0000_0000_7000);
     check_valid(1'b1, "aligned_common_shift_accepted");
-    put64(8, 64'h0000_0000_000f_fc00);
+    put64(8, 64'h0000_0000_001f_fc00);
     check_valid(1'b1, "l1_range_exact_end_accepted");
-    put64(8, 64'h0000_0000_000f_fc01);
+    put64(8, 64'h0000_0000_001f_fc01);
     check_valid(1'b0, "l1_range_past_end_rejected");
     put64(8, 64'h0000_0000_0000_1000);
     put64(96, 64'h0000_0001_0000_0400);

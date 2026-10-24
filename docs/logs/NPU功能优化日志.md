@@ -7764,3 +7764,54 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
   另启`matrix_fused_1024_production_physical.log`，监督进程3953061；原报告全部保留。
   新任务将退出码单独写入`/tmp/npu_scaleup_20261024/matrix_fused_physical/exit_code.txt`，
   与8lane Complex修复版独立并行，完整保留原5ns/0.2ns/1ns IO约束。
+
+
+## 2026-10-24：通用共享1024-MAC阵列与批量prefill Linear试验
+
+- 修复扩容入口仅覆盖M=1/K=128私有group的问题。普通Direct在同一128PE bank中按M/K分配
+  八个plane，新增同步BRAM操作数缓存、三层精确行内合并、BRAM部分和和有界取数控制；没有
+  为prefill添加第二套MAC。W4A8/W8A8/W16A16均测试，C种子、INT32饱和、K尾部、非方阵、
+  M>8的B复用及旧16PE配置均保持正确。特殊quant/部分和格式继续经原控制端复用同一bank。
+- 远端128PE正常测试中，M=1/2/4/8/16、N=16、K=128的W4A8计算拍分别为2/4/8/16/32，
+  最大活跃PE均128。整个任务（含装载/写回）分别130/125/131/159/239拍；这些数不是完整模型
+  token周期。B请求均32个256-bit beat，即1024byte，与M无关。M=3/N=7/K=129等尾块正常。
+- 128PE普通/反压、16PE普通/反压、完整group引擎普通/反压通过。128PE新增A首拍、B中段、
+  C写回及C种子读四类错误注入，均返回status=4、排空读响应并能接受下一正常任务。完整SoC
+  128PE/8PV/AXI256 lint通过；已有未连接的板级外设端口及第三方case警告仍存在，不能称零警告。
+- 新增通用批量量化Linear规划器：按L1空间选择1..4row、双缓冲面板组，提供不重叠scratch和
+  GADDR基址，宽projection用有界事件epoch复用有限ID。修复多行A8与双缓冲组合中的旧单行
+  dependency名称。编译器TargetConfig现在对已覆盖的普通Direct报告128PE/1024 W4A8 MAC。
+- 远端25项编译器测试通过，覆盖M尾块、实际assembler命令、256/896/4864几何、L1容量退让、
+  静态DDR流量及事件ID上限。CModel原两行独立golden扩展为四行；49项完整回归通过，四行
+  分组量化输出逐元素等于四次独立单行输出。完整RTL group回归也保留四行独立state/final验证。
+- 四行片段的权重/profile DDR读取相对四次单行调用减少75%；运行时仍按row调用私有分组入口，
+  尚未完成全模型layer-major prefill、causal/KV/position整合，不宣称端到端prefill加速或10 token/s。
+  现有长对话仿真和旧OOC保持运行，新RTL的200MHz物理时序需独立冻结核验。
+- 远端证据：`/tmp/npu_scaleup_20261024/generic_direct_{128,16}.{log,build.log}`、
+  `generic_shared_group_128.{log,build.log}`、`generic_tile_final_lint.log`、
+  `generic_prefill_checks.log`（首轮编译失败和CModel成功记录并存）、
+  `generic_prefill_compiler.log`（修复后25项通过）、`generic_prefill_traffic.json`。
+  小片段命令图为`prefill_linear_4x256x128.json`。设计合同见
+  [VU13P共享PE阵列与Complex并行扩容](../VU13P共享PE阵列与Complex并行扩容.md)。
+
+- 批量片段进一步暴露并修复两处既有ABI问题：多tile的region指针已偏移，最小长度应为最后一行
+  起点加本tile有效列；原RTL/CModel却要求完整N列，导致后续tile被拒绝。四行output-scale
+  长度检查还截掉了row-count高位。现在RTL、CModel和assembler统一长度合同，额外检查N=19、
+  最后3列、四行独立stride、region少1byte拒绝及输出padding保持；相关补充测试已通过。
+  本次合入同时收拢经审查的既有batch v4/profile预取依赖，不包含工作区的静态RMS或INT16
+  argmax等其他实验修改。
+
+- 为隔离其他工作区实验，冻结待提交源码树`0eef9a28b83a285ace1d07b1b6c22815d88521c8`在远端
+  `/tmp/npu_generic_frozen_20261024/src`独立验证。补齐两个原有汇编器JSON fixture后，84项
+  编译器/汇编器测试和48项干净CModel测试均通过；第一次仅因冻结归档漏带fixture而失败的
+  `compiler.missing_fixture.log`保留。工作区额外第49项argmax实验没有混入这次提交。
+- 四行编译片段例：K=896/N=896，权重/profile从1,720,320降到430,080byte，128条命令；
+  K=4864/N=896从9,275,392降到2,318,848byte，使用两组各10tile的预取bank，L1末址1,038,016。
+  这些是指令流逐项累计的流量，未包含全模型其他算子，不能据此得出完整prefill wall time。
+
+- 冻结树最终RTL Direct普通/反压、group普通/反压、描述符末tile/越界测试均通过，监督输出
+  `FROZEN_SHARED_ARRAY_PREFILL_PASS`。远端独立证据目录为`/tmp/npu_generic_frozen_20261024`。
+- 通用Matrix物理核验已在远端启动：128PE、全精度模式、VU13P-2、5ns/0.2ns、父寄存上下文、
+  原1ns IO预算，PID4057330，日志`.work/logs/matrix_generic_tiles_20261024/matrix_generic_1024_physical.log`。
+  初次综合提示新tile控制器的未复位数据寄存器混在异步复位控制always_ff中（Synth 8-7137）；
+  功能回归通过，但需进一步分离data/control寄存更新消除该警告，尚不宣称物理时序通过。

@@ -89,7 +89,12 @@ MATRIX_SRCS := \
 	matrix/direct/npu_matrix_direct_profile_store.sv \
 	matrix/direct/npu_matrix_direct_array_controller.sv \
 	../common/npu_signed_byte_sum_pipeline.sv \
-	matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/direct/npu_matrix_direct_array_engine.sv \
+	matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/tiles/npu_matrix_parallel_row_merge.sv \
+	matrix/memory/npu_matrix_parallel_tile_buffer.sv \
+	matrix/direct/npu_matrix_parallel_tile_decode.sv \
+	matrix/direct/npu_matrix_parallel_tile_engine.sv \
+	matrix/direct/npu_matrix_parallel_execution.sv \
+	matrix/direct/npu_matrix_direct_array_engine.sv \
 	matrix/npu_matrix_engine.sv
 MV_ENGINE_SRCS := \
 	$(MATRIX_SRCS) \
@@ -418,7 +423,13 @@ matrix-direct-array:
 		matrix/direct/npu_matrix_direct_profile_store.sv \
 		matrix/direct/npu_matrix_direct_array_controller.sv \
 	../common/npu_signed_byte_sum_pipeline.sv \
-		matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/direct/npu_matrix_direct_array_engine.sv \
+		matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/tiles/npu_matrix_parallel_row_merge.sv \
+	matrix/memory/npu_matrix_parallel_tile_buffer.sv \
+	matrix/direct/npu_matrix_parallel_tile_decode.sv \
+	matrix/direct/npu_matrix_parallel_tile_engine.sv \
+	matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv \
+	matrix/direct/npu_matrix_parallel_execution.sv \
+	matrix/direct/npu_matrix_direct_array_engine.sv \
 		tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_matrix_direct_array_engine.sv
 	vvp $(OBJ_ROOT)/matrix-direct-array/tb_npu_matrix_direct_array_engine.vvp \
@@ -448,7 +459,13 @@ matrix-direct-array-verilator:
 		matrix/direct/npu_matrix_direct_quant_output_pack.sv \
 		matrix/direct/npu_matrix_direct_profile_store.sv \
 	../common/npu_signed_byte_sum_pipeline.sv \
-		matrix/direct/npu_matrix_direct_array_controller.sv matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/direct/npu_matrix_direct_array_engine.sv \
+		matrix/direct/npu_matrix_direct_array_controller.sv matrix/tiles/npu_matrix_plane_reduce_pipeline.sv matrix/memory/npu_matrix_parallel_group_buffer.sv matrix/memory/npu_matrix_parallel_group_feeder.sv matrix/tiles/npu_matrix_parallel_row_merge.sv \
+	matrix/memory/npu_matrix_parallel_tile_buffer.sv \
+	matrix/direct/npu_matrix_parallel_tile_decode.sv \
+	matrix/direct/npu_matrix_parallel_tile_engine.sv \
+	matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv \
+	matrix/direct/npu_matrix_parallel_execution.sv \
+	matrix/direct/npu_matrix_direct_array_engine.sv \
 		tb/npu_pipelined_memory_model.sv tb/tb_npu_matrix_direct_array_engine.sv
 	$(OBJ_ROOT)/matrix-direct-array-verilator/Vtb_npu_matrix_direct_array_engine \
 		$(DIRECT_ARRAY_PLUSARGS)

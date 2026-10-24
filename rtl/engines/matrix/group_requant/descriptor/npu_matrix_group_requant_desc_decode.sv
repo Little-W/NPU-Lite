@@ -82,6 +82,7 @@ module npu_matrix_group_requant_desc_decode (
   );
     begin
       case (rows[2:0])
+        3'd1: rows_multiply = {2'b0, value};
         3'd2: rows_multiply = {1'b0, value, 1'b0};
         3'd3: rows_multiply = {1'b0, value, 1'b0} + {2'b0, value};
         3'd4: rows_multiply = {value, 2'b0};
@@ -165,9 +166,11 @@ module npu_matrix_group_requant_desc_decode (
       {5'd0,((({2'd0,k_o[12:0]}<<2)+15'd7) & 15'h7ff8)}, rows_o);
     activation_batch_min_bytes = rows_multiply(
       {7'd0,((k_o[12:0]+13'd7)&13'h1ff8)}, rows_o);
+    // 指针已指向本tile首列，只要求覆盖最后一行的有效列，不重复要求完整N列尾部。
     shift_batch_min_bytes = rows_multiply(
-      {1'd0,((n_o[18:0]+19'd7)&19'h7fff8)}, rows_o);
-    wide_batch_min_bytes = rows_multiply({n_o[16:0],3'b000}, rows_o);
+      {1'd0,((n_o[18:0]+19'd7)&19'h7fff8)}, rows_o-32'd1)+{18'd0,tile_cols_o[4:0]};
+    wide_batch_min_bytes = rows_multiply({n_o[16:0],3'b000}, rows_o-32'd1)+
+      {15'd0,tile_cols_o[4:0],3'b000};
     state_batch_min_bytes = rows_multiply(20'd64, rows_o);
     summary_batch_min_bytes = rows_multiply(
       summary_min_bytes[20:0], rows_o);
@@ -188,12 +191,13 @@ module npu_matrix_group_requant_desc_decode (
        summary_bytes_o[31:21] == 0 && summary_min_bytes[36:21] == 0 &&
        {2'd0,summary_bytes_o[20:0]} >= summary_batch_min_bytes &&
        output_scale_bytes[31:21] == 0 &&
-       {2'd0,output_scale_bytes[20:0]} >= {18'd0,rows_o[1:0],2'b00});
+       {2'd0,output_scale_bytes[20:0]} >= {18'd0,rows_o[2:0],2'b00});
     if (batch_version && phase_o == 2'd3)
       batch_regions_valid = batch_regions_valid &&
         output_bytes_o[63:21] == 0 &&
         {2'd0,output_bytes_o[20:0]} >= rows_multiply(
-          {1'd0,((n_o[18:0]*19'd2+19'd7)&19'h7fff8)}, rows_o);
+          {1'd0,((n_o[18:0]*19'd2+19'd7)&19'h7fff8)}, rows_o-32'd1)+
+            {17'd0,tile_cols_o[4:0],1'b0};
     v2_o = version == 8'd2;
     compact_wide_o = version == 8'd3 || version == 8'd4;
     tiled_version = v2_o || compact_wide_o || batch_version;

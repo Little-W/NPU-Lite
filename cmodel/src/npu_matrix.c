@@ -3378,7 +3378,7 @@ static npu_status_t npu_matrix_mqr4_tiled_final(
     return NPU_STATUS_SUCCESS;
 }
 
-npu_status_t npu_matrix_mqr4_tiled_execute(
+static npu_status_t npu_matrix_mqr4_tiled_execute_single(
     npu_model_t *model, const npu_matrix_mqr4_desc_t *desc,
     npu_matrix_mqr4_trace_t *trace, uint64_t *progress)
 {
@@ -3420,6 +3420,181 @@ npu_status_t npu_matrix_mqr4_tiled_execute(
     trace->output_scale = output_scale;
     trace->row_shift = row_shift;
     trace->output_shift = output_shift;
+    return NPU_STATUS_SUCCESS;
+}
+
+static int npu_matrix_mqr4_batch_range_valid(
+    const npu_model_t *model, const npu_tensor_t *tensor,
+    uint64_t bytes)
+{
+    return tensor->region_bytes >= bytes &&
+        npu_memory_range_valid(model, tensor->space, tensor->addr, bytes);
+}
+
+static uint64_t npu_matrix_mqr4_batch_stride(uint64_t bytes)
+{
+    return (bytes + 7u) & ~UINT64_C(7);
+}
+
+static int npu_matrix_mqr4_batch_addr(
+    uint64_t base, uint64_t stride, uint32_t row, uint64_t *address)
+{
+    uint64_t offset;
+
+    if (address == (uint64_t *)0 ||
+        (stride != 0u && (uint64_t)row > UINT64_MAX / stride)) {
+        return 0;
+    }
+    offset = stride * row;
+    if (UINT64_MAX - base < offset) return 0;
+    *address = base + offset;
+    return 1;
+}
+
+npu_status_t npu_matrix_mqr4_tiled_execute(
+    npu_model_t *model, const npu_matrix_mqr4_desc_t *desc,
+    npu_matrix_mqr4_trace_t *trace, uint64_t *progress)
+{
+    npu_matrix_mqr4_desc_t row_desc;
+    npu_matrix_mqr4_trace_t row_trace;
+    uint64_t row_count;
+    uint64_t source_stride;
+    uint64_t activation_stride;
+    uint64_t output_stride;
+    uint64_t shift_stride;
+    uint64_t wide_bytes;
+    uint64_t summary_stride;
+    uint64_t output_bytes;
+    uint64_t progress_total = 0u;
+    uint32_t row;
+    npu_status_t status;
+
+    if (desc == (const npu_matrix_mqr4_desc_t *)0 ||
+        desc->descriptor_version !=
+            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH) {
+        return npu_matrix_mqr4_tiled_execute_single(
+            model, desc, trace, progress);
+    }
+    if (model == (npu_model_t *)0 ||
+        trace == (npu_matrix_mqr4_trace_t *)0 ||
+        progress == (uint64_t *)0 || desc->rows < 2u ||
+        desc->rows > NPU_MATRIX_MQR4_MAX_BATCH_ROWS ||
+        desc->n == 0u || desc->k == 0u ||
+        desc->phase == NPU_MATRIX_MQR4_PHASE_PREP ||
+        desc->phase > NPU_MATRIX_MQR4_PHASE_FINAL ||
+        desc->tile_columns == 0u || desc->tile_columns > 16u ||
+        (desc->tile_column_base & 15u) != 0u ||
+        desc->tile_column_base >= desc->n ||
+        desc->tile_columns > desc->n - desc->tile_column_base) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    row_count = desc->rows;
+    source_stride = npu_matrix_mqr4_batch_stride((uint64_t)desc->k * 4u);
+    activation_stride = npu_matrix_mqr4_batch_stride(desc->k);
+    output_stride = npu_matrix_mqr4_batch_stride((uint64_t)desc->n * 2u);
+    shift_stride = npu_matrix_mqr4_batch_stride(desc->n);
+    wide_bytes = (uint64_t)desc->n * NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES;
+    summary_stride = (uint64_t)desc->total_tiles *
+        NPU_MATRIX_MQR4_SUMMARY_BYTES;
+    output_bytes = desc->phase == NPU_MATRIX_MQR4_PHASE_FINAL
+        ? (row_count - 1u) * output_stride + (uint64_t)desc->tile_columns * 2u
+        : desc->output.region_bytes;
+    if (row_count > UINT64_MAX / source_stride ||
+        row_count > UINT64_MAX / activation_stride ||
+        row_count > UINT64_MAX / output_stride ||
+        row_count > UINT64_MAX / shift_stride ||
+        row_count > UINT64_MAX / wide_bytes ||
+        row_count > UINT64_MAX / desc->n ||
+        row_count > UINT64_MAX / NPU_MATRIX_MQR4_STATE_BYTES ||
+        (summary_stride != 0u && row_count > UINT64_MAX / summary_stride) ||
+        row_count > UINT64_MAX / 4u ||
+        !npu_matrix_mqr4_batch_range_valid(
+            model, &desc->source, row_count * source_stride) ||
+        !npu_matrix_mqr4_batch_range_valid(
+            model, &desc->activation_codes, row_count * activation_stride) ||
+        (desc->phase == NPU_MATRIX_MQR4_PHASE_FINAL &&
+         !npu_matrix_mqr4_batch_range_valid(
+             model, &desc->output, output_bytes)) ||
+        !npu_matrix_mqr4_batch_range_valid(
+            model, &desc->common_shifts,
+            (row_count - 1u) * shift_stride + desc->tile_columns) ||
+        !npu_matrix_mqr4_batch_range_valid(
+            model, &desc->wide_accumulators,
+            (row_count - 1u) * wide_bytes +
+                (uint64_t)desc->tile_columns * NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES) ||
+        !npu_matrix_mqr4_batch_range_valid(
+            model, &desc->state,
+            row_count * NPU_MATRIX_MQR4_STATE_BYTES) ||
+        !npu_matrix_mqr4_batch_range_valid(
+            model, &desc->summaries, row_count * summary_stride) ||
+        desc->output_scale_region_bytes < row_count * 4u ||
+        !npu_memory_range_valid(
+            model, desc->output_scale_space, desc->output_scale_addr,
+            row_count * 4u)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+
+    (void)memset(trace, 0, sizeof(*trace));
+    *progress = 0u;
+    for (row = 0u; row < desc->rows; row++) {
+        uint64_t output_row_stride = desc->phase == NPU_MATRIX_MQR4_PHASE_FINAL
+            ? output_stride : 0u;
+
+        row_desc = *desc;
+        row_desc.descriptor_version =
+            NPU_MATRIX_MQR4_DESC_VERSION_COMPACT_WIDE;
+        row_desc.rows = 1u;
+        if (!npu_matrix_mqr4_batch_addr(
+                desc->source.addr, source_stride,
+                row, &row_desc.source.addr) ||
+            !npu_matrix_mqr4_batch_addr(
+                desc->activation_codes.addr, activation_stride,
+                row, &row_desc.activation_codes.addr) ||
+            !npu_matrix_mqr4_batch_addr(
+                desc->common_shifts.addr, shift_stride,
+                row, &row_desc.common_shifts.addr) ||
+            !npu_matrix_mqr4_batch_addr(
+                desc->wide_accumulators.addr, wide_bytes,
+                row, &row_desc.wide_accumulators.addr) ||
+            !npu_matrix_mqr4_batch_addr(
+                desc->state.addr, NPU_MATRIX_MQR4_STATE_BYTES,
+                row, &row_desc.state.addr) ||
+            !npu_matrix_mqr4_batch_addr(
+                desc->summaries.addr, summary_stride,
+                row, &row_desc.summaries.addr) ||
+            !npu_matrix_mqr4_batch_addr(
+                desc->output_scale_addr, 4u,
+                row, &row_desc.output_scale_addr) ||
+            !npu_matrix_mqr4_batch_addr(
+                desc->output.addr, output_row_stride,
+                row, &row_desc.output.addr)) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        row_desc.source.region_bytes = (uint64_t)desc->k * 4u;
+        row_desc.activation_codes.region_bytes = desc->k;
+        if (desc->phase == NPU_MATRIX_MQR4_PHASE_FINAL) {
+            row_desc.output.region_bytes =
+                (uint64_t)desc->tile_columns * 2u;
+        }
+        row_desc.common_shifts.region_bytes =
+            desc->tile_columns;
+        row_desc.wide_accumulators.region_bytes =
+            (uint64_t)desc->tile_columns *
+                NPU_MATRIX_MQR4_COMPACT_WIDE_BYTES;
+        row_desc.state.region_bytes = NPU_MATRIX_MQR4_STATE_BYTES;
+        row_desc.summaries.region_bytes = summary_stride;
+        row_desc.output_scale_region_bytes = 4u;
+        status = npu_matrix_mqr4_tiled_execute_single(
+            model, &row_desc, &row_trace, &progress_total);
+        if (status != NPU_STATUS_SUCCESS) return status;
+        if (row == 0u) *trace = row_trace;
+        if (UINT64_MAX - *progress < progress_total) {
+            *progress = UINT64_MAX;
+        } else {
+            *progress += progress_total;
+        }
+        progress_total = 0u;
+    }
     return NPU_STATUS_SUCCESS;
 }
 
