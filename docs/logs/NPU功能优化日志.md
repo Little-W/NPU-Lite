@@ -7659,3 +7659,28 @@ lane延迟/反压另6组通过。256项INT16正常12372→434拍；这不是整�
   `complex_engine4_scaleup_regression.log`、`complex_engine8_scaleup_regression.log`、
   `soc_matrix_1024_complex_8_lint.log`、`scaleup_module_line_audit.log`、`cmodel_scaleup_regression.log`。
   PV普通及反压明细在`/tmp/npu_scaleup_20261024/complex_pv_{4,8}.build.log`。
+
+### 本轮扩容的补充验收与远端后台任务
+
+- 进一步覆盖128-bit口完整INT16 byte offset 0/2/4/6/8/10/12/14和FP32 offset4/8/12，
+  普通及反压回归通过。4-lane基线258条成功提交记录均能在8-lane扩展测试的346条成功
+  记录中逐字找到，没有输出缺失或新增数值偏差。摘要与对照分别归档为
+  `complex_pv4_baseline_profiles.log`、`complex_pv8_full_alignment_profiles.log`和
+  `complex_pv8_numerical_equivalence.json`，位于上述远端证据根目录。
+- 为排除主工作区其他未提交修改的影响，从干净提交单独导出源码并在远端验证：
+  CModel **48 tests / 0 failures**、128PE完整Group Requant普通/反压全部通过。
+  此前49项是主工作区含额外实验测试的成绩，两者不混写。独立提交证据为
+  `clean_commit_scaleup_regression.log`，CModel明细为
+  `/tmp/npu_scaleup_20261024/clean_commit/cmodel.log`。
+- 扩容SoC于远端2026-10-24 11:00启动：128物理PE/1024 W4A8 MAC峰值、8个PV FP32 lane、
+  系统/NPU AXI256、200MHz、DDR时序、零初始KV与32768容量。源文件在构建期间hash稳定；
+  同一二进制并发执行完整ChatML“你好”（最多64输出token）和三轮记忆/阐述fixture
+  （每轮最多341，合计上限1023）。仿真线程2、远端构建32线程、O3，未终止旧任务。
+- 三轮实际UART UI：`soc_scaleup_1024mac_8pv_20261024.stdout`；“你好”UI：
+  `soc_scaleup_1024mac_8pv_nihao_20261024.stdout`。同名前缀`.sim.log`为ASCII硬件遥测，
+  `.manifest.json`记录源和包SHA、构建配置、采样合同与数值验收状态。
+  该图仍为既有argmax诊断，不冒充官方sampling验收，`release_acceptance=false`。
+  两个任务均已输出READY、`uart_text=1`并进入真实prefill；尚无完整回答或实测token/s。
+- 新矩阵与Complex的物理核验并行运行，日志为`matrix_1024_production_physical.log`及
+  `complex_8pv_production_physical.log`。使用冻结提交源码、独立父寄存驱动新宽口，
+  VU13P-2/5ns/0.2ns不确定度与原物理IO预算；新配置尚未得到post-route结论。

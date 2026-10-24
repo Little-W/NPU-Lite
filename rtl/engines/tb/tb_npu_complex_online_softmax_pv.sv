@@ -630,7 +630,7 @@ module tb_npu_complex_online_softmax_pv #(
     // stricter base alignment. All row banks, signed extrema and exponents
     // must remain correct even when the first/last L1 beats are partial.
     for(intake_exponent=0;intake_exponent<4;intake_exponent++) begin
-      for(intake_offset=0;intake_offset<4;intake_offset++) begin
+      for(intake_offset=0;intake_offset<(LANES==8 ? 8 : 4);intake_offset++) begin
         reset_online_state();
         int16_mode=1'b1;src0_base=20'he000;
         src1_base=20'he100+20'(intake_offset*2);dst_base=20'he900;
@@ -645,19 +645,22 @@ module tb_npu_complex_online_softmax_pv #(
                    intake_offset*2,INTAKE_EXP[intake_exponent],index,get32('he910+index*4));
       end
     end
-    reset_online_state();
-    int16_mode=1'b0;src0_base=20'he000;src1_base=20'he104;dst_base=20'he900;
-    length=8'd1;valid_length=8'd1;put32('he000,32'd0);
-    for(index=0;index<64;index++)
-      put32('he104+index*4,index[0]?32'hbf800000:32'h40000000);
-    launch(2'd0);launch(2'd2);
-    for(index=0;index<64;index++)
-      if(get32('he910+index*4)!=(index[0]?32'hbf800000:32'h40000000))
-        $fatal(1,"FP32 beat head/tail mismatch lane=%0d got=%h",index,get32('he910+index*4));
+    // 128-bit口还要覆盖offset8/12，不能只沿用旧64-bit口的offset4。
+    for(intake_offset=1;intake_offset<(LANES==8 ? 4 : 2);intake_offset++)begin
+      reset_online_state();
+      int16_mode=1'b0;src0_base=20'he000;src1_base=20'he100+20'(intake_offset*4);dst_base=20'he900;
+      length=8'd1;valid_length=8'd1;put32('he000,32'd0);
+      for(index=0;index<64;index++)
+        put32('he100+intake_offset*4+index*4,index[0]?32'hbf800000:32'h40000000);
+      launch(2'd0);launch(2'd2);
+      for(index=0;index<64;index++)
+        if(get32('he910+index*4)!=(index[0]?32'hbf800000:32'h40000000))
+          $fatal(1,"FP32 beat head/tail mismatch offset=%0d lane=%0d got=%h",intake_offset*4,index,get32('he910+index*4));
+    end
 
     // 四行跨quad的头尾beat在连续换行中也必须正确；独立二进制有理数参考。
     // V[row,lane]=(row+1)*(lane%8-4)/8，四个相同score平均后为5*(lane%8-4)/16。
-    for(intake_offset=0;intake_offset<4;intake_offset++)begin
+    for(intake_offset=0;intake_offset<(LANES==8 ? 8 : 4);intake_offset++)begin
       reset_online_state();int16_mode=1;score_exponent=0;value_exponent=6'd61;
       src0_base=20'he000;src1_base=20'he100+20'(intake_offset*2);dst_base=20'he900;
       length=4;valid_length=4;
