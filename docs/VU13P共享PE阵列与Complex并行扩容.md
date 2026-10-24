@@ -120,3 +120,14 @@ FP32转换tag的七级、每级7-bit延迟与数据严格同行；禁止这一�
 物理实现修复短路径hold。转换延迟、tag索引和RAM写回时刻不变。物理核验壳另外将输出签名
 观察寄存与核内反馈分离，并允许输出FF放入IO位置；只增加核验签名的一拍观察延迟，生产接口
 不变，原IO时序预算与全部核内setup/hold约束保留。最终结论仍以post-route为准。
+
+## SoC chat构建配置
+
+根目录`make qwen25-soc-chat`的构建默认选择128PE、8路PV、NPU/系统AXI256；通用SoC RTL
+默认仍保留16PE/4路配置，专用chat构建显式传参。可用`NPU_MATRIX_PHYSICAL_PE_COUNT`、
+`NPU_COMPLEX_ONLINE_LANES`、`NPU_AXI_DATA_WIDTH`和`SYSTEM_AXI_DATA_WIDTH`选择其他配置。
+chat对象目录同时编码两侧总线宽度、PE数与PV lane数，根前端启动的路径与子make实际构建目录
+一致；显式指定模拟器路径时，构建也使用该路径的父目录。配置选项不改变模型ISA或量化包。
+
+大阵列仿真的遥测在正常百万拍窗口前增加10000/100000/500000拍启动点，保持实际UART文本
+与遥测分流。计时仍使用CPU输出完整文字的实际周期，启动进度不是输出token，也不代表性能验收。

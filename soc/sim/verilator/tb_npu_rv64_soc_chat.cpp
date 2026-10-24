@@ -1391,8 +1391,12 @@ int main(int argc, char **argv)
                 profile_previous = current;
             }
         }
+        // 大阵列仿真的墙钟速度较慢，常规百万拍窗口前保留三个启动检查点。
+        // 仍只进入遥测日志，不向实际UART文字流注入进度消息。
+        const bool startup_progress = cycle < progress_cycles &&
+            (cycle == 10000 || cycle == 100000 || cycle == 500000);
         if (progress_cycles != 0 && cycle != 0 &&
-            cycle % progress_cycles == 0) {
+            (startup_progress || cycle % progress_cycles == 0)) {
             const double wall_seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - wall_start).count();
             std::cout << std::fixed << std::setprecision(3)

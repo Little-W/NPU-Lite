@@ -7738,3 +7738,23 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
 - 远端系统盘短时耗尽，补充脚本上传失败后重传；保留全部活跃任务、模型、结果。已解压的本轮
   源归档转至/tmp并保留原路径链接，Oct7—11已完成Verilator构建移至/home并保留路径链接。
   新构建和大日志继续放/tmp，避免系统盘影响仿真输出。
+
+
+### 融合版扩容SoC后台复核与Make入口
+
+- 远端2026-10-24 11:53:32开始运行融合版：128PE/1024 W4A8 MAC每拍、8路FP32 PV、
+  DDR256/200MHz、32768 KV容量、零预载KV、完整ChatML。构建57.364s，构建期间源码hash
+  稳定；源同步不带.git，manifest改为明确记录本地209323e基线与实际源码hash，保留最初
+  因读取远端.git失败的构建日志。
+- 同一二进制并发运行“你好”至EOS/64token和三轮记忆/阐述、每轮341token的fixture。
+  三轮进程3950883，“你好”3950885；这些PID仅供此次记录，应以进程命令和manifest复核。
+  三轮UI为`soc_scaleup_fused_1024mac_8pv_20261024.stdout`，“你好”为
+  `soc_scaleup_fused_1024mac_8pv_nihao_20261024.stdout`；同名前缀`.sim.log`是ASCII遥测。
+- 两个任务均已输出READY及`uart_text=1`并进入真实prefill。首百万拍accepted=2546、
+  独立ACT_SUM阶段计数为0，说明融合校正路径确已在SoC使用；该采样点尚未输出token，
+  不宣称完整中文正确性或10 token/s已通过。图仍是既有argmax诊断，release_acceptance=false。
+- chat遥测增加1万/10万/50万拍启动点；只写遥测，不污染UART文本。
+  根Make入口默认接入128PE/8PV、AXI256，参数可覆盖；对象路径编码总线/PE/PV配置，修复根
+  Make启动路径与子make构建目录不一致的问题。远端展开核验128/8/256、16/4/128、8/4/64
+  三组参数和对象目录一致，证据`chat_scaleup_make_validation.json`；这是构建展开检查，
+  不冒充三组配置各自完成整机仿真。当前真实新SoC配置另有上述已启动的RTL二进制佐证。
