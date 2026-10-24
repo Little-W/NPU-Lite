@@ -7830,3 +7830,10 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
 - 将C种子/输出payload等未复位数据寄存器移至独立posedge块，保留原CE和数据延迟；状态和信用
   仍异步复位。分离后Direct普通/反压、完整group普通/反压输出检查均通过。此修改针对首轮
   Synth 8-7137；是否消除全部相关综合提示及200MHz setup/hold仍以新的物理核验报告为准。
+
+- `eaa5f1e`的原生入口/数据寄存分离版已另启远端物理核验，冻结源码树
+  `e5cfb91b7cf302b7ea3c12348cd0b333f73c19bd`，监督PID4064180。日志为
+  `.work/logs/matrix_generic_tiles_20261024/matrix_generic_native_1024_physical.log`，
+  仍用VU13P-2、200MHz、0.2ns不确定度、原1ns输出预算及父寄存上下文；首轮旧版OOC保留。
+  汇总与持久化单元测试证据在同目录`validation.json`及`frozen_*.log`，不包含完整SoC批量prefill
+  或10 token/s验收结论。
