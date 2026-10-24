@@ -1426,3 +1426,35 @@ fp32_reciprocal_approx合同全部相同。随后冻结9b9ac4d源码，对原mat
 推断。因此不为合成夹具的周期改善修改默认RTL，更不会强迫模型scale变为2的幂而
 改变既有精度。后续若要消除静态scale的任务倒数，应先研究由编译器预计算同合同的
 倒数及显式参数格式，独立校验驱动/CModel/RTL和动态更新语义，不能隐式复用保留字段。
+
+
+### 最新运行进度、布局审查与UART验收缺口
+
+新f05c507整机任务推进至3M周期、host wall490.918s，提交7892条、处理7955条，program
+error=0。FP32_REQUANT活动11928拍，Matrix/Complex活动1989100/379035拍，重叠120761拍。
+仍在第一个真实prefill位置，没有把这些周期换算成回答token/s，也未把不同运行进度的
+累计占比当作严格A/B性能结论。实际模拟器PID3862369当时仍在运行。
+
+另直接复用同一新二进制启动 `soc_fp32_requant_nihao_real_prefill_20261024`，监督PID3867025。
+输入完整ChatML“你好”，最多64生成token或EOS；保留32K容量、真实零KV prefill、DDR
+时序和2线程，不重新编译、不使用固定前缀KV。frontend摘要须与父构建manifest相同。
+同前缀 `.stdout/.sim.log/.manifest.json` 保留UART界面、原始记录和身份。旧“你好”和
+全部三轮任务继续保留，未因等待过长重启。
+
+对生产7c714dc的不可变post_place.dcp完成审查：global setup−1.176ns，最差为父上下文
+activity_o[50]，clock insertion2.842ns、数据2.099ns、输出预算1ns；这是Fully Placed，
+还不是最终route结论。`complex_current_production_place_audit.log` 保存完成标志；另运行
+`complex_current_production_place_core_audit.log` 分类核内/父级/跨边界端点。不能因为最差
+一条位于外部便声称内部时序通过，所有原完整route任务仍保留。
+
+本轮进一步核查发现正式验收还存在软件输出范围差异：interactive的
+flush_pending_uart仅由CPU发送 `SOC_QWEN25_CHAT_TOKEN` 数字记录，host frontend解码
+并打印文字；固定oracle模式才通过CPU UART发送oracle词表中的文字和OSC时间记录。
+因此目前交互任务用于整图推理/IRQ/KV/数值检查，不能直接等同于“CPU发出完整任意回答
+文字”的性能验收，`analyze_qwen25_full_benchmark.py`也只接受固定FULL测试记录。
+
+下一阶段需由编译器导出完整词表的token→原始字节表，CPU在NPU下一步推理期间查表并
+发送UART文字；必须支持跨token UTF-8字节片段、特殊token空输出和非法ID拒绝，不能
+使用测试答案的有限oracle词表替代。计时按最后一个可见UART字节完成，另列TTFT、
+decode、prefill与宿主仿真耗时。现有官方sampling未接入也是独立未完成项；本轮没有
+改变argmax来掩盖该缺口，完整长对话语义与10 token/s目标仍未验收。
