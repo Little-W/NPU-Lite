@@ -63,3 +63,16 @@ score 顺序、RNE 或覆盖信用。实际器件映射和 hold 余量仍以布�
 `complex-quant-row-stream` 用test-only的块式冻结参考作109组数值/故障对照；参考模块
 不进入综合源表。`complex-throughput` 同时检查完整Complex及计算窗口填充/排空，
 不将窗口95%以上等同于整任务或SoC利用率。
+
+
+`streams/npu_complex_scaled_quant_streams.sv` 将动态A8和通用FP32重量化接到同一组
+L1/math/FMA客户端。`npu_complex_fp32_requant_stream.sv` 每任务一次倒数，两个FP32/beat
+连续进入原FMA pair和两条标准整数转换流水；四个BRAM bank驻留行结果后按beat写回。
+INT8、INT16、compact-A填充及QFR1参数合同保持不变；不匹配的形状/同址任务走兼容路径。
+数学请求入口另用两项CUT_READY FIFO，保持标量单在途、同类EXP连续流的原准入规则。
+
+`make -C rtl/engines complex-fp32-requant-stream` 对照原标量执行和新流式执行的实际完整
+引擎，覆盖任意正有限scale、特殊值、clamp、compact填充、错误排空和同址回退；第二个
+测试仅用identity lane模型验证两路不同延迟/反压下的握手，不作为浮点数值黄金参考。
+`complex-throughput` 和 `complex-math-dispatch` 保留完整引擎以及连续EXP、标量ADD、
+反压和复位回归。新通路不新增浮点乘法器；完整物理时序仍须独立验收。

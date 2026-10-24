@@ -34,6 +34,7 @@ module npu_complex_route_decode (
   logic route_reserved_sum_mac_tail_q;
   logic route_reserved_mixed_tail_q;
   logic route_src2_stride_zero_q;
+  logic qfp32_format_q,qfp32_address_q;
   logic dynamic_format_q;
   logic dynamic_address_q;
   logic online_format_q;
@@ -248,6 +249,26 @@ module npu_complex_route_decode (
       route_aux0_base == 0 && route_src0_base[2:0] == 0 &&
       route_src1_base[7:0] == 0 && route_dst_base[5:0] == 0;
 
+  // 通用FP32重量化的连续整行；其他形状/格式继续由兼容控制器校验与执行。
+  wire qfp32_compact=route_numeric_cfg[17];
+  wire [24:0] qfp32_dst_bytes=qfp32_compact ? (25'(route_length[8:0])<<1) : route_quant_dst_size;
+  wire [24:0] qfp32_dst_end={4'd0,route_dst_base[20:0]}+qfp32_dst_bytes;
+  wire qfp32_format=opcode_i==NPU_COMPLEX_FP32_REQUANTIZE &&
+    (route_numeric_cfg & 32'hfffd_ff3f)==32'h0001_9002 &&
+    (route_dst_dtype==NPU_DTYPE_INT8 || route_dst_dtype==NPU_DTYPE_INT16) &&
+    (!qfp32_compact || route_dst_dtype==NPU_DTYPE_INT8) && route_function==19 &&
+    route_rows==1 && route_length>=16 && route_length<=256 &&
+    ((qfp32_compact || route_dst_dtype==NPU_DTYPE_INT16) ? route_length[1:0]==0 : route_length[2:0]==0) &&
+    route_src0_stride==(route_length<<2) && route_src1_stride==0 && route_src2_stride==0 &&
+    route_dst_stride=={7'd0,qfp32_dst_bytes};
+  wire qfp32_address=route_src0_base[63:21]==0 && route_dst_base[63:21]==0 &&
+    route_qparams_base[63:21]==0 && route_src1_base==0 && route_src2_base==0 && route_aux0_base==0 &&
+    route_src0_base[2:0]==0 && route_dst_base[2:0]==0 && route_qparams_base[5:0]==0 &&
+    route_quant_src0_end<=25'h20_0000 && qfp32_dst_end<=25'h20_0000 &&
+    route_quant_qparams_end<=25'h20_0000 &&
+    (qfp32_dst_end<={4'd0,route_src0_base[20:0]} || route_quant_src0_end<={4'd0,route_dst_base[20:0]}) &&
+    (qfp32_dst_end<={4'd0,route_qparams_base[20:0]} || route_quant_qparams_end<={4'd0,route_dst_base[20:0]});
+  wire routed_fp32_requant_desc_valid=route_common_desc_q && route_reserved_qact_q && qfp32_format_q && qfp32_address_q;
   wire fp32_opcode = opcode_i == NPU_COMPLEX_FP32_ADD;
   wire sum_opcode = opcode_i == NPU_COMPLEX_FP32_SUM;
   wire mixed_fma_opcode = opcode_i == NPU_COMPLEX_MIXED_FMA;
@@ -638,6 +659,7 @@ module npu_complex_route_decode (
       route_reserved_sum_mac_tail_q <= route_reserved_sum_mac_tail_zero;
       route_reserved_mixed_tail_q <= route_reserved_mixed_tail_zero;
       route_src2_stride_zero_q <= route_src2_stride == 0;
+      qfp32_format_q<=qfp32_format; qfp32_address_q<=qfp32_address;
       dynamic_format_q <= dynamic_format;
       dynamic_address_q <= dynamic_address;
       online_format_q <= online_format;
@@ -693,6 +715,7 @@ module npu_complex_route_decode (
     result_o.route_argmax_src_end = route_argmax_src_end;
     result_o.route_argmax_dst_end = route_argmax_dst_end;
     result_o.dynamic_opcode = dynamic_opcode;
+    result_o.routed_fp32_requant_desc_valid=routed_fp32_requant_desc_valid;
     result_o.route_dynamic_source_int8 = route_dynamic_source_int8;
     result_o.route_dynamic_length = route_dynamic_length;
     result_o.rms_a8_function = rms_a8_function;

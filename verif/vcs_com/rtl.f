@@ -70,6 +70,9 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_float_to_fixed_lane.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_mixed_fma_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_scaled_stream_pkg.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_fp32_requant_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_scaled_quant_streams.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_dynamic_a8_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_rms_a8_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_rms_a8_stream.sv

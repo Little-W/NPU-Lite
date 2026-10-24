@@ -4583,3 +4583,15 @@ VU13P-2、5ns/.2ns uncertainty；setup+0.687ns/TNS0，综合hold−.171ns/26016�
 这是完整Matrix/Vector综合结果，不能替代布局布线通过，也没有与不同配置的旧面积
 比较后宣称面积下降。证据 `matrix_final_stream_v2_ooc_complete.log` 与
 `/tmp/npu_goal_20261024/matrix_final_stream_v2/ooc_complete_results/`。
+
+
+## 2026-10-24：共享FMA的FP32重量化流增量资源
+
+新通用FP32重量化行流复用既有FMA/math客户端，不新增浮点乘法器/EXP；存储使用四个
+32×32同步1R1W BRAM bank，转换复用标准FP32→整数模块。VU13P-2、5ns/.2ns、2线程
+叶级综合：1500 LUT（其中1493 logic、7 SRL、0 distributed RAM）、1711 FF、4 RAMB18
+即2 BRAM36等效、0 DSP。setup+2.219ns仅为综合结果。
+该叶级报告不包含被复用的共享FMA/math，也不代表完整Complex面积下降；新增转换与
+队列的全核资源、物理setup/hold仍待 `complex_fp32_requant_production_impl.log` 核验。
+身份见 `.work/vu13p_goal_20261024/fp32_requant_production/manifest.json`，详细资源报告
+为远端 `/tmp/npu_goal_20261024/fp32_requant_stream_v3/synth/utilization.rpt`。

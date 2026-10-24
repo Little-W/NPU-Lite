@@ -327,14 +327,14 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
       end
       if (!done_valid)
         $fatal(1, "complex done timeout dyn_state=%0d issue=%0d read=%0d fma_issue=%0d fma_rsp=%0d wr_rsp=%0d tags=%0b out=%0b",
-            dut.u_dynamic_a8_stream.state_q,
-            dut.u_dynamic_a8_stream.pass2_issue_q,
-            dut.u_dynamic_a8_stream.pass2_read_rsp_q,
-            dut.u_dynamic_a8_stream.pass2_fma_issue_q,
-            dut.u_dynamic_a8_stream.pass2_fma_rsp_q,
-            dut.u_dynamic_a8_stream.pass2_write_rsp_q,
-            dut.u_dynamic_a8_stream.tag_m_valid,
-            dut.u_dynamic_a8_stream.out_m_valid);
+            dut.u_dynamic_a8_stream.u_a8.state_q,
+            dut.u_dynamic_a8_stream.u_a8.pass2_issue_q,
+            dut.u_dynamic_a8_stream.u_a8.pass2_read_rsp_q,
+            dut.u_dynamic_a8_stream.u_a8.pass2_fma_issue_q,
+            dut.u_dynamic_a8_stream.u_a8.pass2_fma_rsp_q,
+            dut.u_dynamic_a8_stream.u_a8.pass2_write_rsp_q,
+            dut.u_dynamic_a8_stream.u_a8.tag_m_valid,
+            dut.u_dynamic_a8_stream.u_a8.out_m_valid);
       if (done_status !== expected_status)
         $fatal(1, "complex status %02x expected %02x fault=%012x",
                done_status, expected_status, done_fault_addr);

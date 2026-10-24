@@ -3,6 +3,7 @@ module npu_complex_engine #(
   // commands.  Keep the general-purpose implementation as the default, and
   // let the FPGA deployment profile prove this legacy route unreachable at
   // elaboration so its stream datapaths can be removed by synthesis.
+  parameter bit ENABLE_FP32_REQUANT_STREAM=1'b1,
   parameter bit ENABLE_GENERIC_SUM_STREAMS = 1'b1,
   parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1,
   // The Qwen FPGA command graph can use a deployment profile without the
@@ -348,6 +349,7 @@ module npu_complex_engine #(
 
    assign task_ready_o = task_router_rsp.task_ready_o;
   npu_complex_task_router #(
+    .ENABLE_FP32_REQUANT_STREAM(ENABLE_FP32_REQUANT_STREAM),
     .ENABLE_LEGACY_SLOW_CONTROLLER(ENABLE_LEGACY_SLOW_CONTROLLER),
     .ENABLE_QWEN_NORM_ONLY_CONTROLLER(ENABLE_QWEN_NORM_ONLY_CONTROLLER),
     .ENABLE_GENERIC_SUM_STREAMS(ENABLE_GENERIC_SUM_STREAMS),
@@ -840,7 +842,11 @@ module npu_complex_engine #(
     .l1_rsp_status_i(l1_fabric_rsp.online_l1_rsp_status)
   );
 
-  npu_complex_dynamic_a8_stream u_dynamic_a8_stream (
+  npu_complex_scaled_quant_streams u_dynamic_a8_stream (
+    .fp32_requant_i(task_router_rsp.opcode_route_q==NPU_COMPLEX_FP32_REQUANTIZE),
+    .compact_a_i(task_router_rsp.desc_route_q[16'h38*8+17]),
+    .dst_dtype_i(task_router_rsp.launch_dst_dtype_q),
+    .qparams_base_i(task_router_rsp.launch_quant_qparams_base_q),
     .clk_i(clk_i), .reset_n(reset_n),
     .task_valid_i(task_router_rsp.dynamic_task_valid), .task_ready_o(dynamic_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q),

@@ -85,6 +85,9 @@ set sources [list \
   $root/rtl/engines/complex/arithmetic/npu_complex_float_to_fixed_lane.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv \
   $root/rtl/engines/complex/streams/npu_complex_mixed_fma_stream.sv \
+  $root/rtl/engines/complex/arithmetic/npu_complex_scaled_stream_pkg.sv \
+  $root/rtl/engines/complex/streams/npu_complex_fp32_requant_stream.sv \
+  $root/rtl/engines/complex/streams/npu_complex_scaled_quant_streams.sv \
   $root/rtl/engines/complex/streams/npu_complex_dynamic_a8_stream.sv \
   $root/rtl/engines/complex/streams/npu_complex_rms_a8_pkg.sv \
   $root/rtl/engines/complex/streams/npu_complex_rms_a8_stream.sv \

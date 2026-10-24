@@ -36,6 +36,7 @@ package npu_complex_route_decode_pkg;
     logic [24:0] route_argmax_src_end;
     logic [24:0] route_argmax_dst_end;
     logic dynamic_opcode;
+    logic routed_fp32_requant_desc_valid;
     logic route_dynamic_source_int8;
     logic [12:0] route_dynamic_length;
     logic rms_a8_function;

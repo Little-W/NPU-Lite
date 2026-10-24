@@ -9,6 +9,33 @@ module npu_complex_math_dispatch (
   output logic [1:0] alu_operation_o,output logic [31:0] alu_operand0_o,alu_operand1_o,
   input logic alu_rsp_valid_i,output logic alu_rsp_ready_o,input logic [31:0] alu_rsp_result_i
 );
+  // 每条数学请求保留完整操作/操作数，入口时序与下游算术ready解耦，稳态II=1。
+  typedef struct packed {logic [3:0] operation;logic [31:0] operand0,operand1;} math_request_t;
+  math_request_t queued_request;
+  wire queued_valid,queued_ready,unused_request_empty,queue_input_ready;
+  logic [8:0] accepted_pending_q;
+  logic stream_context_q;
+  // 保留原准入合同：标量只允许一个在途，EXP连续流允许同类多在途；不得提前接受异类请求。
+  wire incoming_stream=operation_i==npu_complex_math_seq_pkg::MATH_SUB_EXP_STREAM;
+  wire admit=accepted_pending_q==0 || (stream_context_q && incoming_stream && accepted_pending_q<255);
+  assign req_ready_o=admit && queue_input_ready;
+  wire accepted=req_valid_i && req_ready_o;
+  wire retired=rsp_valid_o && rsp_ready_i;
+  always_ff @(posedge clk_i or negedge reset_n)begin
+    if(!reset_n)begin accepted_pending_q<=0;stream_context_q<=0;end
+    else begin
+      if(accepted && accepted_pending_q==0)stream_context_q<=incoming_stream;
+      case({accepted,retired})
+        2'b10:accepted_pending_q<=accepted_pending_q+1'b1;
+        2'b01:accepted_pending_q<=accepted_pending_q-1'b1;
+        default:begin end
+      endcase
+    end
+  end
+  npu_sync_fifo #(.WIDTH($bits(math_request_t)),.DEPTH(2),.CUT_READY(1)) u_request_queue(
+    .clk_i,.reset_n,.clear_i(1'b0),.s_valid_i(req_valid_i && admit),.s_ready_o(queue_input_ready),
+    .s_data_i({operation_i,operand0_i,operand1_i}),.m_valid_o(queued_valid),
+    .m_ready_i(queued_ready),.m_data_o(queued_request),.empty_after_o(unused_request_empty));
   import npu_complex_math_seq_pkg::MATH_SUB_EXP_STREAM;
   typedef enum logic [1:0] {IDLE,RECIPE,STREAM,DIRECT_ADD} mode_t;
   mode_t mode_q;
@@ -23,14 +50,14 @@ module npu_complex_math_dispatch (
   logic [31:0] exp_result;
   logic [31:0] completed_result_q;
   wire stream_request=(mode_q==IDLE || mode_q==STREAM) &&
-      operation_i==MATH_SUB_EXP_STREAM;
+      queued_request.operation==MATH_SUB_EXP_STREAM;
   // EXP行完成后差值加法器空闲；用同一五级流水处理有序分母求和，
   // 不再为一次ADD绕行复合函数的launch/wait/return状态。
-  wire add_request=mode_q==IDLE && operation_i==npu_complex_math_seq_pkg::MATH_ADD;
-  wire recipe_request=mode_q==IDLE && operation_i!=MATH_SUB_EXP_STREAM && !add_request;
-  assign req_ready_o=stream_request ? sub_req_ready && pending_q<9'd255 :
+  wire add_request=mode_q==IDLE && queued_request.operation==npu_complex_math_seq_pkg::MATH_ADD;
+  wire recipe_request=mode_q==IDLE && queued_request.operation!=MATH_SUB_EXP_STREAM && !add_request;
+  assign queued_ready=stream_request ? sub_req_ready && pending_q<9'd255 :
       add_request ? sub_req_ready : recipe_request && seq_ready;
-  wire request_fire=req_valid_i && req_ready_o;
+  wire request_fire=queued_valid && queued_ready;
   wire stream_fire=request_fire && stream_request;
   assign rsp_valid_o=mode_q==STREAM ? exp_valid : mode_q==DIRECT_ADD ? sub_valid :
       mode_q==RECIPE && seq_valid;
@@ -40,14 +67,14 @@ module npu_complex_math_dispatch (
       mode_q==DIRECT_ADD ? sub_result : seq_result;
   wire response_fire=rsp_valid_o && rsp_ready_i;
   // 与共享标量ADD一致：RNE下异号零相加为+0，两个-0才保留-0。
-  wire [31:0] add_rhs=(operand0_i[30:0]==0 && operand1_i[30:0]==0) ?
-      {operand0_i[31] && operand1_i[31],31'd0} : operand1_i;
+  wire [31:0] add_rhs=(queued_request.operand0[30:0]==0 && queued_request.operand1[30:0]==0) ?
+      {queued_request.operand0[31] && queued_request.operand1[31],31'd0} : queued_request.operand1;
 
   npu_fp32_add_pipeline #(.TAG_WIDTH(1)) u_score_difference (
     .clk_i,.reset_n,.clear_i(1'b0),
-    .s_valid_i(req_valid_i && ((stream_request && pending_q<9'd255) || add_request)),
-    .s_ready_o(sub_req_ready),.s_lhs_i(operand0_i),
-    .s_rhs_i(add_request ? add_rhs : {~operand1_i[31],operand1_i[30:0]}),.s_tag_i(1'b0),
+    .s_valid_i(queued_valid && ((stream_request && pending_q<9'd255) || add_request)),
+    .s_ready_o(sub_req_ready),.s_lhs_i(queued_request.operand0),
+    .s_rhs_i(add_request ? add_rhs : {~queued_request.operand1[31],queued_request.operand1[30:0]}),.s_tag_i(1'b0),
     .m_valid_o(sub_valid),.m_ready_i(sub_ready),.m_result_o(sub_result),.m_tag_o());
   // EXP只实例化一次。RECIPE中的多级复合函数同样使用此物理通路。
   npu_complex_exp_pipeline #(.TAG_WIDTH(1)) u_exp (
@@ -59,8 +86,8 @@ module npu_complex_math_dispatch (
   assign seq_exp_ready=mode_q==RECIPE && exp_req_ready;
   assign exp_ready=mode_q==STREAM ? rsp_ready_i : mode_q==RECIPE && seq_exp_rsp_ready;
   npu_complex_math_seq #(.EXTERNAL_EXP_PIPELINE(1'b1)) u_recipe (
-    .clk_i,.reset_n,.req_valid_i(req_valid_i && recipe_request),.req_ready_o(seq_ready),
-    .operation_i,.operand0_i,.operand1_i,
+    .clk_i,.reset_n,.req_valid_i(queued_valid && recipe_request),.req_ready_o(seq_ready),
+    .operation_i(queued_request.operation),.operand0_i(queued_request.operand0),.operand1_i(queued_request.operand1),
     .rsp_valid_o(seq_valid),.rsp_ready_i(mode_q==RECIPE && rsp_ready_i),.result_o(seq_result),
     .alu_req_valid_o,.alu_req_ready_i,.alu_operation_o,.alu_operand0_o,.alu_operand1_o,
     .alu_rsp_valid_i,.alu_rsp_ready_o,.alu_rsp_result_i,

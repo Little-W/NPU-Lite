@@ -2,6 +2,7 @@
 module npu_complex_task_router #(
   parameter bit ENABLE_LEGACY_SLOW_CONTROLLER = 1'b1,
   parameter bit ENABLE_QWEN_NORM_ONLY_CONTROLLER = 1'b0,
+  parameter bit ENABLE_FP32_REQUANT_STREAM=1'b1,
   parameter bit ENABLE_GENERIC_SUM_STREAMS = 1'b1,
   parameter bit ENABLE_MIXED_FMA_STREAM = 1'b1,
   parameter bit ENABLE_FP16_MIXED_PIPELINE = 1'b1
@@ -434,7 +435,8 @@ module npu_complex_task_router #(
         mac_selected_q <= route_decode.mac_opcode && !route_decode.mac_fp16_mode;
         mixed_selected_q <= ENABLE_MIXED_FMA_STREAM && route_decode.mixed_opcode &&
             (ENABLE_FP16_MIXED_PIPELINE || !route_decode.route_mixed_fp16);
-        dynamic_selected_q <= route_decode.dynamic_opcode;
+        dynamic_selected_q <= route_decode.dynamic_opcode ||
+          (ENABLE_FP32_REQUANT_STREAM && route_decode.routed_fp32_requant_desc_valid);
         dynamic_rms_q <= route_decode.dynamic_opcode && route_decode.rms_a8_function;
         mixed_fp16_q <= route_decode.route_mixed_fp16;
         mixed_add_q <= route_decode.fp32_opcode;
@@ -447,7 +449,8 @@ module npu_complex_task_router #(
         mixed_output_fraction_bits_q <= route_decode.conversion_f2i
             ? route_decode.route_complex_meta[4:0] : route_decode.route_complex_meta[11:7];
         launch_desc_valid_q <=
-            (route_decode.routed_qact_stream_eligible ||
+            (route_decode.routed_fp32_requant_desc_valid ||
+             route_decode.routed_qact_stream_eligible ||
              route_decode.routed_argmax_stream_eligible ||
              route_decode.routed_quant_stream_eligible ||
              route_decode.routed_online_desc_valid) ? 1'b1 :

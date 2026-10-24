@@ -136,6 +136,9 @@ COMPLEX_SRCS := \
 	complex/arithmetic/npu_complex_float_to_fixed_lane.sv \
 	complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv \
 	complex/streams/npu_complex_mixed_fma_stream.sv \
+	complex/arithmetic/npu_complex_scaled_stream_pkg.sv \
+	complex/streams/npu_complex_fp32_requant_stream.sv \
+	complex/streams/npu_complex_scaled_quant_streams.sv \
 	complex/streams/npu_complex_dynamic_a8_stream.sv \
 	complex/streams/npu_complex_rms_a8_pkg.sv \
 	complex/streams/npu_complex_rms_a8_stream.sv \
@@ -1066,3 +1069,20 @@ dma-l1-convert-admission:
 	$(OBJ_ROOT)/dma-l1-convert-admission/Vtb_npu_dma_l1_convert_admission
 
 .PHONY: matrix-group-requant-final-rne-stream
+
+.PHONY: complex-fp32-requant-stream
+complex-fp32-requant-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 32 \
+		--top-module tb_npu_complex_fp32_requant_equivalence \
+		--Mdir $(OBJ_ROOT)/complex-fp32-requant-equivalence $(COMPLEX_SRCS) \
+		tb/npu_quant_fault_memory_model.sv tb/tb_npu_complex_fp32_requant_equivalence.sv
+	$(OBJ_ROOT)/complex-fp32-requant-equivalence/Vtb_npu_complex_fp32_requant_equivalence
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 32 \
+		--top-module tb_npu_complex_fp32_requant_asymmetric \
+		--Mdir $(OBJ_ROOT)/complex-fp32-requant-asymmetric \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv \
+		complex/streams/npu_complex_fp32_requant_stream.sv \
+		tb/npu_quant_fault_memory_model.sv tb/tb_npu_complex_fp32_requant_asymmetric.sv
+	$(OBJ_ROOT)/complex-fp32-requant-asymmetric/Vtb_npu_complex_fp32_requant_asymmetric

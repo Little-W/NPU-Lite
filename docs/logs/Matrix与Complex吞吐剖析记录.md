@@ -1323,3 +1323,70 @@ Verilator构建并实际进入仿真，模拟器PID3840522。manifest的sources_
 但RTL已在 `control_admission_step` 发出MA_QFP32_RECIP_SCALE、在math_step保存结果，
 逐元素MA_F2I只执行MATH_MUL。未增加重复的倒数缓存；实际待流化的是乘法/转换和访存
 服务，不能按参考软件的函数调用次数推断硬件算术占用。
+
+
+## 2026-10-24：通用 FP32 重量化流与数学入口队列
+
+基线 a213f02。先核对 RTL，确认原 MA_QFP32_RECIP_SCALE 每任务只求一次倒数，逐元素
+MA_F2I 为 MUL；本轮没有添加无意义的倒数缓存。新通路复用同一动态A8客户端、L1接口、
+共享数学端口和两条FMA，增加两条标准转换流水及四个同步输出RAM bank。单行16～256项
+完整beat、普通INT8/INT16和compact-A直接走流式路径；同址等未匹配合法任务保留旧路。
+参数、指令、正有限任意FP32 scale和数值合同不变，没有模型特化或新增浮点乘法器。
+
+私有v1已有完整Complex正常/反压与36组逐字节旧新对照；v2把源载荷改为标准两项
+CUT_READY FIFO，并为math入口加队列。v2未显式保持原公开的标量单在途/同类流准入，
+因此未合入其math实现。v3增加外部在途计数，将FIFO和核心内部请求共同计数，标量仍
+单在途、EXP流只接同类并在切换前排空。正常连续EXP的前512次请求仍512拍发射。
+
+远端 `complex_fp32_requant_stream_v3_full.log` 完整Complex正常与反压通过；数学分发
+1101请求分别2419/3304拍，first_stream_span分别512/956，保留原ADD延迟限制、结果保持、
+复位与反压检查，没有放宽断言。`complex_fp32_requant_stream_v3_equiv.log` 的36组通过：
+
+| 实际完整引擎任务 | 标量/拍 | 流式/拍 |
+| --- | ---: | ---: |
+| 128项FP32→INT8，scale=1，正常 | 6356 | 322 |
+| 256项FP32→INT16，scale=0.5，正常 | 12372 | 434 |
+| 256项FP32→compact-A INT8，scale=1，正常 | 12372 | 434 |
+| 256项FP32→INT8，scale=0.5，反压 | 13038 | 467 |
+| 256项FP32→INT16，scale=1，反压 | 13042 | 509 |
+| 16项FP32→INT16，同址兼容回退 | 1167 | 1167 |
+
+该A/B的两个引擎都包含新math入口，差别仅为ENABLE_FP32_REQUANT_STREAM；不将它
+冒称原a213f02标量的完全同周期比较。scale覆盖1、0.5、0.3、0.7、最小subnormal、最小normal、
+最大finite及2的幂；输入含正负零、half tie、NaN/Inf、极值和随机位型。正常输出和padding
+逐字节相同；参数读、中间输入、首/末输出故障、非法参数及描述符均检查状态/首次故障
+地址、请求保持、无提前DONE、所有已接受访存排空。读取失败时新整行策略可能尚未写回，
+不强求旧标量部分提交数量相同。尚不据此宣称CPU/CModel的全部IEEE边缘行为一致。
+
+同一新流模块在 `complex_fp32_requant_stream_v2_asymmetric.log` 另通过6组不等延迟/反压
+测试：两个身份lane模型分别7/23拍，且一lane每128拍有约50拍暂停，验证源FIFO、分lane
+握手/返回、compact填充和输入/输出故障排空。该模型只证明握手，浮点数值仍由完整引擎
+A/B证明。生产测试规范化为 `make -C rtl/engines complex-fp32-requant-stream`；test-only
+identity模型和旧模式参数不引入额外生产算术资源。
+
+新流模块v2/v3算术完全相同，VU13P-2、5ns/.2ns、2综合线程的叶级综合为1500 LUT、
+1711 FF、2块BRAM36等效、0 DSP、0 distributed RAM（另7个shift-register LUT），setup
++2.219ns。这只是独立接口/控制/转换与RAM，不包含其复用的FMA/math；不能据此报告完整
+Complex面积或物理通过。综合日志为 `complex_fp32_requant_stream_v3_synth.log`。
+
+正式干净生产归档身份见 `.work/vu13p_goal_20261024/fp32_requant_production/manifest.json`。
+完整通用Complex物理任务 `complex_fp32_requant_production_impl.log` 已启动，监督PID3858611，
+实际Vivado PID3858787；保持5ns/.2ns/1ns IO、SLR0和真实寄存父上下文，全部操作参与，
+只保留根复位false path，未放宽时钟或IO约束。旧物理与完整SoC任务均保留。
+
+### 已终止的时序反例与修复依据
+
+此前私有validation-register物理任务已于07:44:15明确失败，不再将它列为运行中：setup
+−1.525ns、TNS−1113.062ns/2136端点，hold+0.010ns、零失败、routing error/gap均为0。
+07:57完成的setup审查将失败端点分类为core2005、parent64、cross-boundary67；内部最差
+从Online valid_length[2]进入共享ADD special_result0[10]，19级、数据延迟6.064ns，其中
+逻辑1.820ns、布线4.244ns。证据为 `complex_registered_validation_setup_audit.log` 和
+对应setup_audit报告。故不能把该违例全部归因于核验壳IO；新增math入口队列的物理收益
+仍须等新的全核布线，validation候选本身没有合入。
+
+
+生产命名/源清单整理后的独立归档再次执行正式target：
+`complex_fp32_requant_production_test.log` 以 `FP32_REQUANT_PRODUCTION_TEST_PASS` 结束，
+包含36组完整引擎数值/故障对照和6组不等lane反压/错误排空。该次编译与仿真均在远端，
+32线程构建、单线程单元仿真；正式归档的candidate_tree为
+`d5c01270f5f6dbfbd45dbdfb358d520c78fc02b2`，未夹带现有typed-argmax等外部工作区修改。
