@@ -818,6 +818,45 @@ module tb_external_desc_scheduler_integration #(
     end
     if(replay_count<3) $fatal(1,"descriptor replay coverage incomplete");
     $display("DESCRIPTOR_CACHE_PIPELINE_PASS replays=%0d first_latency=2 word_interval=1 abort_phases=3",replay_count);
+
+    // 模块内部能解码 v4 不代表 scheduler 会准入；覆盖真实 fetch/cache/dispatch 链路。
+    wait(loader_idle);
+    @(negedge clk);reset_n=0;
+    repeat(4) @(negedge clk);
+    reset_n=1;
+    wait(scheduler.event_table_init_done);
+    descriptor_base=48'h12000;
+    initialize_group_requant_descriptor(8'd4);
+    ddr_descriptor['h40*8+:32]=4;
+    ddr_descriptor['h60*8+:64]=4096;
+    ddr_descriptor['h78*8+:64]=128;
+    ddr_descriptor['h80*8+:64]=1024;
+    ddr_descriptor['h88*8+:64]=512;
+    ddr_descriptor['ha8*8+:32]=64;
+    ddr_descriptor['hb0*8+:32]=16;
+    ddr_descriptor['hc0*8+:32]=256;
+    ddr_descriptor['hd0*8+:32]=128;
+    for(int retry=0;retry<2;retry++) begin
+      matrix_seen_q=0;
+      submit(external_command(6'd48,10'(12'h090+retry),descriptor_base[39:0]));
+      wait(matrix_seen_q);
+      if(matrix_seen_desc_q!==ddr_descriptor || !group_requant_decode_valid)
+        $fatal(1,"four-row v4 descriptor rejected/corrupted retry=%0d",retry);
+      complete_matrix(12'(12'h090+retry));
+      wait(loader_idle);
+    end
+    // 缺少 batch inline 合同的续指令必须继续拒绝，不得套用单行模板。
+    submit(continuation_command(10'h092,20'h18000,20'h19000,20'h17000,20'h16000));
+    expect_bad_desc(12'h092);
+    wait(loader_idle);
+    descriptor_base=48'h13000;
+    initialize_group_requant_descriptor(8'd5);
+    matrix_count_before=matrix_seen_count_q;
+    submit(external_command(6'd48,10'h093,descriptor_base[39:0]));
+    expect_bad_desc(12'h093);
+    if(matrix_seen_count_q!=matrix_count_before)
+      $fatal(1,"unknown descriptor version reached Matrix");
+    $display("BATCH_V4_ADMISSION_PASS external=2 continue_rejected=1 unknown_rejected=1");
     $display("TB_EXTERNAL_DESC_SCHEDULER_INTEGRATION_PASS");
     $finish;
   end

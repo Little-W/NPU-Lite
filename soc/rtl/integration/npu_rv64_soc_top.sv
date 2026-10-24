@@ -4,7 +4,8 @@
 // A write-only adapter preserves ordinary NPU transactions and converts the
 // command alias registers into the FIXED2 burst required by CMD_DATA.
 module npu_rv64_soc_top #(
-  parameter int unsigned NPU_MATRIX_PHYSICAL_PE_COUNT = 16,
+  // VU13P 统一共享阵列：128 个 PE；窄配置仍可由实例参数显式选择。
+  parameter int unsigned NPU_MATRIX_PHYSICAL_PE_COUNT = 128,
   parameter int unsigned NPU_AXI_DATA_WIDTH = 256,
   parameter int unsigned SYSTEM_AXI_DATA_WIDTH = 256,
     parameter int PIPELINE_STAGES = 5,
@@ -62,7 +63,7 @@ module npu_rv64_soc_top #(
     // It may be disabled only for packages proven to contain no such command.
     parameter bit NPU_MATRIX_MQR1_REQUANT_ENABLE = 1'b1,
     // 高精度参考使用 FP32_SUM 的配对/八路交错归约，不能裁掉该通路。
-    parameter int NPU_COMPLEX_ONLINE_LANES=4,
+    parameter int NPU_COMPLEX_ONLINE_LANES=8,
     parameter bit NPU_COMPLEX_GENERIC_SUM_STREAMS = 1'b1,
     // VU13P 默认保留通用 Complex 指令能力；不能根据某个模型的 opcode 名称裁剪。
     parameter bit NPU_COMPLEX_GENERIC_SOFTMAX_STAT = 1'b1,

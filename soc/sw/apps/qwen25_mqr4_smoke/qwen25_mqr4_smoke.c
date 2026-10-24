@@ -11,6 +11,7 @@
 #define PACKAGE_VERSION UINT32_C(1)
 #define PACKAGE_HEADER_BYTES UINT32_C(256)
 #define PACKAGE_FLAG_GOLDEN UINT32_C(4)
+#define PACKAGE_FLAG_BATCH UINT32_C(8)
 #define POLL_LIMIT UINT32_C(1000000000)
 
 static npu_soc_platform_t platform;
@@ -90,7 +91,8 @@ int main(void)
     uint64_t total_bytes, source_offset, source_bytes, weight_offset, weight_bytes;
     uint64_t work_offset, work_bytes, output_offset, output_bytes;
     uint64_t command_offset, command_bytes, golden_offset, scale_offset;
-    uint32_t command_count, n, groups, tiles, ticket;
+    uint32_t command_count, n, groups, tiles, ticket, rows;
+    uint32_t batch;
     uint64_t started, elapsed;
     int result;
 
@@ -104,6 +106,8 @@ int main(void)
         read64(package, 52u) != PACKAGE_BASE) stop_failure(1u, NPU_DRV_EINVAL);
     n = read32(package, 28u); groups = read32(package, 32u);
     tiles = read32(package, 36u); command_count = read32(package, 40u);
+    batch = read32(package, 16u) & PACKAGE_FLAG_BATCH;
+    rows = batch != 0u ? read32(package, 48u) : 1u;
     total_bytes = read64(package, 60u);
     source_offset = read64(package, 84u); source_bytes = read64(package, 92u);
     weight_offset = read64(package, 100u); weight_bytes = read64(package, 108u);
@@ -118,10 +122,23 @@ int main(void)
         NPU_DRV_MQR4_STATE_BYTES +
         (uint64_t)n * NPU_DRV_MQR4_COMPACT_WIDE_BYTES);
     scale_offset = align64(scale_offset + n);
-    if (n == 0u || command_count == 0u || output_bytes != (uint64_t)n * 2u ||
+    /* 批量扩展显式保存逐行 scale 地址；旧单行包仍使用原布局。 */
+    if (batch != 0u) scale_offset = read64(package, 200u);
+    if (n == 0u || rows == 0u || rows > 4u || command_count == 0u ||
+        total_bytes < PACKAGE_HEADER_BYTES ||
+        (batch != 0u && total_bytes > UINT64_C(0x1000000)) ||
+        source_bytes != (uint64_t)read32(package, 24u) * 4u * rows ||
+        output_bytes < (uint64_t)n * 2u * rows ||
+        (batch == 0u && output_bytes != (uint64_t)n * 2u) ||
         command_bytes != (uint64_t)command_count * 16u ||
-        golden_offset + output_bytes + 4u > total_bytes ||
-        scale_offset + 4u > work_bytes) stop_failure(2u, NPU_DRV_EINVAL);
+        golden_offset > total_bytes ||
+        output_bytes + 4u * rows > total_bytes - golden_offset ||
+        output_offset > total_bytes || output_bytes > total_bytes - output_offset ||
+        command_offset > total_bytes || command_bytes > total_bytes - command_offset ||
+        (batch != 0u && (scale_offset < work_offset ||
+            scale_offset > output_offset || 4u * rows > output_offset - scale_offset)) ||
+        (batch == 0u && scale_offset + 4u > work_bytes))
+        stop_failure(2u, NPU_DRV_EINVAL);
 
     addresses.gaddr_bases[1] = PACKAGE_BASE + source_offset;
     addresses.gaddr_bases[2] = PACKAGE_BASE + weight_offset;
@@ -133,6 +150,13 @@ int main(void)
     addresses.region_bytes[3] = work_bytes;
     addresses.region_bytes[4] = output_bytes;
     addresses.region_bytes[5] = work_bytes;
+    if (batch != 0u) {
+        /* 测试编译器把所有 DMA AREF 转为同一包基址的偏移，CPU 无需搬运张量。 */
+        for (uint32_t selector = 1u; selector <= 5u; ++selector) {
+            addresses.gaddr_bases[selector] = PACKAGE_BASE;
+            addresses.region_bytes[selector] = total_bytes;
+        }
+    }
     addresses.m_axi_addr_base = PACKAGE_BASE;
     addresses.m_axi_addr_limit = PACKAGE_BASE + total_bytes - 8u;
     npu_soc_platform_init(&platform, &driver, POLL_LIMIT);
@@ -166,13 +190,14 @@ int main(void)
             stop_failure(7u, (uint32_t)byte);
         }
     }
-    for (uint32_t byte = 0u; byte < 4u; ++byte) {
-        if (package[work_offset + scale_offset + byte] !=
+    for (uint32_t byte = 0u; byte < 4u * rows; ++byte) {
+        if (package[(batch != 0u ? scale_offset : work_offset + scale_offset) + byte] !=
             package[golden_offset + output_bytes + byte])
             stop_failure(8u, byte);
     }
     (void)npu_soc_npu_irq_disable(&platform);
     text("SOC_QWEN25_MQR4_PASS commands="); number(command_count);
-    text(" outputs="); number(n); text(" cycles="); number(elapsed); text("\n");
+    text(" rows="); number(rows);
+    text(" outputs="); number(n * rows); text(" cycles="); number(elapsed); text("\n");
     return 0;
 }

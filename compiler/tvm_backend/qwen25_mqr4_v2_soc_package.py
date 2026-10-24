@@ -370,7 +370,9 @@ def build_composition_linear_soc_package(
     state = pack_m4ts_v2_initial_state(
         total_tiles=tiles, clipping_ratio=clipping_ratio
     )
-    descriptor_count = 2 + 2 * tiles
+    # The single-row stream now materializes DYNAMIC_A8 and the first ACCUM
+    # only; subsequent tiles/phases use CONTINUE/INLINE cached templates.
+    descriptor_count = 2
     descriptor_bytes = descriptor_count * 256
 
     descriptor_offset = HEADER_BYTES

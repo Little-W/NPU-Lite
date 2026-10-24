@@ -2,8 +2,11 @@
 
 module tb_npu_rv64_soc_chat #(
     parameter int NPU_AXI_DATA_WIDTH=256,SYSTEM_AXI_DATA_WIDTH=256,
-    parameter int NPU_MATRIX_PHYSICAL_PE_COUNT=16,
-    parameter int NPU_COMPLEX_ONLINE_LANES=4,
+    parameter int NPU_MATRIX_PHYSICAL_PE_COUNT=128,
+    parameter int NPU_COMPLEX_ONLINE_LANES=8,
+    // 小规模全 SoC 回归也隔离固件路径，避免后台任务被重新构建覆盖。
+    parameter string MATRIX_ITCM_FILE="soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_itcm.mem",
+    parameter string MATRIX_DTCM_FILE="soc/sw/apps/qwen25_mqr4_smoke/build/qwen25_mqr4_smoke_dtcm.mem",
     // 独立仿真使用自己的启动镜像，构建新固件时不覆盖正在运行的任务。
     parameter string INTERACTIVE_ITCM_FILE="soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_itcm.mem",
     parameter string INTERACTIVE_DTCM_FILE="soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_dtcm.mem",
@@ -152,7 +155,7 @@ module tb_npu_rv64_soc_chat #(
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
-            "soc/sw/apps/qwen25_group_requant_smoke/build/qwen25_group_requant_smoke_itcm.mem"),
+            MATRIX_ITCM_FILE),
 `elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_itcm.mem"),
 `elsif NPU_SOC_QWEN25_INTERACTIVE
@@ -167,7 +170,7 @@ module tb_npu_rv64_soc_chat #(
         .INIT_DTCM(1'b1),
         .DTCM_INIT_FILE(
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
-            "soc/sw/apps/qwen25_group_requant_smoke/build/qwen25_group_requant_smoke_dtcm.mem")
+            MATRIX_DTCM_FILE)
 `elsif NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_dtcm.mem")
 `elsif NPU_SOC_QWEN25_INTERACTIVE

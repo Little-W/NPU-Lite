@@ -1,7 +1,9 @@
 PROJECT_ROOT := $(abspath ../../../..)
 BUILD_DIR ?= $(CURDIR)/build
 TOOLCHAIN_ROOT ?= /media/proj_tmp/alkaid_simulator/deps/software-level/bin/gcc_open
-CROSS_COMPILE ?= $(TOOLCHAIN_ROOT)/bin/riscv64-unknown-elf-
+DEFAULT_CROSS_COMPILE := $(TOOLCHAIN_ROOT)/bin/riscv64-unknown-elf-
+CROSS_COMPILE ?= $(if $(wildcard $(DEFAULT_CROSS_COMPILE)gcc),$(DEFAULT_CROSS_COMPILE),/usr/bin/riscv64-unknown-elf-)
+RISCV_SYSROOT ?=
 CC := $(CROSS_COMPILE)gcc
 OBJCOPY := $(CROSS_COMPILE)objcopy
 OBJDUMP := $(CROSS_COMPILE)objdump
@@ -17,6 +19,9 @@ CFLAGS := -march=rv64im_zicsr -mabi=lp64 -mcmodel=medany -msmall-data-limit=0 \
 	-ffunction-sections -fdata-sections -Wall -Wextra -Werror \
 	-I$(PROJECT_ROOT)/driver/include -I$(PROJECT_ROOT)/soc/sw/bsp/include \
 	-I$(PROJECT_ROOT)/soc/sw/platform
+ifneq ($(strip $(RISCV_SYSROOT)),)
+CFLAGS += -isystem $(RISCV_SYSROOT)/include
+endif
 LDFLAGS := -nostartfiles -nostdlib -static \
 	-T$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke.ld -Wl,--gc-sections
 SOURCES := $(PROJECT_ROOT)/soc/sw/bsp/npu_smoke_startup.S \

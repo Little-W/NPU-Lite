@@ -7837,3 +7837,46 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
   仍用VU13P-2、200MHz、0.2ns不确定度、原1ns输出预算及父寄存上下文；首轮旧版OOC保留。
   汇总与持久化单元测试证据在同目录`validation.json`及`frozen_*.log`，不包含完整SoC批量prefill
   或10 token/s验收结论。
+
+### 2026-10-24：共享 128 PE 接入完整 SoC 和有界多行 Linear
+
+- SoC 顶层、仿真顶层、SoC Makefile 的默认配置统一为 128 PE / 8 路 PV，两个 AXI 默认
+  256 bit。MQR4 小型 SoC 构建补传阵列/PV 参数，对象目录编码配置；固件路径改为参数，
+  修复原测试平台仍引用已更名固件目录的问题。增加 `make -C soc sim-prefill-linear`。
+- 新的连续 DDR 回归镜像由正式四行 planner 和汇编器生成，使用固定 W4 code/zp、per-token
+  dynamic A8、逐行宽整数合并及一次最终舍入。CPU 不搬运张量、不计算浮点，只通过 PLIC/WFI
+  等待程序完成并检查小型输出。额外原生 M4/N16/K128 Direct 检查与量化任务共用同一组 PE。
+- 第一轮完整 SoC 实测暴露 scheduler 只准入 v2/v3，导致第一条 v4 ACCUM（id=8）报
+  BAD_DESC。修复只允许 field48 的完整外部 v4；旧 inline/continue 仍只接受 v2/v3。
+  新的 fetch/cache/admission/dispatch 回归在 2048-bit 和 1728-bit context 下均通过，
+  包含 v4 首次取回与缓存命中、拒绝 v4 continue 和未知 v5，未放宽未知字段或区域检查。
+- 另修复旧单行 smoke producer 的描述符计数：lowerer 已改用两个外部描述符和缓存模板，
+  producer 却仍按 `2+2*tiles` 计数，造成导出时报错。修正后原 K256/N17 包重新导出，
+  三项旧包测试及完整 SoC 回归通过；旧二进制包的格式和驱动窗口保持兼容。
+- 远端冻结源码构建使用 RV64 GCC/picolibc、clang -O3、32 构建线程、2 仿真线程。
+  CPU 模型、真实 DDR 时序、NPU burst fetch、DMA、Complex Dynamic-A8、Matrix 和 PLIC
+  均参与执行。新编译器测试 10 项加旧包测试 3 项通过，四种行数的 CModel 输出及 scale
+  均与独立 CPU golden 字节一致。SoC 的 1/2/3/4 行包均通过，另以不同方向和范围的行向量
+  重新验证四行，避免比例相同行掩盖 A8 code/部分和缓存复用错误。
+
+| 回归 | 结果 | 周期或流量 |
+| --- | --- | --- |
+| CModel 行数 1/2/3/4，含原生 M4 探针 | 输出、scale、整数 GEMM 精确一致 | 8,131 / 10,930 / 13,610 / 16,262 模型周期 |
+| SoC 四行非共线输入，含原生 M4 探针 | 27 条指令全部完成 | 程序 9,710 拍；含启动/UART校验 47,176 拍 |
+| SoC K256/N32 非共线输入单行与四行，去除探针 | 输出正确 | 3,735 与 9,060 拍；四行相对四次单行约 1.65 倍 |
+| 四行权重及 profile | 每块 DDR 只读一次 | 4,480 byte，对比独立四行 17,920 byte，减少 75% |
+| SoC N272 非共线四行、4-tile 双预取 bank | 输出与 scale 精确一致 | 65 条指令，38,580 拍，DMA/Matrix 重叠 833 拍 |
+
+- 四行含探针的实际 AXI DDR 读取 13,120 byte 可以完整对账：输入和状态 4,352、权重和
+  profile 4,480、探针 A/B 1,536、有效描述符 2,304、指令 burst 含尾填充 448；写出为
+  544 byte（256-byte Linear、256-byte 原生 GEMM、16-byte scale 的 32-byte总线拍）。
+  不把包的预留洞计为 DMA，也不把 CPU 读取 golden 的事务计入 NPU AXI 字节数。
+- 独立构建目录 `/tmp/npu_soc_shared_prefill_20261024`；持久化证据目录
+  `.work/logs/soc_shared_prefill_20261024/`，包括 `validation.json`、`noncollinear.log`、
+  `frontend.log` 和首轮 `sim_v4_admission_failure.log`。早期缺少 picolibc sysroot 的编译
+  失败也保留；修正 Makefile 的可选 sysroot 后重新构建。原有长对话任务保留运行。
+- 本次接入验证的是完整 SoC 链路中的有界 Linear；尚未把 Q25FUL2 的整个 decoder 改成
+  layer-major 多行 prefill，不能将 75% 的片段权重流量下降直接称为全模型加速。Matrix
+  现有 PE 计数器会随 Direct 子任务清零，不能用末值宣称全会话 PE 利用率达到 95%。
+  200MHz 新 Matrix OOC 仍在布局布线；综合后面积为 224,089 LUT / 1,557 DSP / 169 BRAM
+  tile，综合后估算 WNS -4.144ns，尚未取得 post-route 时序通过结论。

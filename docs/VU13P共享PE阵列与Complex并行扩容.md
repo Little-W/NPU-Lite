@@ -124,8 +124,8 @@ FP32转换tag的七级、每级7-bit延迟与数据严格同行；禁止这一�
 
 ## SoC chat构建配置
 
-根目录`make qwen25-soc-chat`的构建默认选择128PE、8路PV、NPU/系统AXI256；通用SoC RTL
-默认仍保留16PE/4路配置，专用chat构建显式传参。可用`NPU_MATRIX_PHYSICAL_PE_COUNT`、
+根目录`make qwen25-soc-chat`、通用SoC RTL和SoC仿真Makefile默认选择128PE、8路PV、
+NPU/系统AXI256；较小阵列通过实例参数保留。可用`NPU_MATRIX_PHYSICAL_PE_COUNT`、
 `NPU_COMPLEX_ONLINE_LANES`、`NPU_AXI_DATA_WIDTH`和`SYSTEM_AXI_DATA_WIDTH`选择其他配置。
 chat对象目录同时编码两侧总线宽度、PE数与PV lane数，根前端启动的路径与子make实际构建目录
 一致；显式指定模拟器路径时，构建也使用该路径的父目录。配置选项不改变模型ISA或量化包。
@@ -193,3 +193,39 @@ A跨度跑实际PE、RAM、反压和故障恢复，避免只以手写描述符�
 C种子、输出偶数列暂存、打包输出和raw-result寄存器不需要异步复位，因为消费者受有效状态
 控制。它们在独立posedge数据块更新，CE和原更新拍保持一致；状态、信用和请求有效位继续
 异步复位。此分离避免把未复位payload与异步复位控制混在一个块中，便于综合推导规范数据FF。
+
+## 有界多行 Linear 的 SoC 接口
+
+`quantized_prefill_soc_package.py`把前述 planner 的真实 cmd128、静态描述符、原始 W4 panel、
+profile、逐行 FP32 输入和可写工作区链接到一个连续 DDR 镜像。1..4 行均保留各自动态 A8
+scale、64-byte 状态、宽累加区、INT16 输出和输出 scale；不能把第一行的量化状态广播给其他行。
+数据搬运全部由指令中的 DMA 完成，RV64 仅设置地址窗口、提交程序、等待 PLIC 中断并校验小型结果。
+
+回归镜像沿用 Q25M4S1 的 256-byte 包头，flag bit 3 表示批量扩展，原 reserved 字段保存行数，
+byte 200 的 uint64 保存逐行输出 scale 在包中的偏移。DMA 使用 selector 1，GADDR1 为包的
+物理基址，AREF 低 24 bit 是包内偏移；外部描述符指针为完整的 40-bit 绝对地址。编译时拒绝
+超出 16 MiB DMA 窗口或 40-bit 地址空间的镜像。旧单行包不设置该标志，继续使用原窗口与工作区布局。
+
+四行版本使用外部 v4 Matrix 描述符。scheduler 的准入合同必须与 Matrix decoder 一致：
+field 48 允许 v2/v3/v4；单行 inline/continue 仍仅允许 v2/v3；Dynamic-A8 仍仅允许 v1。
+v4 的行数和区域范围由真实 Matrix decoder 再验证。不能仅因计算单元支持 v4，就认为前端、
+描述符缓存与 scheduler 已全部支持，也不能放宽未知版本的验证来使测试通过。
+
+SoC 回归还执行一条原生 cmd128 `DIRECT_GEMM(M=4,N=16,K=128)`，使用同一组 128 PE。
+C panel 的每个列对占 16 个 64-bit 行槽；DMA 只取四个有效行槽，与独立整数矩阵积精确比较，
+不把 panel 误当作连续 row-major，也不依赖未写 padding 的初始值。128 PE/8 路 PV 及总线配置
+同时编码进对象目录；小型回归的 ITCM/DTCM 路径可独立配置，重建不会覆盖后台对话的固件。
+
+在远端使用如下入口；`PREFILL_LINEAR_ROOT`选择有足够空间的独立输出目录：
+
+```bash
+make -C soc sim-prefill-linear \
+  PREFILL_LINEAR_ROOT=/tmp/npu_soc_prefill \
+  CROSS_COMPILE=/usr/bin/riscv64-unknown-elf- \
+  RISCV_SYSROOT=/usr/lib/picolibc/riscv64-unknown-elf
+```
+
+此入口验证真实 DDR 时序、取指、DMA、Matrix/Complex 和中断完成链路中的 Linear。
+完整模型的层内多行排布、逐位置 RoPE、causal attention、KV 写入顺序及只对最后一行计算 LM-head
+仍需由 full-model prefill 导出器整合；不能把这个片段的权重流量收益或单个 Linear 耗时当作
+完整对话的性能和语义验收。Q25FUL2 的单 token prefill 入口保持原行为。

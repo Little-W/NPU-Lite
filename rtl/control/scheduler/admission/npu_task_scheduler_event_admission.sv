@@ -375,7 +375,9 @@ module npu_task_scheduler_event_admission #(
           (cfe_cmd_i[127:122] == NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE) ||
           (cfe_cmd_i[127:122] == NPU_CMD_FIELD_GROUP_REQUANT_INLINE)) &&
          (cfe_desc_flat_i[7:0] == 8'd2 ||
-          cfe_desc_flat_i[7:0] == 8'd3)) ||
+          cfe_desc_flat_i[7:0] == 8'd3 ||
+          // v4 批量行只通过完整外部描述符准入；inline/continue 尚无逐行跨度合同。
+          (cfe_cmd_i[127:122] == 6'd48 && cfe_desc_flat_i[7:0] == 8'd4))) ||
         ((cfe_cmd_i[127:122] != 6'd48) &&
          (cfe_cmd_i[127:122] != NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE) &&
          (cfe_cmd_i[127:122] != NPU_CMD_FIELD_GROUP_REQUANT_INLINE) &&
