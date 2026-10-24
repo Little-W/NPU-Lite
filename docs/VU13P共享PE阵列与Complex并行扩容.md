@@ -182,3 +182,14 @@ $(rows-1)\times row\_stride+tile\_columns\times element\_bytes$，而非$rows\ti
 对应的完整行长度。shift按8byte、INT16输出row按8byte对齐；四行scale至少16byte，不能截断
 row-count的高位。RTL/CModel/assembler采用同一检查。编译片段当前对非8列倍数的N选择单行，
 避免把未填充的连续row布局误用成硬件的对齐stride；后续可由编译器显式padding推广。
+
+
+原生cmd128前端会设置numeric_cfg的饱和位，并在compact-A的0x60字段写入整块A跨度；
+旧手写descriptor也存在该字段使用单K组跨度的形式。宽入口只接受这两种已定义形式，并按
+M/dtype推导真正的组步长；其余numeric扩展仍拒绝，不能通过照抄未知字段绕过验证。原生前端
+到宽tile的组合回归覆盖1260组shape/精度/布局/累加配置；执行回归另外使用原生饱和位与整块
+A跨度跑实际PE、RAM、反压和故障恢复，避免只以手写描述符证明软件入口吞吐。
+
+C种子、输出偶数列暂存、打包输出和raw-result寄存器不需要异步复位，因为消费者受有效状态
+控制。它们在独立posedge数据块更新，CE和原更新拍保持一致；状态、信用和请求有效位继续
+异步复位。此分离避免把未复位payload与异步复位控制混在一个块中，便于综合推导规范数据FF。

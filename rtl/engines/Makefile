@@ -1110,3 +1110,17 @@ complex-fp32-requant-stream:
 		complex/streams/npu_complex_fp32_requant_stream.sv \
 		tb/npu_quant_fault_memory_model.sv tb/tb_npu_complex_fp32_requant_asymmetric.sv
 	$(OBJ_ROOT)/complex-fp32-requant-asymmetric/Vtb_npu_complex_fp32_requant_asymmetric
+
+# 原生cmd128展开必须与共享宽阵列入口兼容；不只验证手写descriptor。
+.PHONY: matrix-parallel-native-decode
+matrix-parallel-native-decode:
+	mkdir -p $(OBJ_ROOT)/matrix-parallel-native-decode
+	$(VERILATOR) $(VFLAGS) --assert --top-module tb_npu_matrix_parallel_native_decode \
+		--Mdir $(OBJ_ROOT)/matrix-parallel-native-decode \
+		../npu_rtl_pkg.sv $(PKG) \
+		../control/frontend/npu_inline_desc_decode_pkg.sv \
+		../control/frontend/npu_inline_complex_desc_decode.sv \
+		../control/frontend/npu_inline_desc_decode.sv \
+		matrix/direct/npu_matrix_parallel_tile_decode.sv \
+		tb/tb_npu_matrix_parallel_native_decode.sv
+	$(OBJ_ROOT)/matrix-parallel-native-decode/Vtb_npu_matrix_parallel_native_decode

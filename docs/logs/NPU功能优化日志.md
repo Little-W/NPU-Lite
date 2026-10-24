@@ -7815,3 +7815,18 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
   原1ns IO预算，PID4057330，日志`.work/logs/matrix_generic_tiles_20261024/matrix_generic_1024_physical.log`。
   初次综合提示新tile控制器的未复位数据寄存器混在异步复位控制always_ff中（Synth 8-7137）；
   功能回归通过，但需进一步分离data/control寄存更新消除该警告，尚不宣称物理时序通过。
+
+
+### 原生cmd128兼容补充与数据/控制寄存分离
+
+- 新增`matrix-parallel-native-decode`回归，直接连接原生cmd128 frontend和宽tile准入。
+  首轮暴露两个手写descriptor没有覆盖的差异：numeric_cfg饱和位，以及compact-A的0x60
+  写入完整A tile跨度而非单K组跨度。现在仅接纳这两种合法旧表示，真实组步长仍由几何推导；
+  全部1260组M/N/K、W4A8/W8A8/W16A16、compact/padded、C累加配置通过。K含1/65/128/129/4864，
+  行含1/2/4/8/16及3/9，列含1/7/16。第一轮失败保存在`native_cmd128.first_contract_failure.log`。
+- 实际Direct执行额外使用`+native_contract`，将饱和位及A完整跨度送入真实共享PE和RAM，正常
+  和反压均通过；原手写入口正常/反压也通过，覆盖故障排空及恢复。测试扩展中一次误插入helper
+  作用域导致编译失败，修正后重跑，失败日志`generic_direct_128.native_test_scope_error.log`保留。
+- 将C种子/输出payload等未复位数据寄存器移至独立posedge块，保留原CE和数据延迟；状态和信用
+  仍异步复位。分离后Direct普通/反压、完整group普通/反压输出检查均通过。此修改针对首轮
+  Synth 8-7137；是否消除全部相关综合提示及200MHz setup/hold仍以新的物理核验报告为准。

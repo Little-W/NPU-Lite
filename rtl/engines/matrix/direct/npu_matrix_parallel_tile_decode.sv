@@ -22,6 +22,7 @@ module npu_matrix_parallel_tile_decode (
   wire [31:0] a_beats=(row_bytes+31)>>5;
   wire [31:0] b_stride=a==NPU_DTYPE_INT16 ? 32'd32 : 32'd64;
   wire [31:0] c_bytes=compact_c ? 32'd64 : 32'd1024;
+  wire [21:0] compact_tile_bytes=groups[12:0]*stride[8:0];
   wire [21:0] a_span=22'(groups[12:0]-13'd1)*22'(stride[8:0])+22'(a_beats[2:0]<<5);
   wire [21:0] a_end={1'b0,desc_i[64+:21]}+a_span;
   wire [21:0] b_span={9'd0,groups[12:0]}<<(a==NPU_DTYPE_INT16 ? 5 : 6);
@@ -34,11 +35,17 @@ module npu_matrix_parallel_tile_decode (
     expected[128+:64]={43'd0,desc_i[128+:21]};
     expected[256+:64]={43'd0,desc_i[256+:21]};
     expected[448+:32]={24'd0,NPU_DTYPE_INT32,NPU_DTYPE_INT32,b,a};
+    // cmd128原生前端置位饱和标志；普通INT32 Direct本来就按final输出饱和。
+    // 同时接受旧手写descriptor的零标志，其余numeric扩展仍严格拒绝。
+    expected[460]=desc_i[460];
     expected[512+:32]=m;expected[544+:32]=n;expected[576+:32]=k;expected[608+:32]=1;
     // 原Direct没有消费的逻辑shape/末尾附加信息保持原样，不能借此掩盖地址/stride差异。
     expected[640+:96]=desc_i[640+:96];expected[864+:1184]=desc_i[864+:1184];
     expected[736+:32]=32'h80 | (desc_i[742] ? 32'h40 : 0) | (compact_a ? 32'h100 : 0) | (compact_c ? 32'h200 : 0);
-    expected[768+:32]=compact_a ? stride : groups*128;
+    // 原生前端的0x60是整个A tile跨度；旧手写compact任务也使用过单K组跨度。
+    // 单tile内的实际K步长由M/dtype推导，两种旧入口均不改变数据布局。
+    expected[768+:32]=compact_a ? (desc_i[768+:32]==stride ? stride :
+        {10'd0,compact_tile_bytes}) : groups<<7;
     expected[800+:32]=groups*b_stride;expected[832+:32]=c_bytes;
   end
   assign eligible_o=!result_only_i && opcode_i==NPU_MATRIX_DIRECT_GEMM && desc_i==expected &&

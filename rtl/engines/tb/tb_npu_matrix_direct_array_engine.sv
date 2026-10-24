@@ -1178,6 +1178,10 @@ module tb_npu_matrix_direct_array_engine #(
         set_byte('h91, 8'd8);
       end
       set_byte('h92, 8'd11);
+      if($test$plusargs("native_contract"))begin
+        desc['h38*8+12]=1'b1;
+        set_word('h60,expected_groups*(compact_a ? compact_group_bytes : 128));
+      end
       #1;
       if (!task_supported || !direct_array_candidate)
         $fatal(1, "%s descriptor was not accepted", label);

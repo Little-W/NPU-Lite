@@ -185,7 +185,7 @@ module npu_matrix_parallel_tile_engine (
       if(state_q==SEED_WAIT && write_rsp_valid_i)begin
         if(write_rsp_status_i!=0)begin
           status_q<=memory_status_to_task(write_rsp_status_i);fault_q<={27'd0,c_base_q};state_q<=DONE;
-        end else begin seed_q<=write_rsp_data_i;state_q<=SEED_LO;end
+        end else state_q<=SEED_LO;
       end
       if(state_q==SEED_LO)state_q<=SEED_HI;
       if(state_q==SEED_HI)begin
@@ -193,18 +193,8 @@ module npu_matrix_parallel_tile_engine (
         else begin output_pair_q<=output_pair_q+1'b1;state_q<=SEED_REQ;end
       end
       if(state_q==OUT_EVEN)state_q<=OUT_ODD;
-      if(state_q==OUT_ODD)begin
-        for(integer row=0;row<16;row++)even_q[row]<=ram_data[row];
-        state_q<=OUT_CAPTURE;
-      end
-      if(state_q==OUT_CAPTURE)begin
-        for(integer row=0;row<16;row++)begin
-          output_data_q[row*64+:32]<=row<rows_q && {output_pair_q,1'b0}<columns_q ? clipped($signed(even_q[row])) : 32'd0;
-          output_data_q[row*64+32+:32]<=row<rows_q && {output_pair_q,1'b1}<columns_q ? clipped($signed(ram_data[row])) : 32'd0;
-        end
-        raw_result_o[output_pair_q*64+:64]<={ram_data[0][31:0],even_q[0][31:0]};
-        state_q<=OUT_REQUEST;
-      end
+      if(state_q==OUT_ODD)state_q<=OUT_CAPTURE;
+      if(state_q==OUT_CAPTURE)state_q<=OUT_REQUEST;
       if(state_q==OUT_REQUEST && write_ready_i)state_q<=OUT_WAIT;
       if(state_q==OUT_WAIT && write_rsp_valid_i)begin
         if(write_rsp_status_i!=0)begin
@@ -214,6 +204,21 @@ module npu_matrix_parallel_tile_engine (
       end
       if(state_q==DRAIN && pending_q==0 && !held_q && !mem_req_valid_o)state_q<=DONE;
       if(state_q==DONE && done_ready_i)state_q<=IDLE;
+    end
+  end
+  // 数据仅由有效状态消费，不要求异步清零。与控制复位分离，避免综合器推导冲突的set/reset。
+  // CE与原控制块相同，C种子捕获、SDP RAM读延迟及输出握手时刻均保持不变。
+  always_ff @(posedge clk_i)if(reset_n && !start)begin
+    if(state_q==SEED_WAIT && write_rsp_valid_i && write_rsp_status_i==0)
+      seed_q<=write_rsp_data_i;
+    if(state_q==OUT_ODD)
+      for(integer row=0;row<16;row++)even_q[row]<=ram_data[row];
+    if(state_q==OUT_CAPTURE)begin
+      for(integer row=0;row<16;row++)begin
+        output_data_q[row*64+:32]<=row<rows_q && {output_pair_q,1'b0}<columns_q ? clipped($signed(even_q[row])) : 32'd0;
+        output_data_q[row*64+32+:32]<=row<rows_q && {output_pair_q,1'b1}<columns_q ? clipped($signed(ram_data[row])) : 32'd0;
+      end
+      raw_result_o[output_pair_q*64+:64]<={ram_data[0][31:0],even_q[0][31:0]};
     end
   end
 `ifndef SYNTHESIS
