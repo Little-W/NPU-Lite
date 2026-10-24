@@ -13,6 +13,7 @@ module npu_single_core_engines #(
   parameter bit MATRIX_W4A8_ONLY = 1'b0,
   parameter bit MATRIX_MQR1_REQUANT_ENABLE = 1'b1,
   parameter bit VECTOR_ENABLE = 1'b1,
+  parameter int COMPLEX_ONLINE_LANES=4,
   parameter bit COMPLEX_GENERIC_SUM_STREAMS = 1'b1,
   parameter bit COMPLEX_GENERIC_SOFTMAX_STAT = 1'b1,
   parameter bit COMPLEX_FP16_MIXED_PIPELINE = 1'b1,
@@ -176,6 +177,8 @@ module npu_single_core_engines #(
   logic [2:0] mv_panel_rsp_status;
   logic mv_protocol_error;
 
+  logic pv_read_valid,pv_read_ready,pv_read_rsp_valid,pv_read_rsp_ready;
+  logic [20:0] pv_read_addr;logic [127:0] pv_read_rsp_data;logic [2:0] pv_read_rsp_status;
   logic complex_l1_req_valid, complex_l1_req_ready, complex_l1_req_write;
   logic [20:0] complex_l1_req_addr;
   logic [63:0] complex_l1_req_wdata;
@@ -398,6 +401,7 @@ module npu_single_core_engines #(
   assign engine_done_o[3].command_id = engine_task_i[3].command_id;
 
   npu_complex_engine #(
+    .ONLINE_LANES(COMPLEX_ONLINE_LANES),
     .ENABLE_GENERIC_SUM_STREAMS(COMPLEX_GENERIC_SUM_STREAMS),
     .ENABLE_GENERIC_SOFTMAX_STAT(COMPLEX_GENERIC_SOFTMAX_STAT),
     .ENABLE_FP16_MIXED_PIPELINE(COMPLEX_FP16_MIXED_PIPELINE),
@@ -406,6 +410,9 @@ module npu_single_core_engines #(
     .ENABLE_QWEN_NORM_ONLY_CONTROLLER(COMPLEX_QWEN_NORM_ONLY_CONTROLLER),
     .RMS_A8_CACHE_DEPTH(COMPLEX_RMS_A8_CACHE_DEPTH)
   ) u_complex_engine (
+    .pv_read_valid_o(pv_read_valid),.pv_read_ready_i(pv_read_ready),.pv_read_addr_o(pv_read_addr),
+    .pv_read_rsp_valid_i(pv_read_rsp_valid),.pv_read_rsp_ready_o(pv_read_rsp_ready),
+    .pv_read_rsp_data_i(pv_read_rsp_data),.pv_read_rsp_status_i(pv_read_rsp_status),
     .numeric_event_o(complex_numeric_event_o),
     .write_intent_o(complex_write_intent), .write_intent_addr_o(complex_write_intent_addr),
     .external_write_hazard_i(wide_write_pending || (|l1_write_pending[3:0]) || l1_write_pending[5] ||
@@ -438,8 +445,12 @@ module npu_single_core_engines #(
     .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),
     .NATIVE_DMA_ENABLE(1),.NATIVE_DATA_W(DATA_W),
     .MATRIX_PARALLEL_READ_ENABLE(MATRIX_PHYSICAL_PE_COUNT==128),
+    .COMPLEX_PARALLEL_READ_ENABLE(COMPLEX_ONLINE_LANES==8),
     .MATRIX_W4A8_ONLY(MATRIX_W4A8_ONLY)
   ) u_l1_fabric (
+    .pv_read_valid_i(pv_read_valid),.pv_read_ready_o(pv_read_ready),.pv_read_addr_i(pv_read_addr),
+    .pv_read_rsp_valid_o(pv_read_rsp_valid),.pv_read_rsp_ready_i(pv_read_rsp_ready),
+    .pv_read_rsp_data_o(pv_read_rsp_data),.pv_read_rsp_status_o(pv_read_rsp_status),
     .matrix_read_valid_i(fast_l1_req_valid),.matrix_read_ready_o(fast_l1_req_ready),
     .matrix_read_addr_i(fast_l1_req_addr),.matrix_read_rsp_valid_o(fast_l1_rsp_valid),
     .matrix_read_rsp_ready_i(fast_l1_rsp_ready),.matrix_read_rsp_data_o(fast_l1_rsp_data),

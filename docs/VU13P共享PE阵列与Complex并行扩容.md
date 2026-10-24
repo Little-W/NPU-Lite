@@ -64,11 +64,23 @@ single-core engines 连接到 L1 fabric。SoC 仿真顶层开放实际物理 PE 
 
 ## Complex与后续吞吐匹配
 
-Complex 扩展方向为八个 FP32 PV lane、匹配的八 bank V/分子缓存以及独立 128-bit V
-读取口。逐 score 的 FP32 FMA 累加顺序保持不变；同一分子存在 RAW 相关，必须保留旁路、
+Complex 通过 `ONLINE_LANES=4/8` 选择四或八个 FP32 PV lane，SoC 对应参数为
+`NPU_COMPLEX_ONLINE_LANES`。八lane配置采用匹配的八 bank V/分子缓存以及独立128-bit V
+读取口，复用原两条共享FMA并补齐六条FP32流水。逐 score 的 FP32 FMA 累加顺序保持不变；同一分子存在 RAW 相关，必须保留旁路、
 覆盖信用和退休排空。参数容量不是实际吞吐，只有完整算子/模型测试才能证明扩容效果。
 
 Matrix group 缩放、LM Head 的 W6/W8 传统路径、标量 EXP/分母递推和跨引擎事件调度仍须
 分别测量。1024 MAC/cycle 是输入已就绪时的峰值；M=1 的权重流量至少为每 group 1024 byte，
 而 256 bit×200 MHz 的原始上限为 6.4 GB/s。增加 PE 只能缩短计算部分，无法自动提高有效
 DDR 带宽或消除重读取。10 token/s 必须按完整 UART 输出时间单独验收。
+
+## 参考实现与物理核验边界
+
+CModel的`matrix_physical_pes`允许4/8/16/128，`online_pv_lanes`允许4/8。新增硬件
+没有改变数学定义，CPU量化golden仍适用；周期模型不能简单按PE数缩放。传统十六列命令在
+128PE配置中使用plane0，不能把`16/128`截断为零，group controller与内存访问也不能删去。
+
+Matrix OOC入口的第六个可选参数选择物理PE数；Complex OOC使用环境变量
+`NPU_COMPLEX_ONLINE_LANES=8`。带父寄存上下文的物理核验同时驱动新宽读口的独立FF、
+观察全部新握手输出，避免未连接端口使扩容逻辑被综合删除。目标仍为5ns时钟、0.2ns不确定度、
+物理IO预算及真实setup/hold检查；不能将综合clock-only或post-place正WNS当作post-route通过。

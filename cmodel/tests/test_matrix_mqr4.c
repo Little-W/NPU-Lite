@@ -1613,6 +1613,18 @@ int test_matrix_mqr4(void)
     line = mqr4_test_tiled_n17_matches_monolithic(0u, 1u);
     if (line != 0) return line;
 
+    /* 128-PE/8-PV只改变执行组织；复用同一CPU v11数值golden和N17尾列门禁。 */
+    config.matrix_physical_pes=128u;
+    config.online_pv_lanes=8u;
+    mqr4_test_build_fixture();
+    TEST_CHECK_STATUS(npu_model_init(&mqr4_test_model,&config,
+        mqr4_test_l1,sizeof(mqr4_test_l1),mqr4_test_ddr,sizeof(mqr4_test_ddr)),NPU_STATUS_SUCCESS);
+    line=mqr4_test_matches_cpu_v11();
+    if(line!=0)return line;
+    mqr4_test_build_n17_dense_fixture();
+    line=mqr4_test_tiled_n17_matches_monolithic(64u,1u);
+    if(line!=0)return line;
+
     desc = mqr4_test_desc();
     mqr4_test_put_u32(
         mqr4_test_ddr, MQR4_PROFILE_DDR, UINT32_C(0x3152514d));

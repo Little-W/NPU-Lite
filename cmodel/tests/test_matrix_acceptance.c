@@ -18,6 +18,7 @@ static uint8_t matrix_accept_l1[MATRIX_ACCEPT_L1_BYTES];
 static uint8_t matrix_accept_ddr[MATRIX_ACCEPT_DDR_BYTES];
 static npu_model_t matrix_accept_model;
 static npu_config_t matrix_accept_config;
+static uint8_t matrix_accept_pe_count=16u;
 
 static void matrix_accept_clear(uint8_t *memory, size_t bytes)
 {
@@ -62,6 +63,8 @@ static npu_tensor_t matrix_accept_tensor(npu_dtype_t dtype,
 static int matrix_accept_init(void)
 {
     npu_config_reference(&matrix_accept_config);
+    matrix_accept_config.matrix_physical_pes=matrix_accept_pe_count;
+    matrix_accept_config.online_pv_lanes=matrix_accept_pe_count==128u ? 8u : 4u;
     matrix_accept_clear(
         matrix_accept_l1, sizeof(matrix_accept_l1));
     matrix_accept_clear(
@@ -411,6 +414,9 @@ static int matrix_accept_overflow(void)
 int test_matrix_acceptance(void)
 {
     int line;
+    static const uint8_t pe_counts[]={4u,8u,16u,128u};
+    for (size_t shape=0u;shape<sizeof(pe_counts);shape++) {
+    matrix_accept_pe_count=pe_counts[shape];
 
     line = matrix_accept_dtype_combinations();
     if (line != 0) {
@@ -423,6 +429,7 @@ int test_matrix_acceptance(void)
     line = matrix_accept_overflow();
     if (line != 0) {
         return line;
+    }
     }
     return 0;
 }

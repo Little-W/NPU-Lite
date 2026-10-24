@@ -7627,3 +7627,34 @@ lane延迟/反压另6组通过。256项INT16正常12372→434拍；这不是整�
   `/tmp/npu_scaleup_20261024/full_group_v2.build.log`。新大阵列的OOC、完整SoC token和
   10 token/s尚未验收，不能由局部测试推断通过。
 - 设计说明：[VU13P共享PE阵列与Complex并行扩容](../VU13P共享PE阵列与Complex并行扩容.md)。
+
+## 2026-10-24：Complex八lane PV与128-bit V读口
+
+- `ONLINE_LANES=4/8` 从 Complex、single-core 到 SoC 和 chat 仿真顶层贯通。
+  八lane模式复用原两条共享FMA，补足六条FP32流水；保留4-lane下的2/4物理流水面积配置。
+  package携带最大八lane载荷，小配置显式清零未用字段。未修改FP32运算、EXP近似或逐score累加顺序。
+- V/分子缓存改为4/8个单读单写BRAM bank，slot、旁路、覆盖信用、尾组和tag随lane数一致变化。
+  八lane增加独立128-bit L1读口，由两个普通64-bit bank客户端组成；旧score/状态和其他算子的
+  64-bit口保留。通用row reader支持8/16-byte beat，错误后保持反压请求并排空在途响应。
+  标量访存诊断配置仍按真实64-bit载荷限制写入数，避免把宽口补零误写为后四个有效值。
+- 远端4/8-lane PV普通/反压回归均通过，每版276条提交摘要中成功任务逐字一致；四条差异
+  仅为故障末beat注入地址由120调整到128-bit口的112，状态/无写出/排空合同一致。
+  非对齐INT16/FP32、signed extrema、跨chunk rising-max、fused cancellation、
+  首/中/末错误与无复位恢复保持原golden。额外八lane/关闭value-stream诊断回归也通过。
+- 完整Complex引擎4/8-lane两版普通及反压回归通过，各含112项功能位宽检查；
+  128-PE+8-PV、AXI256完整SoC lint无Error/MULTIDRIVEN/UNOPTFLAT。
+  RTL模块审计为190个模块、0项超1000行非注释代码。
+- 服务时间并不随lane数等比下降：128-score INT16 INIT从2970降到2820拍（约5.05%），
+  UPDATE从3340降到3181拍；FP32 INIT从24909降到23757拍。
+  RAW反馈、标量分母递推及准备/提交仍限制吞吐，未达到全算子95%利用率或完整模型10 token/s。
+  Matrix同一指令BFM的16-PE/128-PE ACCUM为298/303拍、后续tile171/181拍；该BFM原panel口
+  与新宽口的时延不同，不据此推断真实banked-L1加速比，也不把8倍物理峰值作为8倍模型加速。
+- CModel配置支持128PE及独立`online_pv_lanes=4/8`，修复旧`16/physical_pes`在128下为零的
+  phase计算；传统列相位仍至少一拍。49项CModel回归通过，增加4/8/16/128的dtype/舍入/溢出
+  覆盖及128PE的CPU v11量化golden、N17尾列对照。周期模型仍是近似，未伪造8倍周期缩减；
+  大阵列端到端周期校准须等完整RTL结果。
+- 证据根目录 `.work/logs/vu13p_timing_20261023/`：`complex_pv4_scaleup_regression.log`、
+  `complex_pv8_scaleup_regression.log`、`complex_pv8_nostream_regression.log`、
+  `complex_engine4_scaleup_regression.log`、`complex_engine8_scaleup_regression.log`、
+  `soc_matrix_1024_complex_8_lint.log`、`scaleup_module_line_audit.log`、`cmodel_scaleup_regression.log`。
+  PV普通及反压明细在`/tmp/npu_scaleup_20261024/complex_pv_{4,8}.build.log`。

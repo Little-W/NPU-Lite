@@ -4,6 +4,7 @@ module npu_complex_engine #(
   // let the FPGA deployment profile prove this legacy route unreachable at
   // elaboration so its stream datapaths can be removed by synthesis.
   parameter bit ENABLE_FP32_REQUANT_STREAM=1'b1,
+  parameter int ONLINE_LANES=4,
   parameter bit ENABLE_GENERIC_SUM_STREAMS = 1'b1,
   parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1,
   // The Qwen FPGA command graph can use a deployment profile without the
@@ -22,6 +23,10 @@ module npu_complex_engine #(
   parameter bit ENABLE_MIXED_FMA_STREAM = 1'b1,
   parameter int unsigned RMS_A8_CACHE_DEPTH = 2048
 ) (
+  output logic pv_read_valid_o,input logic pv_read_ready_i,
+  output logic [20:0] pv_read_addr_o,
+  input logic pv_read_rsp_valid_i,output logic pv_read_rsp_ready_o,
+  input logic [127:0] pv_read_rsp_data_i,input logic [2:0] pv_read_rsp_status_i,
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          external_write_hazard_i,
@@ -231,10 +236,10 @@ module npu_complex_engine #(
   logic dynamic_l1_rsp_ready;
 
   logic                 online_task_ready, online_done_valid;
-  logic [3:0] online_fma_req_valid;
-  logic [255:0]         online_fma_req_a, online_fma_req_b, online_fma_req_c;
-  logic [23:0]          online_fma_req_tag;
-  logic [3:0] online_fma_rsp_ready;
+  logic [7:0] online_fma_req_valid;
+  logic [511:0]         online_fma_req_a, online_fma_req_b, online_fma_req_c;
+  logic [47:0]          online_fma_req_tag;
+  logic [7:0] online_fma_rsp_ready;
 
   logic online_math_req_valid;
   logic [3:0]           online_math_operation;
@@ -445,6 +450,7 @@ module npu_complex_engine #(
   assign arithmetic_fabric_req.sum_selected_q = task_router_rsp.sum_selected_q; assign arithmetic_fabric_req.task_active_q = task_router_rsp.task_active_q;
 
   npu_complex_arithmetic_fabric #(
+    .ONLINE_LANES(ONLINE_LANES),
     .ENABLE_FP16_MIXED_PIPELINE(ENABLE_FP16_MIXED_PIPELINE)
   ) u_arithmetic_fabric (.clk_i, .reset_n, .req_i(arithmetic_fabric_req), .rsp_o(arithmetic_fabric_rsp));
   complex_legacy_path_req_t legacy_path_req;
@@ -788,11 +794,23 @@ module npu_complex_engine #(
   end
   endgenerate
 
-  // All four engine FMAs are available while this stream owns the Complex
+  if(ONLINE_LANES<8)begin:g_unused_online_lanes
+    assign online_fma_req_valid[7:ONLINE_LANES]='0;
+    assign online_fma_rsp_ready[7:ONLINE_LANES]='0;
+    assign online_fma_req_a[511:ONLINE_LANES*64]='0;
+    assign online_fma_req_b[511:ONLINE_LANES*64]='0;
+    assign online_fma_req_c[511:ONLINE_LANES*64]='0;
+    assign online_fma_req_tag[47:ONLINE_LANES*6]='0;
+  end
+  // All configured engine FMAs are available while this stream owns the Complex
   // engine. Reuse them as a matched-latency lane group instead of building a
   // second local set; keeping all lanes on the same result-FIFO path preserves
   // the vector's cycle alignment.
-  npu_complex_online_softmax_pv #(.EXTERNAL_FMA_MASK(4'b1111)) u_online_softmax_pv (
+  npu_complex_online_softmax_pv #(.LANES(ONLINE_LANES),.EXTERNAL_FMA_MASK({ONLINE_LANES{1'b1}})) u_online_softmax_pv (
+    .wide_req_valid_o(pv_read_valid_o),.wide_req_ready_i(pv_read_ready_i),
+    .wide_req_addr_o(pv_read_addr_o),.wide_rsp_valid_i(pv_read_rsp_valid_i),
+    .wide_rsp_ready_o(pv_read_rsp_ready_o),.wide_rsp_data_i(pv_read_rsp_data_i),
+    .wide_rsp_status_i(pv_read_rsp_status_i),
     .clk_i(clk_i), .reset_n(reset_n),
     .task_valid_i(task_router_rsp.online_task_valid), .task_ready_o(online_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q),
@@ -805,16 +823,16 @@ module npu_complex_engine #(
     .int16_mode_i(task_router_rsp.launch_online_int16_q),
     .score_exponent_i(task_router_rsp.launch_online_score_exp_q),
     .value_exponent_i(task_router_rsp.launch_online_value_exp_q),
-    .fma_req_valid_o(online_fma_req_valid),
-    .fma_req_ready_i(arithmetic_fabric_rsp.online_fma_req_ready),
-    .fma_req_a_o(online_fma_req_a),
-    .fma_req_b_o(online_fma_req_b),
-    .fma_req_c_o(online_fma_req_c),
-    .fma_req_tag_o(online_fma_req_tag),
-    .fma_rsp_valid_i(arithmetic_fabric_rsp.online_fma_rsp_valid),
-    .fma_rsp_ready_o(online_fma_rsp_ready),
-    .fma_rsp_result_i(arithmetic_fabric_rsp.online_fma_rsp_result),
-    .fma_rsp_tag_i(arithmetic_fabric_rsp.online_fma_rsp_tag),
+    .fma_req_valid_o(online_fma_req_valid[ONLINE_LANES-1:0]),
+    .fma_req_ready_i(arithmetic_fabric_rsp.online_fma_req_ready[ONLINE_LANES-1:0]),
+    .fma_req_a_o(online_fma_req_a[ONLINE_LANES*64-1:0]),
+    .fma_req_b_o(online_fma_req_b[ONLINE_LANES*64-1:0]),
+    .fma_req_c_o(online_fma_req_c[ONLINE_LANES*64-1:0]),
+    .fma_req_tag_o(online_fma_req_tag[ONLINE_LANES*6-1:0]),
+    .fma_rsp_valid_i(arithmetic_fabric_rsp.online_fma_rsp_valid[ONLINE_LANES-1:0]),
+    .fma_rsp_ready_o(online_fma_rsp_ready[ONLINE_LANES-1:0]),
+    .fma_rsp_result_i(arithmetic_fabric_rsp.online_fma_rsp_result[ONLINE_LANES*64-1:0]),
+    .fma_rsp_tag_i(arithmetic_fabric_rsp.online_fma_rsp_tag[ONLINE_LANES*6-1:0]),
     .math_req_valid_o(online_math_req_valid),
     .math_req_ready_i(arithmetic_fabric_rsp.online_math_req_ready),
     .math_operation_o(online_math_operation),

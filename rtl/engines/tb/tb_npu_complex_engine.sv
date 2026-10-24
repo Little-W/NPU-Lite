@@ -1,4 +1,4 @@
-module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
+module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter int ONLINE_LANES=4);
   import npu_engine_pkg::*;
 
   logic clk;
@@ -82,11 +82,48 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1);
     .first_command_o(numeric_first)
   );
 
+  logic wide_req_valid,wide_req_ready,wide_rsp_valid,wide_rsp_ready;
+  logic [20:0] wide_req_addr;
+  logic [127:0] wide_rsp_data,wide_snapshot;
+  logic [2:0] wide_rsp_status;
+  logic wide_fifo_valid,wide_fifo_ready;
+  logic [194:0] wide_head;
+  longint unsigned wide_clock_q;
+  integer wide_accepts,wide_returns;
+  wire wide_allow=!$test$plusargs("stall") || wide_clock_q%7!=2;
+  wire wide_response_allow=!$test$plusargs("stall") || wide_clock_q%11>=3;
+  assign wide_req_ready=wide_fifo_ready && wide_allow;
+  assign wide_rsp_valid=wide_fifo_valid && wide_clock_q>=wide_head[194:131] && wide_response_allow;
+  assign {wide_rsp_status,wide_rsp_data}=wide_head[130:0];
+  always_comb begin
+    wide_snapshot=0;
+    for(integer b=0;b<16;b++)
+      if(wide_req_valid && wide_req_addr+b<2097152)wide_snapshot[b*8+:8]=l1.mem[wide_req_addr+b];
+  end
+  npu_sync_fifo #(.WIDTH(195),.DEPTH(16),.CUT_READY(1),.REGISTER_STORAGE(1)) wide_responses(
+    .clk_i(clk),.reset_n,.clear_i(1'b0),
+    .s_valid_i(wide_req_valid && wide_allow),.s_ready_o(wide_fifo_ready),
+    .s_data_i({wide_clock_q+64'd4,3'd0,wide_snapshot}),
+    .m_valid_o(wide_fifo_valid),.m_ready_i(wide_rsp_valid && wide_rsp_ready),.m_data_o(wide_head),.empty_after_o());
+  always_ff @(posedge clk or negedge reset_n)
+    if(!reset_n)begin wide_clock_q<=0;wide_accepts<=0;wide_returns<=0;end
+    else begin
+      wide_clock_q<=wide_clock_q+1'b1;
+      if(wide_req_valid && wide_req_ready)wide_accepts<=wide_accepts+1;
+      if(wide_rsp_valid && wide_rsp_ready)wide_returns<=wide_returns+1;
+    end
+
+  always_ff @(posedge clk)if(reset_n && done_valid)assert(wide_accepts==wide_returns && !wide_fifo_valid)
+    else $fatal(1,"Complex completed with pending PV wide reads");
+
   wire unused_complex_write_intent;
   wire [20:0] unused_complex_write_intent_addr;
   // Exercise the Qwen stream-only cache allocation: K=896 still fits in the
   // 256-beat source/gamma windows (1024 INT16 elements).
-  npu_complex_engine #(.RMS_A8_CACHE_DEPTH(256),.ENABLE_FP16_MIXED_PIPELINE(FP16_FMA_ENABLED)) dut (
+  npu_complex_engine #(.ONLINE_LANES(ONLINE_LANES),.RMS_A8_CACHE_DEPTH(256),.ENABLE_FP16_MIXED_PIPELINE(FP16_FMA_ENABLED)) dut (
+    .pv_read_valid_o(wide_req_valid),.pv_read_ready_i(wide_req_ready),.pv_read_addr_o(wide_req_addr),
+    .pv_read_rsp_valid_i(wide_rsp_valid),.pv_read_rsp_ready_o(wide_rsp_ready),
+    .pv_read_rsp_data_i(wide_rsp_data),.pv_read_rsp_status_i(wide_rsp_status),
     .numeric_event_o(numeric_event),
     .write_intent_o(unused_complex_write_intent),
     .write_intent_addr_o(unused_complex_write_intent_addr),

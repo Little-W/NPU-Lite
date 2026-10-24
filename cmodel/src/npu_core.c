@@ -81,6 +81,7 @@ void npu_config_reference(npu_config_t *config)
     config->l1_banks = NPU_REF_L1_BANKS;
     config->l1_read_latency = NPU_REF_L1_RD_LATENCY;
     config->matrix_physical_pes = NPU_REF_MATRIX_PHYSICAL_PES;
+    config->online_pv_lanes = 4u;
     config->mt = NPU_REF_MT;
     config->kt = NPU_REF_KT;
     config->nt = NPU_REF_NT;
@@ -110,7 +111,8 @@ static int npu_config_valid(const npu_config_t *config)
            config->l1_bytes != 0u &&
            config->l1_banks != 0u &&
            (config->matrix_physical_pes == 4u || config->matrix_physical_pes == 8u ||
-            config->matrix_physical_pes == 16u) &&
+            config->matrix_physical_pes == 16u || config->matrix_physical_pes == 128u) &&
+           (config->online_pv_lanes == 4u || config->online_pv_lanes == 8u) &&
            config->l1_read_latency != 0u &&
            config->mt != 0u &&
            config->kt != 0u &&
@@ -1504,7 +1506,8 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
         /* 逻辑 lane 数不变，物理 phase 数与 RTL 的 PE 配置一致。 */
         physical_steps = npu_timing_mul_limit(
             npu_timing_mul_limit(groups, spatial_contexts),
-            16u / model->config.matrix_physical_pes);
+            (model->config.matrix_physical_pes >= 16u ? 1u :
+             16u / model->config.matrix_physical_pes));
         per_tile = npu_timing_add_limit(physical_steps, 12u);
 
         if (desc->direct_accumulate_c != 0u) {
@@ -1512,7 +1515,8 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
             seed_phases = npu_timing_mul_limit(
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->n, 2u), seed_row_groups),
-                16u / model->config.matrix_physical_pes);
+                (model->config.matrix_physical_pes >= 16u ? 1u :
+             16u / model->config.matrix_physical_pes));
             per_tile = npu_timing_add_limit(per_tile, seed_phases);
         }
         /* One Direct-controller terminal cycle and two path-select cycles. */
@@ -1950,7 +1954,8 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->k, 8u),
                     npu_ceil_div_u64(desc->n, 16u)),
-                16u / model->config.matrix_physical_pes);
+                (model->config.matrix_physical_pes >= 16u ? 1u :
+             16u / model->config.matrix_physical_pes));
             uint64_t activation_phase = npu_timing_add_limit(
                 npu_timing_mul_limit(
                     npu_ceil_div_u64(desc->k, 8u), 2u),
@@ -1975,6 +1980,7 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
                     uint64_t dot_per_group = npu_timing_mul_limit(
                         npu_ceil_div_u64(NPU_MATRIX_MQR4_GROUP_SIZE, 8u),
                         npu_ceil_div_u64(desc->tile_columns,
+                            model->config.matrix_physical_pes >= 16u ? 16u :
                             model->config.matrix_physical_pes));
                     uint64_t scale_per_group = npu_timing_add_limit(
                         npu_timing_mul_limit(

@@ -14,6 +14,7 @@ module tb_npu_complex_pv_value_store;
   integer checks=0;
   always #5 clk=~clk;
   npu_complex_pv_value_store dut(
+    .beat_narrow_i(1'b0),
     .clk_i(clk),.reset_n,.clear_i(clear),.int16_i(int16_mode),.exponent_i(exponent),
     .beat_valid_i(valid),.beat_ready_o(ready),.beat_data_i(data),.beat_byte_offset_i(offset),
     .beat_first_lane_i(first),.overwrite_guard_i(guard),.consumed_quads_i(consumed),

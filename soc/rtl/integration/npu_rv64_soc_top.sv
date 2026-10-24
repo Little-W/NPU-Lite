@@ -62,6 +62,7 @@ module npu_rv64_soc_top #(
     // It may be disabled only for packages proven to contain no such command.
     parameter bit NPU_MATRIX_MQR1_REQUANT_ENABLE = 1'b1,
     // 高精度参考使用 FP32_SUM 的配对/八路交错归约，不能裁掉该通路。
+    parameter int NPU_COMPLEX_ONLINE_LANES=4,
     parameter bit NPU_COMPLEX_GENERIC_SUM_STREAMS = 1'b1,
     // VU13P 默认保留通用 Complex 指令能力；不能根据某个模型的 opcode 名称裁剪。
     parameter bit NPU_COMPLEX_GENERIC_SOFTMAX_STAT = 1'b1,
@@ -603,6 +604,7 @@ module npu_rv64_soc_top #(
         .MATRIX_SCALAR_ENABLE(NPU_MATRIX_SCALAR_ENABLE),
         .MATRIX_W4A8_ONLY(NPU_MATRIX_W4A8_ONLY),
         .MATRIX_MQR1_REQUANT_ENABLE(NPU_MATRIX_MQR1_REQUANT_ENABLE),
+        .COMPLEX_ONLINE_LANES(NPU_COMPLEX_ONLINE_LANES),
         .COMPLEX_GENERIC_SUM_STREAMS(NPU_COMPLEX_GENERIC_SUM_STREAMS),
         .COMPLEX_GENERIC_SOFTMAX_STAT(NPU_COMPLEX_GENERIC_SOFTMAX_STAT),
         .COMPLEX_FP16_MIXED_PIPELINE(NPU_COMPLEX_FP16_MIXED_PIPELINE),

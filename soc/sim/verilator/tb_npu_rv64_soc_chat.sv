@@ -3,6 +3,7 @@
 module tb_npu_rv64_soc_chat #(
     parameter int NPU_AXI_DATA_WIDTH=256,SYSTEM_AXI_DATA_WIDTH=256,
     parameter int NPU_MATRIX_PHYSICAL_PE_COUNT=16,
+    parameter int NPU_COMPLEX_ONLINE_LANES=4,
     // 独立仿真使用自己的启动镜像，构建新固件时不覆盖正在运行的任务。
     parameter string INTERACTIVE_ITCM_FILE="soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_itcm.mem",
     parameter string INTERACTIVE_DTCM_FILE="soc/sw/apps/qwen25_static_full/build_interactive/qwen25_static_full_interactive_dtcm.mem",
@@ -137,6 +138,7 @@ module tb_npu_rv64_soc_chat #(
 
     npu_rv64_soc_top #(
     .NPU_MATRIX_PHYSICAL_PE_COUNT(NPU_MATRIX_PHYSICAL_PE_COUNT),
+    .NPU_COMPLEX_ONLINE_LANES(NPU_COMPLEX_ONLINE_LANES),
         .NPU_AXI_DATA_WIDTH(NPU_AXI_DATA_WIDTH),.SYSTEM_AXI_DATA_WIDTH(SYSTEM_AXI_DATA_WIDTH),
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),

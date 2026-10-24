@@ -12,7 +12,8 @@
  * and an ordered, credit-bounded L1 value-read stream.
  */
 module npu_complex_online_softmax_pv #(
-  parameter logic [3:0] EXTERNAL_FMA_MASK = 4'b0000,
+  parameter int LANES=4,
+  parameter logic [LANES-1:0] EXTERNAL_FMA_MASK = '0,
   parameter bit ENABLE_WEIGHT_STREAM = 1'b1,
   parameter bit ENABLE_VALUE_STREAM = 1'b1,
   parameter bit OVERLAP_VALUE_PREPARE = 1'b1,
@@ -21,6 +22,11 @@ module npu_complex_online_softmax_pv #(
   parameter bit CONTINUOUS_SCORE_ROWS = 1'b1,
   parameter bit CONTINUOUS_VALUE_CHUNK = 1'b1
 ) (
+  // 八lane模式使用独立128-bit V读取口；标量score/状态仍走原64-bit口。
+  output logic wide_req_valid_o,input logic wide_req_ready_i,
+  output logic [20:0] wide_req_addr_o,
+  input logic wide_rsp_valid_i,output logic wide_rsp_ready_o,
+  input logic [127:0] wide_rsp_data_i,input logic [2:0] wide_rsp_status_i,
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          task_valid_i,
@@ -35,16 +41,16 @@ module npu_complex_online_softmax_pv #(
   input  logic          int16_mode_i,
   input  logic [3:0]    score_exponent_i,
   input  logic [5:0]    value_exponent_i,
-  output logic [3:0]    fma_req_valid_o,
-  input  logic [3:0]    fma_req_ready_i,
-  output logic [4*64-1:0] fma_req_a_o,
-  output logic [4*64-1:0] fma_req_b_o,
-  output logic [4*64-1:0] fma_req_c_o,
-  output logic [4*6-1:0] fma_req_tag_o,
-  input  logic [3:0]    fma_rsp_valid_i,
-  output logic [3:0]   fma_rsp_ready_o,
-  input  logic [4*64-1:0] fma_rsp_result_i,
-  input  logic [4*6-1:0] fma_rsp_tag_i,
+  output logic [LANES-1:0] fma_req_valid_o,
+  input  logic [LANES-1:0] fma_req_ready_i,
+  output logic [LANES*64-1:0] fma_req_a_o,
+  output logic [LANES*64-1:0] fma_req_b_o,
+  output logic [LANES*64-1:0] fma_req_c_o,
+  output logic [LANES*6-1:0] fma_req_tag_o,
+  input  logic [LANES-1:0] fma_rsp_valid_i,
+  output logic [LANES-1:0] fma_rsp_ready_o,
+  input  logic [LANES*64-1:0] fma_rsp_result_i,
+  input  logic [LANES*6-1:0] fma_rsp_tag_i,
   output logic          math_req_valid_o,
   input  logic          math_req_ready_i,
   output logic [3:0]    math_operation_o,
@@ -72,6 +78,11 @@ module npu_complex_online_softmax_pv #(
   input  logic [2:0]    l1_rsp_status_i
 );
   import npu_engine_pkg::*;
+  localparam int BANK_BITS=$clog2(LANES);
+  localparam int SLOT_BITS=6-BANK_BITS;
+  localparam int GROUPS=64/LANES;
+  localparam int VALUE_DATA_W=LANES==8 ? 128 : 64;
+  initial if(LANES!=4 && LANES!=8)$fatal(1,"PV supports four or eight lanes");
 
   localparam logic [31:0] STATE_MAGIC = 32'h4f53_5056;
   localparam logic [3:0] MATH_EXP = 4'd4;
@@ -160,33 +171,33 @@ module npu_complex_online_softmax_pv #(
   logic magic_check_pending_q;
   logic [2:0] response_byte_offset_q;
   logic [63:0] lane_num_valid_q;
-  logic [31:0] lane_num_bank_rdata [0:3];
-  logic [3:0] lane_num_bank_write_valid;
-  logic [3:0][3:0] lane_num_bank_write_addr;
-  logic [3:0][31:0] lane_num_bank_write_data;
-  logic [3:0][3:0] lane_num_bank_read_addr;
+  logic [31:0] lane_num_bank_rdata [0:LANES-1];
+  logic [LANES-1:0] lane_num_bank_write_valid;
+  logic [LANES-1:0][SLOT_BITS-1:0] lane_num_bank_write_addr;
+  logic [LANES-1:0][31:0] lane_num_bank_write_data;
+  logic [LANES-1:0][SLOT_BITS-1:0] lane_num_bank_read_addr;
   logic lane_num_bank_read_valid;
   logic [5:0] lane_num_read_index;
   // 四个 bank 轮转写回，只需保存 bank 编号。
-  logic [1:0] lane_num_output_index_q;
-  logic [3:0] lane_num_bank_valid_q;
+  logic [BANK_BITS-1:0] lane_num_output_index_q;
+  logic [LANES-1:0] lane_num_bank_valid_q;
   /* 四个单读单写 bank 保存一个 64 元素 V 行；另一组 bank 保存 FP32 分子。
    * 两组同步读取为同一拍 FMA 提供 V 和旧分子，结果直接写回分子 bank。 */
-  logic [31:0] pv_bank_rdata [0:3];
-  logic [3:0][3:0] pv_bank_read_addr;
+  logic [31:0] pv_bank_rdata [0:LANES-1];
+  logic [LANES-1:0][SLOT_BITS-1:0] pv_bank_read_addr;
   logic pv_bank_read_valid;
   logic [5:0] vector_base_q;
   logic [4:0] vector_issue_count_q;
   // 已接受但尚未返回的四通道事务；状态前进后仍必须接收写回。
   logic [4:0] vector_pending_q;
   logic next_value_prepared_q;
-  logic [15:0] numerator_pending_q;
+  logic [GROUPS-1:0] numerator_pending_q;
   logic vector_operands_valid_q;
   // 同步RAM输出已经锁住的旧V槽可以复用，不必等FMA接收；反压期间读口保持。
   logic [4:0] value_read_quads_q;
   logic row_prepare_q;
   wire numerator_operand_ready,numerator_bypass_valid;
-  wire [3:0][31:0] numerator_bypass_data;
+  wire [LANES-1:0][31:0] numerator_bypass_data;
   wire sum_active,sum_ready,sum_req,sum_rsp_ready,sum_update;
   wire [31:0] sum_weight,sum_operand,sum_rhs,sum_result;
   wire next_row_eligible=OVERLAP_VALUE_PREPARE && ENABLE_VALUE_STREAM && weight_stream_q &&
@@ -200,7 +211,7 @@ module npu_complex_online_softmax_pv #(
   // 完整V行和sum就绪后预读下一行；旧分子未退休时由RAW旁路阻止实际发射。
   // reader DONE可能与末beat转换提交重叠，但有序行的slot0早已写入。
   wire row_handoff=CONTINUOUS_SCORE_ROWS && PIPELINE_SCORE_ROWS &&
-      vec_issue_fire && vector_issue_count_q==15 && next_row_eligible && sum_ready &&
+      vec_issue_fire && vector_issue_count_q==GROUPS-1 && next_row_eligible && sum_ready &&
       (value_stage_q==VALUE_DONE || (value_stream_done && value_stream_status==0));
   npu_complex_pv_sum_prepare u_next_sum(
     .clk_i,.reset_n,.clear_i(task_start || vector_launch || row_handoff),.start_i(sum_start),
@@ -230,24 +241,24 @@ module npu_complex_online_softmax_pv #(
   logic [31:0] math_operand0, math_operand1;
   wire math_rsp_valid = math_rsp_valid_i;
   wire [31:0] math_rsp_result = math_result_i;
-  logic [3:0] vec_fma_s_ready, vec_fma_m_valid;
-  logic [63:0] vec_fma_m_result [0:3];
-  logic [5:0] vec_fma_m_tag [0:3];
+  logic [LANES-1:0] vec_fma_s_ready, vec_fma_m_valid;
+  logic [63:0] vec_fma_m_result [0:LANES-1];
+  logic [5:0] vec_fma_m_tag [0:LANES-1];
 
   wire vec_fma_all_ready = &vec_fma_s_ready;
   wire vec_fma_all_valid = &vec_fma_m_valid;
-  wire vec_fma_issue = state_q == ST_VEC_MUL_ISSUE && vector_issue_count_q < 5'd16 &&
+  wire vec_fma_issue = state_q == ST_VEC_MUL_ISSUE && vector_issue_count_q < 5'(GROUPS) &&
       vector_operands_valid_q && numerator_operand_ready;
   wire vec_issue_fire = vec_fma_issue && vec_fma_all_ready;
   wire vec_retire_fire = vec_fma_all_valid && vector_pending_q!=0;
-  wire next_row_advance=vec_issue_fire && vector_issue_count_q==15 && next_row_eligible;
-  wire [3:0][31:0] numerator_retire_data;
-  for(genvar n=0;n<4;n++)assign numerator_retire_data[n]=vec_fma_m_result[n][31:0];
-  npu_complex_pv_numerator_bypass u_numerator_bypass(
+  wire next_row_advance=vec_issue_fire && vector_issue_count_q==GROUPS-1 && next_row_eligible;
+  wire [LANES-1:0][31:0] numerator_retire_data;
+  for(genvar n=0;n<LANES;n++)assign numerator_retire_data[n]=vec_fma_m_result[n][31:0];
+  npu_complex_pv_numerator_bypass #(.LANES(LANES)) u_numerator_bypass(
     .clk_i,.reset_n,.clear_i(task_start),.read_i(pv_bank_read_valid),
     .read_slot_i(pv_bank_read_addr[0]),.operand_valid_i(vector_operands_valid_q),
-    .operand_slot_i(vector_base_q[5:2]),.operand_pending_i(numerator_pending_q[vector_base_q[5:2]]),
-    .retire_i(vec_retire_fire),.retire_slot_i(vec_fma_m_tag[0][5:2]),
+    .operand_slot_i(vector_base_q[5:BANK_BITS]),.operand_pending_i(numerator_pending_q[vector_base_q[5:BANK_BITS]]),
+    .retire_i(vec_retire_fire),.retire_slot_i(vec_fma_m_tag[0][5:BANK_BITS]),
     .retire_data_i(numerator_retire_data),.operand_ready_o(numerator_operand_ready),
     .bypass_valid_o(numerator_bypass_valid),.bypass_data_o(numerator_bypass_data));
 
@@ -383,10 +394,10 @@ module npu_complex_online_softmax_pv #(
     // V可先读；分子read-first的同拍写回由专用旁路修正，实际发射仍检查RAW。
     pv_bank_read_valid=(state_q==ST_VEC_MUL_PRIME ||
         (state_q==ST_VEC_MUL_ISSUE && !vector_operands_valid_q));
-    for(integer bank=0;bank<4;bank++)pv_bank_read_addr[bank]=vector_base_q[5:2];
-    if(vec_issue_fire && vector_issue_count_q<15)begin
+    for(integer bank=0;bank<LANES;bank++)pv_bank_read_addr[bank]=vector_base_q[5:BANK_BITS];
+    if(vec_issue_fire && vector_issue_count_q<GROUPS-1)begin
       pv_bank_read_valid=1;
-      for(integer bank=0;bank<4;bank++)pv_bank_read_addr[bank]=vector_base_q[5:2]+4'd1;
+      for(integer bank=0;bank<LANES;bank++)pv_bank_read_addr[bank]=vector_base_q[5:BANK_BITS]+4'd1;
     end
 
     if(row_handoff)begin
@@ -394,7 +405,7 @@ module npu_complex_online_softmax_pv #(
       pv_bank_read_addr='0;
     end
 
-    lane_num_bank_write_valid = 4'b0;
+    lane_num_bank_write_valid = '0;
     lane_num_bank_write_addr = '0;
     lane_num_bank_write_data = '0;
     lane_num_bank_read_addr = '0;
@@ -404,7 +415,7 @@ module npu_complex_online_softmax_pv #(
     // V 与分子各自的 bank 同步预取，为融合乘加同时提供输入。
     if (!old_rescale_q && (state_q == ST_VEC_MUL_PRIME || state_q == ST_VEC_MUL_ISSUE)) begin
       lane_num_bank_read_valid = pv_bank_read_valid;
-      lane_num_read_index = {pv_bank_read_addr[0],2'b00};
+      lane_num_read_index = {pv_bank_read_addr[0],{BANK_BITS{1'b0}}};
     end else if (state_q == ST_NUM_OUT_PRIME) begin
       lane_num_bank_read_valid = 1'b1;
       lane_num_read_index = 6'd0;
@@ -416,18 +427,18 @@ module npu_complex_online_softmax_pv #(
           ? 6'd0 : lane_q + 6'd1;
     end
 
-    for (integer bank = 0; bank < 4; bank++) begin
-      lane_num_bank_read_addr[bank] = lane_num_read_index[5:2];
+    for (integer bank = 0; bank < LANES; bank++) begin
+      lane_num_bank_read_addr[bank] = lane_num_read_index[5:BANK_BITS];
       if (vec_retire_fire) begin
         lane_num_bank_write_valid[bank] = 1'b1;
-        lane_num_bank_write_addr[bank] = vec_fma_m_tag[bank][5:2];
+        lane_num_bank_write_addr[bank] = vec_fma_m_tag[bank][5:BANK_BITS];
         lane_num_bank_write_data[bank] = vec_fma_m_result[bank][31:0];
       end
     end
   end
 
-  wire [3:0][31:0] value_store_rdata;
-  npu_complex_pv_value_frontend u_value_frontend(
+  wire [LANES-1:0][31:0] value_store_rdata;
+  npu_complex_pv_value_frontend #(.LANES(LANES),.DATA_W(VALUE_DATA_W)) u_value_frontend(
     .clk_i,.reset_n,.clear_i(task_start),.int16_i(int16_mode_q),.exponent_i(value_exponent_q),
     .stream_enable_i(ENABLE_VALUE_STREAM),
     .continuous_i(CONTINUOUS_VALUE_CHUNK && weight_stream_q && CONTINUOUS_SCORE_ROWS &&
@@ -436,11 +447,12 @@ module npu_complex_online_softmax_pv #(
     .source_base_i(src1_base_q),.requested_row_i(value_index_q),.consumer_row_i(index_q),
     .row_count_i(valid_length_q),.busy_o(value_frontend_busy),
     .row_done_o(value_stream_done),.status_o(value_stream_status),.fault_addr_o(value_stream_fault),
-    .req_valid_o(value_stream_req_valid),.req_ready_i(l1_req_ready_i && value_stream_owner),
-    .req_addr_o(value_stream_addr),.rsp_valid_i(l1_rsp_valid_i && value_stream_owner),
-    .rsp_ready_o(value_stream_rsp_ready),.rsp_data_i(l1_rsp_rdata_i),.rsp_status_i(l1_rsp_status_i),
+    .req_valid_o(value_stream_req_valid),.req_ready_i((LANES==8 ? wide_req_ready_i : l1_req_ready_i) && value_stream_owner),
+    .req_addr_o(value_stream_addr),.rsp_valid_i((LANES==8 ? wide_rsp_valid_i : l1_rsp_valid_i) && value_stream_owner),
+    .rsp_ready_o(value_stream_rsp_ready),.rsp_data_i(LANES==8 ? VALUE_DATA_W'(wide_rsp_data_i) : VALUE_DATA_W'(l1_rsp_rdata_i)),
+    .rsp_status_i(LANES==8 ? wide_rsp_status_i : l1_rsp_status_i),
     .beat_valid_o(value_stream_beat),.beat_ready_o(value_store_ready),
-    .legacy_intake_i(read_response_event && read_kind_q==RD_VALUE && l1_rsp_status_i==0),
+    .legacy_data_i(l1_rsp_rdata_i),.legacy_intake_i(read_response_event && read_kind_q==RD_VALUE && l1_rsp_status_i==0),
     .legacy_offset_i(value_byte_offset),.legacy_lane_i(lane_q),
     .overwrite_guard_i(early_value_q && state_q==ST_VEC_MUL_ISSUE),
     // index在旧行最后一组发射时前进；等待新行期间不能沿用旧行的16项覆盖信用。
@@ -450,11 +462,11 @@ module npu_complex_online_softmax_pv #(
     .scalar_write_lane_i(lane_q),.scalar_write_data_i(response_value),
     .read_valid_i(pv_bank_read_valid),.read_addr_i(pv_bank_read_addr[0]),
     .read_data_o(value_store_rdata),.write_pending_o(value_store_pending));
-  for(genvar bank=0;bank<4;bank++)assign pv_bank_rdata[bank]=value_store_rdata[bank];
+  for(genvar bank=0;bank<LANES;bank++)assign pv_bank_rdata[bank]=value_store_rdata[bank];
 
-  for (genvar bank = 0; bank < 4; bank++) begin : g_lane_num_bank
+  for (genvar bank = 0; bank < LANES; bank++) begin : g_lane_num_bank
     // 分子bank保持同步单拍读，使用BRAM消除LUTRAM读口短路径。
-    npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(16), .BLOCK_RAM(1'b1)) u_lane_num (
+    npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(GROUPS), .BLOCK_RAM(1'b1)) u_lane_num (
       .clk_i(clk_i), .write_valid_i(lane_num_bank_write_valid[bank]),
       .write_addr_i(lane_num_bank_write_addr[bank]),
       .write_data_i(lane_num_bank_write_data[bank]),
@@ -469,7 +481,10 @@ module npu_complex_online_softmax_pv #(
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_addr_q;
   assign done_progress_o = progress_q;
-  assign l1_req_valid_o = value_stream_owner ? value_stream_req_valid :
+  assign wide_req_valid_o=LANES==8 && value_stream_owner && value_stream_req_valid;
+  assign wide_req_addr_o=value_stream_addr;
+  assign wide_rsp_ready_o=LANES==8 && value_stream_owner && value_stream_rsp_ready;
+  assign l1_req_valid_o = value_stream_owner ? (LANES==8 ? 1'b0 : value_stream_req_valid) :
                          (state_q == ST_READ_REQ && !request_cache_hit && !weight_read) ||
                           state_q == ST_WRITE_REQ ||
                           (value_prefetch_q && value_stage_q == VALUE_REQ);
@@ -481,7 +496,7 @@ module npu_complex_online_softmax_pv #(
                                                    {32'd0, write_value_q};
   assign l1_req_wstrb_o = state_q == ST_WRITE_REQ
       ? (write_addr_q[2] ? 8'hf0 : 8'h0f) : 8'd0;
-  assign l1_rsp_ready_o = value_stream_owner ? value_stream_rsp_ready :
+  assign l1_rsp_ready_o = value_stream_owner ? (LANES==8 ? 1'b0 : value_stream_rsp_ready) :
                          (state_q == ST_READ_RSP && !cache_response_q) ||
                           state_q == ST_WRITE_RSP ||
                           (value_prefetch_q && value_stage_q == VALUE_RSP);
@@ -513,7 +528,7 @@ module npu_complex_online_softmax_pv #(
 
   genvar vec_lane;
   generate
-    for (vec_lane = 0; vec_lane < 4; vec_lane = vec_lane + 1) begin : g_vec_fma
+    for (vec_lane = 0; vec_lane < LANES; vec_lane = vec_lane + 1) begin : g_vec_fma
       assign fma_req_valid_o[vec_lane] = vec_fma_issue;
       assign fma_req_a_o[vec_lane*64 +: 64] =
           {32'd0, pv_bank_rdata[vec_lane]};
@@ -587,7 +602,7 @@ module npu_complex_online_softmax_pv #(
       response_byte_offset_q <= 3'd0;
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
       lane_num_valid_q <= 64'd0;
-      lane_num_bank_valid_q <= 4'd0;
+      lane_num_bank_valid_q <= '0;
       lane_num_output_index_q <= 2'd0;
       vector_issue_count_q <= 0;
       vector_pending_q<=0;next_value_prepared_q<=0;
@@ -634,16 +649,16 @@ module npu_complex_online_softmax_pv #(
         read_kind_q <= stats_mode_i == 2 ? RD_MAGIC :
                        stats_mode_i == 1 ? RD_MAGIC : RD_SCORE;
         lane_num_valid_q <= 64'd0;
-        lane_num_bank_valid_q <= 4'd0;
+        lane_num_bank_valid_q <= '0;
       end else begin
         row_prepare_q<=0;
         if(pv_bank_read_valid)value_read_quads_q<={1'b0,pv_bank_read_addr[0]}+5'd1;
         if(math_req_valid_o && math_req_ready_i) math_inflight_q <= 1'b1;
         if(math_rsp_valid_i && math_rsp_ready_o) math_inflight_q <= 1'b0;
         if(sum_update)running_sum_q<=sum_result;
-        if(vec_retire_fire)numerator_pending_q[vec_fma_m_tag[0][5:2]]<=0;
-        if(vec_issue_fire)numerator_pending_q[vector_base_q[5:2]]<=1;
-        if(vec_issue_fire)vector_operands_valid_q<=pv_bank_read_valid && (vector_issue_count_q<15 || row_handoff);
+        if(vec_retire_fire)numerator_pending_q[vec_fma_m_tag[0][5:BANK_BITS]]<=0;
+        if(vec_issue_fire)numerator_pending_q[vector_base_q[5:BANK_BITS]]<=1;
+        if(vec_issue_fire)vector_operands_valid_q<=pv_bank_read_valid && (vector_issue_count_q<GROUPS-1 || row_handoff);
         else if(pv_bank_read_valid)vector_operands_valid_q<=1;
         case({vec_issue_fire,vec_retire_fire})
           2'b10:vector_pending_q<=vector_pending_q+1'b1;
@@ -675,10 +690,10 @@ module npu_complex_online_softmax_pv #(
           score_max_int16_q <= response_score_i16;
         end
         if (lane_num_bank_read_valid) begin
-          lane_num_output_index_q <= lane_num_read_index[1:0];
-          for (init_lane = 0; init_lane < 4; init_lane = init_lane + 1)
+          lane_num_output_index_q <= lane_num_read_index[BANK_BITS-1:0];
+          for (init_lane = 0; init_lane < LANES; init_lane = init_lane + 1)
             lane_num_bank_valid_q[init_lane] <=
-                lane_num_valid_q[{lane_num_read_index[5:2], 2'(init_lane)}];
+                lane_num_valid_q[{lane_num_read_index[5:BANK_BITS], BANK_BITS'(init_lane)}];
         end
         if (state_q == ST_DONE && done_ready_i) state_q <= ST_IDLE;
         if (state_q == ST_READ_REQ && request_cache_hit) begin
@@ -729,7 +744,7 @@ module npu_complex_online_softmax_pv #(
             WR_MAGIC: begin write_kind_q <= WR_NUM; lane_q <= 0; write_addr_q <= dst_base_q + 20'd16; write_value_q <= lane_num_bank_valid_q[0] ? lane_num_bank_rdata[0] : 32'd0; state_q <= ST_WRITE_REQ; end
             WR_NUM: begin
               if (lane_q == 63) begin status_q <= NPU_STATUS_SUCCESS; state_q <= ST_DONE; end
-              else begin lane_q <= lane_q + 1'b1; write_addr_q <= dst_base_q + 20'd16 + {12'd0, lane_q + 1'b1, 2'b00}; write_value_q <= lane_num_bank_valid_q[lane_num_output_index_q[1:0]] ? lane_num_bank_rdata[lane_num_output_index_q[1:0]] : 32'd0; state_q <= ST_WRITE_REQ; end
+              else begin lane_q <= lane_q + 1'b1; write_addr_q <= dst_base_q + 20'd16 + {12'd0, lane_q + 1'b1, 2'b00}; write_value_q <= lane_num_bank_valid_q[lane_num_output_index_q] ? lane_num_bank_rdata[lane_num_output_index_q] : 32'd0; state_q <= ST_WRITE_REQ; end
             end
             WR_FINAL_NUM: begin
               if (lane_q == 63) begin status_q <= NPU_STATUS_SUCCESS; state_q <= ST_DONE; end
@@ -940,8 +955,8 @@ module npu_complex_online_softmax_pv #(
 
         if (vec_issue_fire) begin
           vector_issue_count_q <= vector_issue_count_q + 1'b1;
-          if (vector_issue_count_q < 5'd15)
-            vector_base_q <= vector_base_q + 6'd4;
+          if (vector_issue_count_q < 5'(GROUPS-1))
+            vector_base_q <= vector_base_q + 6'(LANES);
           else begin
             vector_base_q <= 6'd0;
             if(OVERLAP_VALUE_PREPARE && ENABLE_VALUE_STREAM && weight_stream_q &&
@@ -963,9 +978,9 @@ module npu_complex_online_softmax_pv #(
         end
 
         if (vec_retire_fire) begin
-          for (init_lane = 0; init_lane < 4; init_lane = init_lane + 1)
+          for (init_lane = 0; init_lane < LANES; init_lane = init_lane + 1)
             lane_num_valid_q[vec_fma_m_tag[init_lane] + 6'(init_lane)] <= 1'b1;
-          if (vec_fma_m_tag[0] == 6'd60) begin
+          if (vec_fma_m_tag[0] == 6'(64-LANES)) begin
             if(!(next_value_prepared_q || next_row_advance))begin vector_base_q<=0;vector_issue_count_q<=0;end
             if(next_value_prepared_q || next_row_advance)begin
               // 下一行的math/V准备可能仍在进行，不覆盖其控制状态。
@@ -1014,13 +1029,13 @@ module npu_complex_online_softmax_pv #(
 `ifndef SYNTHESIS
   logic stalled_quad_q;
   logic previous_row_overlap_q;
-  logic [791:0] stalled_operands_q;
+  logic [LANES*(64*3+6)-1:0] stalled_operands_q;
   always_ff @(posedge clk_i or negedge reset_n)
     if(!reset_n)begin stalled_quad_q<=0;previous_row_overlap_q<=0;end
     else begin
       if(previous_row_overlap_q)assert(next_value_prepared_q)
         else $fatal(1,"PV retirement erased a simultaneous next-row advance");
-      previous_row_overlap_q<=next_row_advance && vec_retire_fire && vec_fma_m_tag[0]==60;
+      previous_row_overlap_q<=next_row_advance && vec_retire_fire && vec_fma_m_tag[0]==6'(64-LANES);
       if(stalled_quad_q && vec_fma_issue)
         assert({fma_req_a_o,fma_req_b_o,fma_req_c_o,fma_req_tag_o}==stalled_operands_q)
           else $fatal(1,"PV held operands changed under FMA backpressure");
@@ -1031,10 +1046,10 @@ module npu_complex_online_softmax_pv #(
   always_ff @(posedge clk_i) if(reset_n)begin
     if(state_q==ST_IDLE || state_q==ST_DONE)assert(!math_req_valid_o)
       else $fatal(1,"PV emitted a math request outside an active task");
-    if(vec_issue_fire)assert(!numerator_pending_q[vector_base_q[5:2]] ||
-        (vec_retire_fire && vec_fma_m_tag[0][5:2]==vector_base_q[5:2]))
+    if(vec_issue_fire)assert(!numerator_pending_q[vector_base_q[5:BANK_BITS]] ||
+        (vec_retire_fire && vec_fma_m_tag[0][5:BANK_BITS]==vector_base_q[5:BANK_BITS]))
       else $fatal(1,"PV numerator reissued before its previous writeback");
-    if(vec_fma_all_valid)assert(vector_pending_q!=0 && numerator_pending_q[vec_fma_m_tag[0][5:2]])
+    if(vec_fma_all_valid)assert(vector_pending_q!=0 && numerator_pending_q[vec_fma_m_tag[0][5:BANK_BITS]])
       else $fatal(1,"PV response without an accepted vector transaction");
     if(done_valid_o)assert(vector_pending_q==0 && !math_inflight_q && !value_store_pending)
       else $fatal(1,"PV completed with outstanding arithmetic");

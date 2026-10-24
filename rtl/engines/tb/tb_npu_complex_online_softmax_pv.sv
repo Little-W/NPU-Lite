@@ -1,4 +1,5 @@
 module tb_npu_complex_online_softmax_pv #(
+  parameter int LANES=4,
   parameter bit SHARED_FMA = 1'b0,
   parameter int unsigned SHARED_FMA_PIPELINES = 2,
   parameter bit WEIGHT_STREAM = 1'b1,
@@ -43,6 +44,37 @@ module tb_npu_complex_online_softmax_pv #(
     else if(hold_sum_response && dut.sum_active && math_req_valid && math_req_ready)
       sum_response_hold_cycles<=140;
     else if(sum_response_hold_cycles>0)sum_response_hold_cycles<=sum_response_hold_cycles-1;
+  logic wide_req_valid,wide_req_ready,wide_rsp_valid,wide_rsp_ready;
+  logic [20:0] wide_req_addr;
+  logic [127:0] wide_rsp_data,wide_snapshot;
+  logic [2:0] wide_rsp_status;
+  logic wide_fifo_valid,wide_fifo_ready;
+  logic [194:0] wide_head;
+  longint unsigned wide_clock_q;
+  integer wide_accepts,wide_returns;
+  wire wide_allow=!memory_stall_mode || wide_clock_q%7!=2;
+  wire wide_response_allow=!memory_stall_mode || wide_clock_q%11>=3;
+  assign wide_req_ready=wide_fifo_ready && wide_allow;
+  assign wide_rsp_valid=wide_fifo_valid && wide_clock_q>=wide_head[194:131] && wide_response_allow;
+  assign {wide_rsp_status,wide_rsp_data}=wide_head[130:0];
+  always_comb begin
+    wide_snapshot=0;
+    for(integer b=0;b<16;b++)
+      if(wide_req_valid && wide_req_addr+b<65536)wide_snapshot[b*8+:8]=l1.mem[wide_req_addr+b];
+  end
+  npu_sync_fifo #(.WIDTH(195),.DEPTH(16),.CUT_READY(1),.REGISTER_STORAGE(1)) wide_responses(
+    .clk_i(clk),.reset_n,.clear_i(1'b0),
+    .s_valid_i(wide_req_valid && wide_allow),.s_ready_o(wide_fifo_ready),
+    .s_data_i({wide_clock_q+64'd4,(inject_fault && wide_req_addr==fault_target) ? 3'd2 : 3'd0,wide_snapshot}),
+    .m_valid_o(wide_fifo_valid),.m_ready_i(wide_rsp_valid && wide_rsp_ready),.m_data_o(wide_head),.empty_after_o());
+  always_ff @(posedge clk or negedge reset_n)
+    if(!reset_n)begin wide_clock_q<=0;wide_accepts<=0;wide_returns<=0;end
+    else begin
+      wide_clock_q<=wide_clock_q+1'b1;
+      if(wide_req_valid && wide_req_ready)wide_accepts<=wide_accepts+1;
+      if(wide_rsp_valid && wide_rsp_ready)wide_returns<=wide_returns+1;
+    end
+
   logic [3:0] math_operation;
   logic [31:0] math_operand0, math_operand1, math_result;
   logic math_rsp_valid, math_rsp_ready;
@@ -53,10 +85,10 @@ module tb_npu_complex_online_softmax_pv #(
   logic fma_req_valid, fma_req_ready;
   logic fma_rsp_valid, fma_rsp_ready;
   logic [63:0] fma_rsp_result;
-  logic [3:0] unused_ext_fma_req_valid, unused_ext_fma_rsp_ready;
-  logic [255:0] unused_ext_fma_req_a, unused_ext_fma_req_b;
-  logic [255:0] unused_ext_fma_req_c, unused_ext_fma_rsp_result;
-  logic [23:0] unused_ext_fma_req_tag, unused_ext_fma_rsp_tag;
+  logic [LANES-1:0] unused_ext_fma_req_valid, unused_ext_fma_rsp_ready;
+  logic [LANES*64-1:0] unused_ext_fma_req_a, unused_ext_fma_req_b;
+  logic [LANES*64-1:0] unused_ext_fma_req_c, unused_ext_fma_rsp_result;
+  logic [LANES*6-1:0] unused_ext_fma_req_tag, unused_ext_fma_rsp_tag;
   logic done_valid, done_ready;
   logic [7:0] done_status;
   logic [47:0] done_fault_addr;
@@ -79,7 +111,8 @@ module tb_npu_complex_online_softmax_pv #(
       (int16_mode ? 20'(fault_row*128) : 20'(fault_row*256))+20'(fault_byte_offset);
   always @(posedge clk)
     if(!reset_n)hold_vector_cycles<=0;
-    else if(inject_fault && hold_on_fault && req_valid && req_ready && req_addr==fault_target)
+    else if(inject_fault && hold_on_fault && ((req_valid && req_ready && req_addr==fault_target) ||
+        (wide_req_valid && wide_req_ready && wide_req_addr==fault_target)))
       hold_vector_cycles<=80;
     else if(hold_vector_cycles>0)hold_vector_cycles<=hold_vector_cycles-1;
   logic fault_tag_valid,fault_tag_ready;
@@ -121,7 +154,7 @@ module tb_npu_complex_online_softmax_pv #(
   integer index;
   integer vector_fma_ops=0, cancellation_ops;
   always @(posedge clk) if(reset_n && dut.vec_fma_issue && dut.vec_fma_all_ready)
-    vector_fma_ops <= vector_fma_ops+4;
+    vector_fma_ops <= vector_fma_ops+LANES;
   integer launch_cycles;
   integer launch_reads;
   integer launch_math_cycles;
@@ -146,12 +179,15 @@ module tb_npu_complex_online_softmax_pv #(
     end
   end
 
-  logic [3:0] ext_req_ready, ext_rsp_valid;
+  logic [LANES-1:0] ext_req_ready, ext_rsp_valid;
   npu_complex_online_softmax_pv #(
-    .EXTERNAL_FMA_MASK(SHARED_FMA ? 4'b1111 : 4'b0000),
+    .LANES(LANES),.EXTERNAL_FMA_MASK(SHARED_FMA ? {LANES{1'b1}} : {LANES{1'b0}}),
     .ENABLE_WEIGHT_STREAM(WEIGHT_STREAM),.ENABLE_VALUE_STREAM(VALUE_STREAM),
     .OVERLAP_VALUE_PREPARE(OVERLAP_PREPARE),.PREFETCH_VALUE_DURING_VECTOR(EARLY_VALUE),.PIPELINE_SCORE_ROWS(PIPELINE_ROWS),.CONTINUOUS_SCORE_ROWS(CONTINUOUS_ROWS)
   ) dut (
+    .wide_req_valid_o(wide_req_valid),.wide_req_ready_i(wide_req_ready),.wide_req_addr_o(wide_req_addr),
+    .wide_rsp_valid_i(wide_rsp_valid),.wide_rsp_ready_o(wide_rsp_ready),
+    .wide_rsp_data_i(wide_rsp_data),.wide_rsp_status_i(wide_rsp_status),
     .clk_i(clk), .reset_n(reset_n),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .desc_valid_i(desc_valid), .src0_base_i(src0_base),
@@ -198,7 +234,7 @@ module tb_npu_complex_online_softmax_pv #(
       else phase_q<=phase_q+1'b1;
     wire permit_issue = !memory_stall_mode || (phase_q[2:0] != 3 && phase_q[2:0] != 4);
     assign p_ready = physical_ready & {2{permit_issue}};
-    npu_complex_fma_pair_share #(.PHYSICAL_PIPELINES(SHARED_FMA_PIPELINES)) u_share (
+    npu_complex_fma_pair_share #(.LOGICAL_LANES(LANES),.PHYSICAL_PIPELINES(SHARED_FMA_PIPELINES)) u_share (
       .clk_i(clk), .reset_n, .clear_i(!task_valid && task_ready),
       .s_valid_i(unused_ext_fma_req_valid), .s_ready_o(ext_req_ready),
       .s_a_i(unused_ext_fma_req_a), .s_b_i(unused_ext_fma_req_b),
@@ -312,7 +348,7 @@ module tb_npu_complex_online_softmax_pv #(
       while (!done_valid) begin
         @(posedge clk);
         local_cycles = local_cycles + 1;
-        if (req_valid && req_ready)
+        if ((req_valid && req_ready) || (wide_req_valid && wide_req_ready))
           local_reads = local_reads + 1;
         if (dut.state_q == 4'd3 || dut.state_q == 4'd4 ||
             (dut.state_q >= 4'd7 && dut.state_q <= 4'd10))
@@ -324,11 +360,13 @@ module tb_npu_complex_online_softmax_pv #(
       launch_reads = local_reads;
       launch_math_cycles = local_math_cycles;
       launch_read_cycles = local_read_cycles;
+      assert(wide_accepts==wide_returns && !wide_fifo_valid)
+        else $fatal(1,"PV completed before wide memory response drain");
       if (done_status != expected_status || (expected_status == NPU_STATUS_SUCCESS && done_fault_addr != 0))
         $fatal(1, "online status=%0d fault=%h progress=%0d",
                done_status, done_fault_addr, done_progress);
-      $display("ONLINE_SOFTMAX_PROFILE mode=%0d length=%0d valid=%0d cycles=%0d l1_requests=%0d compute_cycles=%0d read_cycles=%0d",
-               mode, length, valid_length, launch_cycles, launch_reads,
+      $display("ONLINE_SOFTMAX_PROFILE lanes=%0d mode=%0d length=%0d valid=%0d cycles=%0d l1_requests=%0d compute_cycles=%0d read_cycles=%0d",
+               LANES, mode, length, valid_length, launch_cycles, launch_reads,
                launch_math_cycles, launch_read_cycles);
       @(posedge clk);
     end
@@ -699,7 +737,7 @@ module tb_npu_complex_online_softmax_pv #(
     for(integer failing_row=1;failing_row<=2;failing_row++)begin
       for(integer fault_position=0;fault_position<3;fault_position++)begin
         reset_online_state();fault_row=failing_row;
-        fault_byte_offset=fault_position==0 ? 0 : fault_position==1 ? 64 : 120;
+        fault_byte_offset=fault_position==0 ? 0 : fault_position==1 ? 64 : (LANES==8 ? 112 : 120);
         inject_fault=1;hold_on_fault=1;hold_sum_response=1;
         expected_status=NPU_STATUS_BUS_DECERR;launch(2'd0);
         assert(l1.count_q==0 && dut.vector_pending_q==0 && math_accepted==math_retired &&

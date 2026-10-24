@@ -1018,6 +1018,7 @@ static void npu_engine_data_prepare_cme_compute(
      * The stages are serial where the recurrence requires it, so this avoids
      * the former optimistic ``ceil(score_count / cme_lanes)`` estimate. */
     if (desc->function == NPU_FUNC_ONLINE_SOFTMAX_PV) {
+        lanes = model->engine.functional_model->config.online_pv_lanes;
         uint64_t score_groups = npu_engine_data_ceil_div(
             desc->length, lanes);
         uint64_t state_groups = npu_engine_data_ceil_div(
@@ -1253,6 +1254,7 @@ static void npu_engine_data_prepare_compute(
                         npu_engine_data_ceil_div(
                             NPU_MATRIX_MQR4_GROUP_SIZE, 8u),
                         npu_engine_data_ceil_div(mqr4->tile_columns,
+                            model->engine.functional_model->config.matrix_physical_pes >= 16u ? 16u :
                             model->engine.functional_model->config.matrix_physical_pes));
                     uint64_t scale_per_group = npu_engine_data_add_limit(
                         npu_engine_data_mul_limit(physical_columns,

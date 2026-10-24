@@ -1,6 +1,7 @@
 // 仅用于OOC物理核验：用真实同域FF提供父模块时钟/数据上下文。
 // 不是协议仿真器，不进入SoC生产文件表；不允许凭此替代完整SoC时序验收。
 module npu_complex_timing_context #(
+  parameter int ONLINE_LANES=4,
   parameter bit ENABLE_GENERIC_SUM_STREAMS=1,
   parameter bit ENABLE_GENERIC_SOFTMAX_STAT=1,
   parameter bit ENABLE_LEGACY_SLOW_CONTROLLER=1,
@@ -10,6 +11,8 @@ module npu_complex_timing_context #(
   parameter int unsigned RMS_A8_CACHE_DEPTH=2048
 )(input logic clk_i,reset_n,output logic [63:0] activity_o);
   typedef struct packed {
+    logic pv_read_ready,pv_read_rsp_valid;
+    logic [127:0] pv_read_rsp_data;logic [2:0] pv_read_rsp_status;
     logic external_write_hazard,task_valid;
     logic [7:0] opcode;
     logic [11:0] command_id;
@@ -21,6 +24,7 @@ module npu_complex_timing_context #(
     logic [2:0] l1_write_rsp_status;
   } stimulus_t;
   typedef struct packed {
+    logic pv_read_valid,pv_read_rsp_ready;logic [20:0] pv_read_addr;
     logic write_intent;
     logic [20:0] write_intent_addr;
     logic task_ready,done_valid;
@@ -68,6 +72,7 @@ module npu_complex_timing_context #(
   end
   // 保留完整通用核，不能用测试激励的相关性跨层折叠未触发的算子。
   (* dont_touch="true" *) npu_complex_engine #(
+    .ONLINE_LANES(ONLINE_LANES),
     .ENABLE_GENERIC_SUM_STREAMS(ENABLE_GENERIC_SUM_STREAMS),
     .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT),
     .ENABLE_LEGACY_SLOW_CONTROLLER(ENABLE_LEGACY_SLOW_CONTROLLER),
@@ -76,6 +81,9 @@ module npu_complex_timing_context #(
     .ENABLE_MIXED_FMA_STREAM(ENABLE_MIXED_FMA_STREAM),
     .RMS_A8_CACHE_DEPTH(RMS_A8_CACHE_DEPTH)
   ) u_complex (
+    .pv_read_valid_o(o.pv_read_valid),.pv_read_ready_i(i.pv_read_ready),.pv_read_addr_o(o.pv_read_addr),
+    .pv_read_rsp_valid_i(i.pv_read_rsp_valid),.pv_read_rsp_ready_o(o.pv_read_rsp_ready),
+    .pv_read_rsp_data_i(i.pv_read_rsp_data),.pv_read_rsp_status_i(i.pv_read_rsp_status),
     .clk_i,.reset_n(reset_release_q[1]),.external_write_hazard_i(i.external_write_hazard),
     .write_intent_o(o.write_intent),.write_intent_addr_o(o.write_intent_addr),
     .task_valid_i(i.task_valid),.task_ready_o(o.task_ready),.opcode_i(i.opcode),

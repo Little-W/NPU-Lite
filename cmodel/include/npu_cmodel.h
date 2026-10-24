@@ -772,7 +772,8 @@ typedef struct {
     uint16_t ddr_read_latency;
     uint16_t ddr_write_latency;
     uint16_t cfe_beat_timeout;
-    uint8_t matrix_physical_pes; /* 与 RTL PHYSICAL_PE_COUNT 相同：4/8/16。 */
+    uint8_t matrix_physical_pes; /* 与 RTL PHYSICAL_PE_COUNT 相同：4/8/16/128。 */
+    uint8_t online_pv_lanes; /* 独立PV FP32物理lane：4或8；不改变其他Complex的双lane算术。 */
 } npu_config_t;
 
 typedef struct {

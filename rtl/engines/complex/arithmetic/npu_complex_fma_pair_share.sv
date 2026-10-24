@@ -5,17 +5,18 @@
  */
 module npu_complex_fma_pair_share #(
   parameter int unsigned PHYSICAL_PIPELINES = 2,
+  parameter int unsigned LOGICAL_LANES = 4,
   parameter bit REGISTER_QUAD_REQUEST = 1'b0
 ) (
   input logic clk_i, reset_n, clear_i,
-  input logic [3:0] s_valid_i,
-  output logic [3:0] s_ready_o,
-  input logic [255:0] s_a_i, s_b_i, s_c_i,
-  input logic [23:0] s_tag_i,
-  output logic [3:0] m_valid_o,
-  input logic [3:0] m_ready_i,
-  output logic [255:0] m_result_o,
-  output logic [23:0] m_tag_o,
+  input logic [LOGICAL_LANES-1:0] s_valid_i,
+  output logic [LOGICAL_LANES-1:0] s_ready_o,
+  input logic [LOGICAL_LANES*64-1:0] s_a_i, s_b_i, s_c_i,
+  input logic [LOGICAL_LANES*6-1:0] s_tag_i,
+  output logic [LOGICAL_LANES-1:0] m_valid_o,
+  input logic [LOGICAL_LANES-1:0] m_ready_i,
+  output logic [LOGICAL_LANES*64-1:0] m_result_o,
+  output logic [LOGICAL_LANES*6-1:0] m_tag_o,
   output logic [1:0] p_valid_o,
   input logic [1:0] p_ready_i,
   output logic [127:0] p_a_o, p_b_o, p_c_o,
@@ -25,33 +26,34 @@ module npu_complex_fma_pair_share #(
   input logic [127:0] r_result_i,
   input logic [45:0] r_tag_i
 );
-  initial if (PHYSICAL_PIPELINES != 2 && PHYSICAL_PIPELINES != 4)
-    $fatal(1,"online FMA group requires two or four physical pipelines");
-  generate if (PHYSICAL_PIPELINES == 4) begin : g_quad
-    // 复用外部两条 FMA，再补两条 FP32 流水。四 lane 原子发射/退休，
+  initial if ((LOGICAL_LANES!=4 && LOGICAL_LANES!=8) ||
+      (PHYSICAL_PIPELINES!=LOGICAL_LANES && !(PHYSICAL_PIPELINES==2 && LOGICAL_LANES==4)))
+    $fatal(1,"invalid online logical/physical FMA geometry");
+  generate if (PHYSICAL_PIPELINES == LOGICAL_LANES) begin : g_quad
+    // 复用外部两条FMA，补齐4/8个物理lane；整组原子发射和退休，
     // 不改变每个分子的逐 score 累加顺序，也不增加 L1 数据端口。
     logic request_valid_q;
-    logic [255:0] a_q,b_q,c_q;
-    logic [23:0] tag_q;
-    wire [1:0] extra_ready,extra_valid;
-    wire [127:0] extra_result;
-    wire [11:0] extra_tag;
+    logic [LOGICAL_LANES*64-1:0] a_q,b_q,c_q;
+    logic [LOGICAL_LANES*6-1:0] tag_q;
+    wire [LOGICAL_LANES-3:0] extra_ready,extra_valid;
+    wire [(LOGICAL_LANES-2)*64-1:0] extra_result;
+    wire [(LOGICAL_LANES-2)*6-1:0] extra_tag;
     wire issue=request_valid_q && (&p_ready_i) && (&extra_ready) && !clear_i;
     wire accept=(&s_valid_i) && s_ready_o[0];
     wire valid=(&r_valid_i) && (&extra_valid) && !clear_i;
     wire retire=valid && (&m_ready_i);
-    assign s_ready_o={4{(!request_valid_q || issue) && !clear_i}};
+    assign s_ready_o={LOGICAL_LANES{(!request_valid_q || issue) && !clear_i}};
     assign p_valid_o={2{issue}};
     assign p_a_o=a_q[127:0];assign p_b_o=b_q[127:0];assign p_c_o=c_q[127:0];
-    assign m_valid_o={4{valid}};
+    assign m_valid_o={LOGICAL_LANES{valid}};
     assign m_result_o={extra_result,r_result_i};
     assign m_tag_o={extra_tag,r_tag_i[23+:6],r_tag_i[0+:6]};
     assign r_ready_o={2{retire}};
-    for(genvar lane=0;lane<2;lane++)begin:g_extra
+    for(genvar p=0;p<2;p++)assign p_tag_o[23*p+:23]={17'd0,tag_q[6*p+:6]};
+    for(genvar lane=0;lane<LOGICAL_LANES-2;lane++)begin:g_extra
       wire raw_valid,raw_ready;
       wire [63:0] raw_result;
       wire [5:0] raw_tag;
-      assign p_tag_o[23*lane+:23]={17'd0,tag_q[6*lane+:6]};
       npu_mixed_fma_pipeline #(.TAG_WIDTH(6),.FP16_LANES(1)) u_fma(
         .clk_i,.reset_n,.clear_i,
         .s_valid_i(issue),.s_ready_o(extra_ready[lane]),.s_fp16_i(1'b0),

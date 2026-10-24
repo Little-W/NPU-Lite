@@ -2,6 +2,7 @@
 module npu_complex_arithmetic_fabric #(
   parameter bit ENABLE_SCALAR_ADD = 1'b1,
   parameter bit ENABLE_ONLINE_QUAD_FMA = 1'b1,
+  parameter int ONLINE_LANES=4,
   parameter bit ENABLE_FP16_MIXED_PIPELINE = 1'b1
 ) (
   input logic clk_i,
@@ -180,16 +181,16 @@ module npu_complex_arithmetic_fabric #(
   logic  mixed_fma1_rsp_valid ;
   logic  mixed_fp16_q ;
   logic  mixed_selected_q ;
-  logic [255:0] online_fma_req_a ;
-  logic [255:0] online_fma_req_b ;
-  logic [255:0] online_fma_req_c ;
-  logic [3:0] online_fma_req_ready ;
-  logic [23:0] online_fma_req_tag ;
-  logic [3:0] online_fma_req_valid ;
-  logic [3:0] online_fma_rsp_ready ;
-  logic [255:0] online_fma_rsp_result ;
-  logic [23:0] online_fma_rsp_tag ;
-  logic [3:0] online_fma_rsp_valid ;
+  logic [511:0] online_fma_req_a ;
+  logic [511:0] online_fma_req_b ;
+  logic [511:0] online_fma_req_c ;
+  logic [7:0] online_fma_req_ready ;
+  logic [47:0] online_fma_req_tag ;
+  logic [7:0] online_fma_req_valid ;
+  logic [7:0] online_fma_rsp_ready ;
+  logic [511:0] online_fma_rsp_result ;
+  logic [47:0] online_fma_rsp_tag ;
+  logic [7:0] online_fma_rsp_valid ;
   logic [31:0] online_math_operand0 ;
   logic [31:0] online_math_operand1 ;
   logic [3:0] online_math_operation ;
@@ -586,20 +587,28 @@ module npu_complex_arithmetic_fabric #(
   assign online_pair_rsp_tag = {fma1_m_tag, fma0_m_tag};
 
   npu_complex_fma_pair_share #(
-    .PHYSICAL_PIPELINES(ENABLE_ONLINE_QUAD_FMA ? 4 : 2)
+    .LOGICAL_LANES(ONLINE_LANES),
+    .PHYSICAL_PIPELINES(ONLINE_LANES==8 ? 8 : (ENABLE_ONLINE_QUAD_FMA ? 4 : 2))
   ) u_online_fma_share (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
-    .s_valid_i(online_fma_req_valid), .s_ready_o(online_fma_req_ready),
-    .s_a_i(online_fma_req_a), .s_b_i(online_fma_req_b),
-    .s_c_i(online_fma_req_c), .s_tag_i(online_fma_req_tag),
-    .m_valid_o(online_fma_rsp_valid), .m_ready_i(online_fma_rsp_ready),
-    .m_result_o(online_fma_rsp_result), .m_tag_o(online_fma_rsp_tag),
+    .s_valid_i(online_fma_req_valid[ONLINE_LANES-1:0]), .s_ready_o(online_fma_req_ready[ONLINE_LANES-1:0]),
+    .s_a_i(online_fma_req_a[ONLINE_LANES*64-1:0]), .s_b_i(online_fma_req_b[ONLINE_LANES*64-1:0]),
+    .s_c_i(online_fma_req_c[ONLINE_LANES*64-1:0]), .s_tag_i(online_fma_req_tag[ONLINE_LANES*6-1:0]),
+    .m_valid_o(online_fma_rsp_valid[ONLINE_LANES-1:0]), .m_ready_i(online_fma_rsp_ready[ONLINE_LANES-1:0]),
+    .m_result_o(online_fma_rsp_result[ONLINE_LANES*64-1:0]), .m_tag_o(online_fma_rsp_tag[ONLINE_LANES*6-1:0]),
     .p_valid_o(online_pair_req_valid), .p_ready_i(online_pair_req_ready),
     .p_a_o(online_pair_req_a), .p_b_o(online_pair_req_b),
     .p_c_o(online_pair_req_c), .p_tag_o(online_pair_req_tag),
     .r_valid_i(online_pair_rsp_valid), .r_ready_o(online_pair_rsp_ready),
     .r_result_i(online_pair_rsp_result), .r_tag_i(online_pair_rsp_tag)
   );
+
+  if(ONLINE_LANES<8)begin:g_unused_online_lanes
+    assign online_fma_req_ready[7:ONLINE_LANES]='0;
+    assign online_fma_rsp_valid[7:ONLINE_LANES]='0;
+    assign online_fma_rsp_result[511:ONLINE_LANES*64]='0;
+    assign online_fma_rsp_tag[47:ONLINE_LANES*6]='0;
+  end
 
   assign fp32_add0_req_ready = fp32_selected_q && fma0_s_ready;
   assign fp32_add1_req_ready = fp32_selected_q && fma1_s_ready;

@@ -5,9 +5,14 @@ module npu_l1_client_fabric #(
     parameter int unsigned L1_BANKS = 16,
     parameter bit MATRIX_W4A8_ONLY = 1'b0,
     parameter bit MATRIX_PARALLEL_READ_ENABLE = 1'b0,
+    parameter bit COMPLEX_PARALLEL_READ_ENABLE = 1'b0,
     parameter bit NATIVE_DMA_ENABLE = 1'b0,
     parameter int NATIVE_DATA_W = 64
 ) (
+  input logic pv_read_valid_i,output logic pv_read_ready_o,
+  input logic [20:0] pv_read_addr_i,
+  output logic pv_read_rsp_valid_o,input logic pv_read_rsp_ready_i,
+  output logic [127:0] pv_read_rsp_data_o,output logic [2:0] pv_read_rsp_status_o,
   input logic matrix_read_valid_i,output logic matrix_read_ready_o,
   input logic [20:0] matrix_read_addr_i,
   output logic matrix_read_rsp_valid_o,input logic matrix_read_rsp_ready_i,
@@ -103,9 +108,10 @@ module npu_l1_client_fabric #(
 );
     localparam int unsigned LANES = NATIVE_DATA_W/64;
     localparam int unsigned MATRIX_BASE = 7 + (NATIVE_DMA_ENABLE ? 2*LANES : 0);
-    localparam int unsigned CLIENTS = MATRIX_BASE + (MATRIX_PARALLEL_READ_ENABLE ? 4 : 0);
+    localparam int unsigned COMPLEX_BASE = MATRIX_BASE + (MATRIX_PARALLEL_READ_ENABLE ? 4 : 0);
+    localparam int unsigned CLIENTS = COMPLEX_BASE + (COMPLEX_PARALLEL_READ_ENABLE ? 2 : 0);
     logic [CLIENTS-1:0] write_pending;
-    logic memory_idle,matrix_read_idle;
+    logic memory_idle,matrix_read_idle,pv_read_idle;
     logic [1:0] wide_idle;
     logic [CLIENTS-1:0] req_valid, req_ready, req_write, rsp_valid, rsp_ready;
     logic [CLIENTS*21-1:0] req_addr;
@@ -159,7 +165,7 @@ module npu_l1_client_fabric #(
     assign any_req_fire_o = |(req_valid & req_ready);
 
     assign write_pending_o=write_pending[6:0];
-    assign l1_idle_o=memory_idle && (&wide_idle) && matrix_read_idle;
+    assign l1_idle_o=memory_idle && (&wide_idle) && matrix_read_idle && pv_read_idle;
     if(NATIVE_DMA_ENABLE)begin:g_native_dma
       npu_l1_wide_port #(.DATA_W(NATIVE_DATA_W),.L1_BYTES(L1_BYTES)) u_read(
         .clk_i(clk_i),
@@ -236,6 +242,23 @@ module npu_l1_client_fabric #(
     end else begin:g_no_matrix_read
       assign matrix_read_ready_o=0;assign matrix_read_rsp_valid_o=0;assign matrix_read_rsp_data_o=0;
       assign matrix_read_rsp_status_o=0;assign matrix_read_idle=1;
+    end
+
+    // 两个普通64-bit bank客户端组成128-bit PV读口；RAM本身不增加物理读端口。
+    if(COMPLEX_PARALLEL_READ_ENABLE)begin:g_complex_read
+      npu_l1_wide_port #(.DATA_W(128),.L1_BYTES(L1_BYTES)) u_read(
+        .clk_i,.reset_n,.req_valid_i(pv_read_valid_i),.req_ready_o(pv_read_ready_o),
+        .req_write_i(1'b0),.req_addr_i(pv_read_addr_i),.req_wdata_i(128'd0),.req_wstrb_i(16'd0),
+        .rsp_valid_o(pv_read_rsp_valid_o),.rsp_ready_i(pv_read_rsp_ready_i),
+        .rsp_rdata_o(pv_read_rsp_data_o),.rsp_status_o(pv_read_rsp_status_o),.idle_o(pv_read_idle),
+        .lane_req_valid_o(req_valid[COMPLEX_BASE+:2]),.lane_req_ready_i(req_ready[COMPLEX_BASE+:2]),
+        .lane_req_write_o(req_write[COMPLEX_BASE+:2]),.lane_req_addr_o(req_addr[COMPLEX_BASE*21+:42]),
+        .lane_req_wdata_o(req_wdata[COMPLEX_BASE*64+:128]),.lane_req_wstrb_o(req_wstrb[COMPLEX_BASE*8+:16]),
+        .lane_rsp_valid_i(rsp_valid[COMPLEX_BASE+:2]),.lane_rsp_ready_o(rsp_ready[COMPLEX_BASE+:2]),
+        .lane_rsp_rdata_i(rsp_rdata[COMPLEX_BASE*64+:128]),.lane_rsp_status_i(rsp_status[COMPLEX_BASE*3+:6]));
+    end else begin:g_no_complex_read
+      assign pv_read_ready_o=0;assign pv_read_rsp_valid_o=0;assign pv_read_rsp_data_o=0;
+      assign pv_read_rsp_status_o=0;assign pv_read_idle=1;
     end
 
     npu_l1buf #(
