@@ -4595,3 +4595,12 @@ VU13P-2、5ns/.2ns uncertainty；setup+0.687ns/TNS0，综合hold−.171ns/26016�
 队列的全核资源、物理setup/hold仍待 `complex_fp32_requant_production_impl.log` 核验。
 身份见 `.work/vu13p_goal_20261024/fp32_requant_production/manifest.json`，详细资源报告
 为远端 `/tmp/npu_goal_20261024/fp32_requant_stream_v3/synth/utilization.rpt`。
+
+
+## 2026-10-24：连续行读取器信用/字节游标寄存
+
+将宽退休计数的输出字节减法和I-R在途控制分离为直接游标及小位宽P计数，I/R仍保留
+结束校验。16KiB、MAX_OUTSTANDING=8、VU13P-2、5ns/.2ns同配置叶级OOC：
+211→177 LUT（−16.11%），102→121 FF，15→12 CARRY8，RAM/DSP/LUTRAM均0；
+综合setup+3.052→+3.192ns。完整Complex与独立Online数值回归通过，276条提交digest
+与原基线相同。完整物理收益仍待路由报告，见吞吐剖析记录及row_reader_cursor归档。

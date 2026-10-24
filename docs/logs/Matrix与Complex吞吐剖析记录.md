@@ -1458,3 +1458,26 @@ flush_pending_uart仅由CPU发送 `SOC_QWEN25_CHAT_TOKEN` 数字记录，host fr
 使用测试答案的有限oracle词表替代。计时按最后一个可见UART字节完成，另列TTFT、
 decode、prefill与宿主仿真耗时。现有官方sampling未接入也是独立未完成项；本轮没有
 改变argmax来掩盖该缺口，完整长对话语义与10 token/s目标仍未验收。
+
+
+## 2026-10-24：PV读取游标寄存与小位宽信用
+
+生产7c714dc post_place审查完成：64个parent及461个core setup失败端点；核内最差
+−0.722ns，从u_value_frontend/u_chunk.retired[5]到Online状态，24级逻辑，数据5.356ns
+（逻辑1.350、布线4.006ns）。这只是Fully Placed，不是最终route；真实证据在
+`complex_current_production_place_core_audit.log` 和place_core_audit/core_paths.rpt。
+
+针对该路径，行读取器将字节游标/首beat偏移直接寄存，另以小位宽P保存在途信用，
+不再把宽I-R及首beat移位减法接到PV覆盖判断和全局状态。I、R保留用于结束/故障，
+断言P=I-R；无新增算术级或读延迟，没有使用false path掩盖问题。
+
+远端 `complex_row_reader_cursor_functional.log` 通过独立行读取及完整Complex正常/反压；
+`complex_row_reader_cursor_online.log` 通过4路共享FMA、隔离停顿相位的Online全套测试。
+276条ONLINE_PV_RETIRE_DIGEST与score-cache-tag基线逐条一致，包含地址/数据/状态，
+不能用两个空列表相等作为证明。前一次完整引擎日志中无该digest，未将其误记为等价。
+
+16KiB chunk参数、VU13P-2、5ns/.2ns、2线程、同一叶级OOC：LUT211→177，FF102→121，
+CARRY8 15→12，RAM/DSP均0；综合setup+3.052→+3.192ns。数据见
+`complex_row_reader_cursor_synth.log`、/tmp/npu_goal_20261024/row_reader_cursor/synth/。
+该局部资源和综合余量不能代替全核200MHz布局布线，原全核route继续运行。
+候选身份见 `.work/vu13p_goal_20261024/row_reader_cursor/manifest.json`。
