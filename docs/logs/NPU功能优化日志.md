@@ -7880,3 +7880,21 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
   现有 PE 计数器会随 Direct 子任务清零，不能用末值宣称全会话 PE 利用率达到 95%。
   200MHz 新 Matrix OOC 仍在布局布线；综合后面积为 224,089 LUT / 1,557 DSP / 169 BRAM
   tile，综合后估算 WNS -4.144ns，尚未取得 post-route 时序通过结论。
+
+### 2026-10-24 21:43：远端新 SoC chat 真实快速 prefill 运行
+
+- 基于 `87b5e98` 及当前工作区已有 SoC/INT16 argmax 集成重新构建，源文件 404 份的
+  内容 SHA、包 SHA 和二进制 SHA 保存在 manifest，已确认构建前后源文件内容一致。
+  没有复用旧仿真二进制；原有后台仿真保持运行。32线程构建、2线程仿真，128PE/8PV、
+  两侧 AXI256、200MHz 仿真时钟、DDR 时序模型，独立构建目录位于
+  `/tmp/npu_soc_shared_chat_fast_20261024_2140`。
+- 包为现有 Q25FUL2 UART 文本版本，启动检查确认 initial KV 全零、无固定前缀 KV 标记、
+  位置从0开始、32K容量。完整 token 程序76,481条，非末尾 prefill 入口65,086条，跳过
+  final-Norm/LM-head，并保留融合 RMSNorm/A8；仍是逐 token 的真实 prefill，不是尚未接入的
+  整模型 layer-major 四行批处理。输入“你好”的完整 ChatML 共30 token，最大生成128 token。
+- 21:42:56开始仿真，监督PID4098602、仿真PID4100001。启动确认时已推进500,000拍，
+  accepted942、matrix_done501、complex_done206，没有任务失败/超时标志。尚未输出回答 token，
+  不宣称语义通过或推理速度达标。当前包末端仍为 argmax 诊断路径，不作为官方 sampling 验收。
+- UART 对话日志 `.work/logs/soc_shared_fast_prefill_20261024_2140.stdout`；性能/周期日志
+  同名前缀 `.sim.log`；源与包合同为 `.manifest.json`；构建为 `.build.log`，进程生命周期为
+  `.launch.log`，退出时自动写 `.exit`。上述文件均位于远端主项目，未传输模型或构建产物。
