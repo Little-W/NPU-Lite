@@ -101,3 +101,8 @@ Direct将归约能力、成功完成时的有效标志和结果分开传给group
 Profile退休逻辑独立为无额外存储的控制快照子模块，保持同拍Direct、对齐和profile更新优先级。
 此组织只消除重复取数，不将硬件缓存大小或模型层号写死进控制器。端到端吞吐仍须由真实DDR
 与完整对话测量，不能从单个group减少的拍数直接推断token/s。
+
+编译器TargetConfig允许128物理PE，并将资源容量与普通命令的实际并行度分开记录。
+普通DIRECT_GEMM仍仅启用plane0，`active_pe_count=min(16, physical_pe_count)`；
+它的`logical_macs_per_cycle`不能写成1024。只有符合私有group入口的分K调度才能利用八个平面，
+模型权重和既有指令无需重编码。此能力声明不等于编译器已完成大M批量prefill调度。

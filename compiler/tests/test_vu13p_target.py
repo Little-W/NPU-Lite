@@ -20,7 +20,7 @@ class Vu13pTargetTests(unittest.TestCase):
                            'attributes': {'output_dtype': 'int32'}}],
             'outputs': ['y'],
         }
-        for pe in (4, 8, 16):
+        for pe in (4, 8, 16, 128):
             with self.subTest(physical_pes=pe):
                 target = compiler.TargetConfig(matrix_physical_pes=pe)
                 result = compiler.compile_model_document(document, target=target)
@@ -29,7 +29,9 @@ class Vu13pTargetTests(unittest.TestCase):
                 for task in matrices:
                     self.assertLess(task.descriptor['common']['src0']['addr'], 2 << 20)
                     self.assertEqual(task.planning['physical_pe_count'], pe)
-                    self.assertEqual(task.planning['logical_macs_per_cycle'], pe * 8)
+                    self.assertEqual(task.planning['active_pe_count'], min(pe, 16))
+                    self.assertEqual(task.planning['base_multiplier_count'], pe * 8)
+                    self.assertEqual(task.planning['logical_macs_per_cycle'], min(pe, 16) * 8)
 
     def test_aref_uses_high_address_and_lref_rejects_truncation(self) -> None:
         tensor = {'addr': 0x180000, 'space': 'l1', 'dtype': 'int8'}

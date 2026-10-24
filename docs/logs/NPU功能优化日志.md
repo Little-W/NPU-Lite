@@ -7705,3 +7705,11 @@ lane延迟/反压另6组通过。256项INT16正常12372→434拍；这不是整�
   `matrix_fused_activation_sum_legacy16.log`、`matrix_fused_sum_controller_regression.log`、
   `soc_fused_activation_sum_lint.log`、`fused_sum_module_line_audit.log`。
   此项不改变ISA数值定义；CModel周期模型尚不能替代扩容后RTL的端到端周期测量。
+
+
+### 128PE编译目标与实际激活PE数
+
+编译器新增128PE目标校验，保留旧默认16。资源报告记录128×8个基础乘法单元；普通
+DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源峰值当成每条命令
+的吞吐。远端`test_vu13p_target`与`test_direct_outer_schedule`合计8项通过，覆盖4/8/16/128
+目标、有效地址和非法配置。证据为`compiler_128pe_target.log`，位于本节同一远端日志根目录。

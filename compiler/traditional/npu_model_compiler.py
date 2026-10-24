@@ -140,8 +140,13 @@ class TargetConfig:
 
     @property
     def outer_pe_count(self) -> int:
-        # 与 RTL PHYSICAL_PE_COUNT 一致，逻辑十六 lane 的 phase 数为 16/P。
+        # 与RTL物理bank一致；128PE扩展的普通命令仅使用plane0，不能直接按128列估算。
         return self.matrix_physical_pes
+
+    @property
+    def legacy_outer_pe_count(self) -> int:
+        # 普通DIRECT_GEMM不等同于私有K128分组入口，扩展bank也只启用一个16列平面。
+        return min(16, self.matrix_physical_pes)
 
     @property
     def outer_base_multiplier_count(self) -> int:
@@ -1977,8 +1982,8 @@ class AddressAllocator:
 
 
 def validate_target(target: TargetConfig) -> None:
-    if isinstance(target.matrix_physical_pes, bool) or target.matrix_physical_pes not in (4, 8, 16):
-        raise fail("target.matrix_physical_pes", "must be 4, 8 or 16")
+    if isinstance(target.matrix_physical_pes, bool) or target.matrix_physical_pes not in (4, 8, 16, 128):
+        raise fail("target.matrix_physical_pes", "must be 4, 8, 16 or 128")
     if target.axi_addr_bits != npu_assembler.AXI_ADDR_BITS:
         raise fail(
             "target.axi_addr_bits",
@@ -3038,6 +3043,7 @@ def make_direct_matrix_tasks(
                 ),
                 "topology": topology,
                 "physical_pe_count": target.outer_pe_count,
+                "active_pe_count": target.legacy_outer_pe_count,
                 "pe_count": target.outer_pe_count,
                 "base_multiplier_a_bits": 4,
                 "base_multiplier_b_bits": 8,
@@ -3069,7 +3075,7 @@ def make_direct_matrix_tasks(
                     }[plan.dtype]
                 ),
                 "logical_macs_per_cycle": (
-                    target.outer_pe_count * (8 if w4a8 else {
+                    target.legacy_outer_pe_count * (8 if w4a8 else {
                         "int8": 4, "int16": 1
                     }[plan.dtype])
                 ),
