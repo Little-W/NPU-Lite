@@ -7713,3 +7713,28 @@ lane延迟/反压另6组通过。256项INT16正常12372→434拍；这不是整�
 DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源峰值当成每条命令
 的吞吐。远端`test_vu13p_target`与`test_direct_outer_schedule`合计8项通过，覆盖4/8/16/128
 目标、有效地址和非法配置。证据为`compiler_128pe_target.log`，位于本节同一远端日志根目录。
+
+
+## 2026-10-24：Complex扩容后的请求准入与短路径时序处理
+
+- 审查已完成的4-lane row-cursor物理核验：整体setup WNS为-1.237ns，最差在核验壳到OBUF；
+  单独核内最差-0.766ns，路径由PV src1 base经V行完成、SUM clear绕到math准入FIFO CE。
+  hold最差-0.071ns为FP32 requant tag的SRL16E到FF。原报告没有通过200MHz，不能用父IO路径
+  为核内违例开脱。审查脚本为`.work/vu13p_fused_activation_sum_20261024/audit_complex_row_cursor_route.tcl`。
+- 为PV证明clear与有效REQUEST互斥后，删去冗余组合取消项，通用helper默认取消语义仍保留；
+  加入互斥断言和禁止清除已接受请求的断言。FP32 requant七级tag保留49FF，位宽、延迟和写地址
+  不变；核验壳用独立IO签名寄存器保持原1ns外部预算，未修改生产接口或放宽时钟约束。
+- 远端PV4/8普通/反压通过；8lane的346条成功输出摘要与原版完全一致。完整Complex4/8普通及
+  反压均通过，各有1291次cache和2225次function控制快照检查。FP32 requant新旧实现等价、
+  非对称双lane返回、尾数据/错误/普通/反压测试均通过。
+- 证据在`.work/logs/vu13p_timing_20261023/complex_timing_cut_verification.json`，
+  `complex_engine{4,8}_timing_cut_{normal,stall}.log`、
+  `complex_tag_ff_requant_normal_and_stall.log`；初次requant补充任务因测试源缺失失败，补齐原有
+  源文件后重新通过，旧失败记录保留，不能与成功证据混用。
+- 新的8lane全通用Complex物理核验已冻结干净7852c73及上述四文件覆盖，使用VU13P-2、5ns、
+  0.2ns不确定度、原IO预算和SLR0；日志`complex_8pv_timing_cut_physical.log`，结果尚待路由，
+  不能宣称时序已修复。扩容Matrix独立综合优化后为160048 LUT、141776 FF、85 BRAM tile、
+  1551 DSP，占器件LUT约9.26%；这是带父寄存核验壳的OOC数据，不是全SoC部署结果。
+- 远端系统盘短时耗尽，补充脚本上传失败后重传；保留全部活跃任务、模型、结果。已解压的本轮
+  源归档转至/tmp并保留原路径链接，Oct7—11已完成Verilator构建移至/home并保留路径链接。
+  新构建和大日志继续放/tmp，避免系统盘影响仿真输出。

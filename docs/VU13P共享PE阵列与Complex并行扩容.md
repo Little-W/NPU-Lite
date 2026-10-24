@@ -106,3 +106,17 @@ Profile退休逻辑独立为无额外存储的控制快照子模块，保持同�
 普通DIRECT_GEMM仍仅启用plane0，`active_pe_count=min(16, physical_pe_count)`；
 它的`logical_macs_per_cycle`不能写成1024。只有符合私有group入口的分K调度才能利用八个平面，
 模型权重和既有指令无需重编码。此能力声明不等于编译器已完成大M批量prefill调度。
+
+## Complex控制准入与tag时序
+
+PV的下一score分母ADD由独立准备子模块保存待发状态。通用子模块允许clear取消未被接受的
+REQUEST，但PV所有clear场景与有效REQUEST互斥：vector launch要求准备器空闲或READY，
+row handoff要求READY，task start处于主IDLE且禁止请求。为该调用者显式启用互斥合同后，
+请求valid只依赖寄存状态与allow_request，移除从V数据返回、行结束、clear绕回math准入的
+冗余组合路径。通用默认行为不变；仿真断言继续禁止clear一个已接受的WAIT事务，并检查互斥前提。
+这不引入新缓冲延迟、不改变请求次序或算术结果，也不能用不成立的时序例外代替合同证明。
+
+FP32转换tag的七级、每级7-bit延迟与数据严格同行；禁止这一小段被提取为SRL，保留FF以便
+物理实现修复短路径hold。转换延迟、tag索引和RAM写回时刻不变。物理核验壳另外将输出签名
+观察寄存与核内反馈分离，并允许输出FF放入IO位置；只增加核验签名的一拍观察延迟，生产接口
+不变，原IO时序预算与全部核内setup/hold约束保留。最终结论仍以post-route为准。

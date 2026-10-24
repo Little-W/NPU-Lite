@@ -54,16 +54,21 @@ module npu_complex_timing_context #(
     reset_release_q<=!reset_n ? 2'b00 : {reset_release_q[0],1'b1};
   stimulus_t i;
   response_t o;
-  logic [63:0] digest;
+  logic [63:0] digest,activity_q;
+  // 输出签名单独打一拍进IO寄存器；反馈留在核内，保持原1ns外部预算而不拖长跨芯片走线。
+  // 此壳不参与生产接口，新增一拍仅改变核验签名的观察延迟，不掩蔽核内路径。
+  (* IOB="TRUE" *) logic [63:0] output_q;
+  assign activity_o=output_q;
+  always_ff @(posedge clk_i)output_q<=activity_q;
   wire [OUTPUT_BITS-1:0] result_bits=o;
   assign i=stimulus_t'(input_q);
   always_ff @(posedge clk_i) begin
-    if(!reset_release_q[1])begin input_q<='0;seed_q<=64'h13579bdf2468ace1;activity_o<=0;end
+    if(!reset_release_q[1])begin input_q<='0;seed_q<=64'h13579bdf2468ace1;activity_q<=0;end
     else begin
       seed_q<={seed_q[62:0],seed_q[63]^seed_q[62]^seed_q[60]^seed_q[59]};
       for(integer b=0;b<INPUT_BITS;b=b+1)
         input_q[b]<=input_q[(b+1)%INPUT_BITS]^seed_q[b%64];
-      activity_o<={activity_o[62:0],activity_o[63]}^digest;
+      activity_q<={activity_q[62:0],activity_q[63]}^digest;
     end
   end
   always_comb begin

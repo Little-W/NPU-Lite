@@ -106,7 +106,8 @@ module npu_complex_fp32_requant_stream (
   wire [1:0] converted_valid;
   wire signed [33:0] converted[0:1];
   wire [1:0] unused_exception;
-  logic [6:0] tag_q[0:6];
+  // tag与转换数据逐拍同行；短SRL到FF的时钟偏差会形成hold违例，保留这49个FF。
+  (* shreg_extract="no" *) logic [6:0] tag_q[0:6];
   assign float_result[0]=fma0_rsp_result_i;
   assign float_result[1]=fma1_rsp_result_i;
   for(genvar lane=0;lane<2;lane++)begin:g_convert

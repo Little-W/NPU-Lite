@@ -213,7 +213,9 @@ module npu_complex_online_softmax_pv #(
   wire row_handoff=CONTINUOUS_SCORE_ROWS && PIPELINE_SCORE_ROWS &&
       vec_issue_fire && vector_issue_count_q==GROUPS-1 && next_row_eligible && sum_ready &&
       (value_stage_q==VALUE_DONE || (value_stream_done && value_stream_status==0));
-  npu_complex_pv_sum_prepare u_next_sum(
+  // launch/handoff要求sum为空闲或READY，task_start时主状态为IDLE且禁止请求。
+  // 因而clear与REQUEST互斥，不能让V响应ready绕经clear污染math操作码/准入反馈。
+  npu_complex_pv_sum_prepare #(.CLEAR_EXCLUDES_REQUEST(1'b1)) u_next_sum(
     .clk_i,.reset_n,.clear_i(task_start || vector_launch || row_handoff),.start_i(sum_start),
     .allow_request_i(state_q!=ST_IDLE && state_q!=ST_MATH_DRAIN && state_q!=ST_DONE),
     .weight_i(weight_buffer_rdata),.sum_i(running_sum_q),.active_o(sum_active),.ready_o(sum_ready),

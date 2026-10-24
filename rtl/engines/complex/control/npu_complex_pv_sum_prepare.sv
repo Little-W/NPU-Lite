@@ -1,6 +1,10 @@
 // 下一score的weight已在同步RAM读口请求；独立ADD在当前PV期间准备有序分母和。
 // 不含算术器；与主recipe共享math接口。已接受请求必须返回后才允许clear。
-module npu_complex_pv_sum_prepare(
+module npu_complex_pv_sum_prepare #(
+  // 调用者证明clear与有效REQUEST互斥时，移除无用的跨模块组合取消路径。
+  // 通用默认仍允许clear撤回未被接受的请求；两种配置均禁止清除WAIT中的事务。
+  parameter bit CLEAR_EXCLUDES_REQUEST=1'b0
+)(
   input logic clk_i,reset_n,clear_i,start_i,allow_request_i,
   input logic [31:0] weight_i,sum_i,
   output logic active_o,ready_o,
@@ -16,7 +20,8 @@ module npu_complex_pv_sum_prepare(
   assign active_o=state_q!=IDLE;
   assign ready_o=state_q==READY;
   assign weight_o=weight_q;
-  assign req_valid_o=state_q==REQUEST && allow_request_i && !clear_i;
+  assign req_valid_o=state_q==REQUEST && allow_request_i &&
+      (CLEAR_EXCLUDES_REQUEST || !clear_i);
   assign req_sum_o=sum_q;assign req_weight_o=weight_q;
   assign rsp_ready_o=state_q==WAIT;
   assign sum_valid_o=rsp_valid_i && rsp_ready_o;
@@ -39,6 +44,10 @@ module npu_complex_pv_sum_prepare(
   end
 `ifndef SYNTHESIS
   always_ff @(posedge clk_i)if(reset_n && clear_i)
-    assert(state_q!=WAIT)else $fatal(1,"PV sum prepare cleared an accepted request");
+    begin
+      assert(state_q!=WAIT)else $fatal(1,"PV sum prepare cleared an accepted request");
+      if(CLEAR_EXCLUDES_REQUEST)assert(!(state_q==REQUEST && allow_request_i))
+        else $fatal(1,"PV sum owner violated exclusive clear/request contract");
+    end
 `endif
 endmodule
