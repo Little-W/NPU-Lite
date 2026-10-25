@@ -26,7 +26,8 @@ module npu_matrix_result_tile_store #(
   wire [1:0] queued_topology=queued_payload[CAPTURE_W-1-:2];
   wire [3:0] queued_a=queued_payload[CAPTURE_W-3-:4];
   wire [1:0] queued_b=queued_payload[16*RESULT_BITS+:2];
-  npu_sync_fifo #(.WIDTH(CAPTURE_W),.DEPTH(16)) u_capture_fifo (
+  // 宽载荷显式映射同步BRAM，避免RAMD32读出短路径的hold违例及大型LUTRAM。
+  npu_sync_fifo #(.WIDTH(CAPTURE_W),.DEPTH(16),.BLOCK_RAM(1)) u_capture_fifo (
     .clk_i(clk_i),.reset_n(reset_n),.clear_i(invalidate_output_i),
     .s_valid_i(capture_valid_i),.s_ready_o(capture_ready),
     .s_data_i({topology_i,capture_a_group_i,capture_b_group_i,capture_data_i}),

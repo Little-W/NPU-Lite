@@ -1,0 +1,63 @@
+{
+  "schema": "transformer_npu.timing_state.v1",
+  "target": {
+    "part": "xcvu13p-fhgb2104-2-i",
+    "period_ns": 5,
+    "uncertainty_ns": 0.2,
+    "io_delay_ns": 1,
+    "threads": 2
+  },
+  "pe_physical": {
+    "baseline4": {
+      "setup_wns_ns": 0.288,
+      "setup_tns_ns": 0.0,
+      "hold_whs_ns": 0.095,
+      "lut": 1105,
+      "ff": 395
+    },
+    "baseline16": {
+      "setup_wns_ns": 0.252,
+      "setup_tns_ns": 0.0,
+      "hold_whs_ns": 0.058,
+      "lut": 2645,
+      "ff": 1551
+    },
+    "candidate4": {
+      "setup_wns_ns": 0.282,
+      "setup_tns_ns": 0.0,
+      "hold_whs_ns": 0.059,
+      "lut": 719,
+      "ff": 201
+    }
+  },
+  "source_sha256": {
+    "rtl/engines/matrix/array/npu_matrix_outer_pe.sv": "edc754311db10934040317dc41b0e25432112053f88e9226ce432ef7d74c6d35",
+    "rtl/engines/matrix/array/npu_matrix_parallel_pe_bank.sv": "e553c5f3d3ad78bea8f158e0b80205ff4e2e0dca103eb9741851890d2fded646",
+    "rtl/engines/matrix/direct/npu_matrix_result_tile_store.sv": "0b26a43ac3d65b4649de65ff2e094c957cbd4b9c1b452a287bd08e7c958cac10",
+    "rtl/engines/complex/arithmetic/npu_complex_fma_pair_pipeline.sv": "d50e33ff66eb54a8922be72e0803d17f243c15a03a04f80335d87300fb1f5a3f",
+    "rtl/engines/tb/tb_npu_matrix_parallel_pe_bank.sv": "4fd5fede8f0a3c9bc6e20932a998e14fe153095d5ebdf0d60dada25ea8ac885e"
+  },
+  "full_matrix_physical_pass": false,
+  "full_complex_physical_pass": false,
+  "full_physical_status": "running; leaf results do not imply full-engine closure",
+  "functional": {
+    "bank": true,
+    "direct_cases": 27,
+    "direct_backpressure": true,
+    "group_requant": true,
+    "group_backpressure": true,
+    "complex": true,
+    "complex_backpressure": true
+  },
+  "remote_evidence": "/tmp/npu_timing_final_20261025/",
+  "soc_log_root": "/media/proj_tmp/Transformer_NPU/.work/logs/timing_chat_20261025/",
+  "soc_new_runs": [
+    "soc_timing_nihao_20261025",
+    "soc_timing_three_turn_20261025"
+  ],
+  "real_prefill": true,
+  "preloaded_kv": false,
+  "context_capacity": 32768,
+  "sampling": "unchanged exported argmax diagnostic",
+  "release_acceptance": false
+}

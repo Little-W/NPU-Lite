@@ -8005,3 +8005,35 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
   `/tmp/npu_pe_credit_20261025/`，计数诊断在`/tmp/npu_pe_supply_20261025/`。
   设计说明独立放入`docs/Matrix_PE利用率与操作数供给设计.md`。新增可复用的双buffer OOC入口，
   200MHz、0.2ns不确定度、1ns输入输出预算；局部物理结果另行记录，不冒充全Matrix/SoC通过。
+
+### 2026-10-25：PE seed 寄存边界、可达上下文与 Complex 返回路径
+
+- 通用流式 PE 将公开结果不可见的 64-bit dot + 独立 48-bit seed，等价折叠为
+  `seed+dot mod 2^48` 的 48-bit 状态；不新增舍入、饱和或模型精度回退。plane 0 保留
+  16 个 legacy context，其余 7 个 plane 仅使用可达的 4 个 parallel context，仍保留
+  128 个物理 PE / 1024 W4A8 MAC/拍。seed 控制和载荷增加寄存边界，连续 seed 不互阻，
+  同 context/列立即读回走在途旁路；clear 取消在途 seed，运算与模式切换仍须排空。
+- PE 活动计数改为平衡树；结果捕获 FIFO 显式映射同步 BRAM，容量/协议保持不变。
+  Complex FMA pair 的两项响应 FIFO 改成固定寄存头，去除循环头选择位至 PV RAM 的长路径；
+  深度、ready 截断及 II=1 返回合同保持不变。
+- 远端冻结源码回归通过：bank 连续 masked seed、立即读回、clear、16-context、48 组
+  split-K/反压/掩码；Direct 27 项；GROUP_REQUANT ACCUM/REDUCE/FINAL、数值错误及故障恢复；
+  Direct `+panel_gaps`、group `+l1_stalls`；Complex 全指令及 `+l1_stalls` 均通过。
+  证据根为 `/tmp/npu_timing_final_20261025/`，`test_supervisor.log` 与
+  `complex_test_supervisor.log` 分别含最终 PASS。CPU/CModel 的公开数值合同未改变，
+  本次不宣称其周期模型等于 RTL。
+- 4-context PE 同约束布局布线 OOC：VU13P-2、5 ns、0.2 ns uncertainty、1 ns 输入输出，
+  setup **+0.282 ns**、hold **+0.059 ns**，TNS/THS 均 0；面积结果另见面积日志。
+  16-context 对照和完整 Matrix/Complex 物理核验继续运行，不能以叶级 PASS 代替全核通过。
+  Matrix 入口新增可复用的父寄存核验壳及可选 `impl`；保持原有六参数综合用法，
+  不修改生产 SoC、不放宽周期、不添加功能路径 false path。
+- 上一轮操作数 buffer 的物理报告已完成：tile setup/hold **+0.428/+0.012 ns**，
+  group **+1.167/+0.032 ns**，TNS/THS 为 0；均使用同一 200 MHz 约束。
+- 新版 SoC 两路已在远端后台独立启动：真实完整 ChatML、全零 KV、32K 容量、DDR 时序、
+  AXI256、128PE/8PV、200 MHz，仿真 2 线程，构建 32 任务。包保持旧的已验证调度，
+  隔离上述 RTL 改动；未接入全模型 layer-major prefill，仍为导出 argmax 诊断，
+  不冒充官方 sampling 的长会话语义验收。只同步源码，小日志按需回传。
+  日志根为远端 `/media/proj_tmp/Transformer_NPU/.work/logs/timing_chat_20261025/`：
+  `soc_timing_nihao_20261025.stdout` 与 `soc_timing_three_turn_20261025.stdout` 只展示 UART 对话；
+  `.sim.log` 为计数，`.manifest.json` 保存参数及源码/包/二进制哈希。两路已接受任务并推进计数。
+  五个旧仿真仍推进，未终止或替换。

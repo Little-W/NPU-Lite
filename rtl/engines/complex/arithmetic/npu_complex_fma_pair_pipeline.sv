@@ -38,8 +38,10 @@ module npu_complex_fma_pair_pipeline #(
   );
 
   for (genvar lane=0; lane<2; lane++) begin : g_response_cut
+    // 返回头数据固定在寄存器中，避免循环头选择位跨共享数学fabric驱动PV RAM数据口。
+    // 深度、CUT_READY和每拍退休能力保持不变；代价仅为87-bit尾到头的本地复制。
     npu_sync_fifo #(.WIDTH(87), .DEPTH(2), .CUT_READY(1'b1),
-                    .CIRCULAR_DEPTH2(1'b1)) u_result_fifo (
+                    .CIRCULAR_DEPTH2(1'b0)) u_result_fifo (
       .clk_i(clk_i), .reset_n(reset_n), .clear_i(clear_i),
       .s_valid_i(pipe_valid[lane]), .s_ready_o(pipe_ready[lane]),
       .s_data_i({pipe_tag[lane],pipe_result[lane]}),

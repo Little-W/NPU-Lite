@@ -1,5 +1,5 @@
-if {$argc < 2 || $argc > 6} {
-  puts stderr "usage: run_matrix_vector_ooc_xc7a200t.tcl BUILD_DIR JOBS ?SCALAR_ENABLE? ?VECTOR_ENABLE? ?MATRIX_W4A8_ONLY? ?PHYSICAL_PE_COUNT?"
+if {$argc < 2 || $argc > 7} {
+  puts stderr "usage: run_matrix_vector_ooc_xc7a200t.tcl BUILD_DIR JOBS ?SCALAR_ENABLE? ?VECTOR_ENABLE? ?MATRIX_W4A8_ONLY? ?PHYSICAL_PE_COUNT? ?impl?"
   exit 2
 }
 
@@ -13,6 +13,10 @@ set w4a8_only 0
 if {$argc >= 5} { set w4a8_only [lindex $argv 4] }
 set physical_pe_count 16
 if {$argc >= 6} { set physical_pe_count [lindex $argv 5] }
+set implement [expr {$argc==7}]
+if {$implement && [lindex $argv 6] ne "impl"} {error "seventh argument must be impl"}
+set registered_context [expr {[info exists ::env(NPU_MATRIX_REGISTERED_CONTEXT)] && $::env(NPU_MATRIX_REGISTERED_CONTEXT) eq "1"}]
+set physical_parent [expr {$registered_context && $implement}]
 set root [file normalize [file join [file dirname [info script]] ../..]]
 source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
 set ooc_config [npu_ooc_config]
@@ -33,7 +37,9 @@ if {$vector_enable ni {0 1}} {
 if {$w4a8_only ni {0 1}} {
   error "MATRIX_W4A8_ONLY must be 0 or 1"
 }
-if {$physical_pe_count ni {4 8 16 128}} {error "PHYSICAL_PE_COUNT must be 4, 8, 16 or 128"}
+if {$physical_pe_count ni {4 8 16 128}} {
+  error "PHYSICAL_PE_COUNT must be 4, 8, 16 or 128"
+}
 set_param general.maxThreads $jobs
 file mkdir $build_dir
 
@@ -113,6 +119,7 @@ set sources [list \
   $root/rtl/engines/context/npu_mv_bypass_cache.sv \
   $root/rtl/engines/context/npu_mv_memory_path.sv \
   $root/rtl/engines/context/npu_matrix_vector_engine.sv]
+if {$registered_context} {lappend sources $root/soc/vivado/npu_matrix_vector_timing_context.sv}
 foreach source $sources {
   if {![file exists $source]} { error "missing source $source" }
 }
@@ -124,7 +131,7 @@ puts $source_manifest [exec sha256sum {*}$sources]
 close $source_manifest
 set config_manifest [open [file join $build_dir configuration.txt] w]
 puts $config_manifest "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive"
-puts $config_manifest "scalar=$scalar_enable vector=$vector_enable w4a8_only=$w4a8_only threads=$jobs"
+puts $config_manifest "scalar=$scalar_enable vector=$vector_enable w4a8_only=$w4a8_only physical_pes=$physical_pe_count threads=$jobs implement=$implement registered_parent_context=$registered_context"
 close $config_manifest
 
 create_project -in_memory -part $part_name
@@ -135,19 +142,63 @@ set clock_xdc [file join $build_dir core_clock.xdc]
 set clock_file [open $clock_xdc w]
 puts $clock_file [format {create_clock -name core_clk -period %s [get_ports clk_i]} $period_ns]
 puts $clock_file [format {set_clock_uncertainty %s [get_clocks core_clk]} $uncertainty_ns]
+if {$physical_parent} {
+  # 根reset在核验壳中作为同步数据采样；保持1ns预算，不添加reset false path。
+  puts $clock_file {set_input_delay 1.000 -clock core_clk [get_ports reset_n]}
+  puts $clock_file {set_output_delay 1.000 -clock core_clk [all_outputs]}
+}
 close $clock_file
 read_xdc $clock_xdc
-synth_design -top npu_matrix_vector_engine -part $part_name \
-  -mode out_of_context -flatten_hierarchy rebuilt -directive $synth_directive \
-  -generic SCALAR_ENABLE=$scalar_enable \
-  -generic VECTOR_ENABLE=$vector_enable \
-  -generic PHYSICAL_PE_COUNT=$physical_pe_count \
-  -generic MATRIX_W4A8_ONLY=$w4a8_only
+set top [expr {$registered_context ? "npu_matrix_vector_timing_context" : "npu_matrix_vector_engine"}]
+set synth_args [list -top $top -part $part_name -flatten_hierarchy rebuilt -directive $synth_directive   -generic SCALAR_ENABLE=$scalar_enable -generic VECTOR_ENABLE=$vector_enable   -generic PHYSICAL_PE_COUNT=$physical_pe_count -generic MATRIX_W4A8_ONLY=$w4a8_only]
+if {!$physical_parent} {lappend synth_args -mode out_of_context}
+eval synth_design $synth_args
 opt_design
 report_utilization -hierarchical -file $build_dir/utilization_hier.rpt
 report_utilization -file $build_dir/utilization.rpt
 report_timing_summary -delay_type min_max -file $build_dir/timing.rpt
 report_timing -max_paths 20 -path_type full -file $build_dir/paths.rpt
 write_checkpoint -force $build_dir/design.dcp
+if {$implement} {
+  set region [npu_ooc_slr]
+  if {$region ne ""} {
+    create_pblock matrix_region
+    resize_pblock [get_pblocks matrix_region] -add $region
+    if {$physical_parent} {add_cells_to_pblock [get_pblocks matrix_region] [get_cells u_matrix_vector]}     else {add_cells_to_pblock [get_pblocks matrix_region] [get_cells]}
+  }
+  place_design
+  write_checkpoint -force $build_dir/post_place.dcp
+  phys_opt_design -directive ExploreWithHoldFix
+  route_design
+  write_checkpoint -force $build_dir/post_route.dcp
+  set route_report [report_route_status -return_string]
+  set fd [open $build_dir/route_status_post_route.rpt w];puts $fd $route_report;close $fd
+  set route_metrics [npu_ooc_parse_route_status $route_report]
+  report_utilization -file $build_dir/utilization_post_route.rpt
+  report_timing_summary -delay_type min_max -report_unconstrained -file $build_dir/timing_post_route.rpt
+  report_timing -delay_type max -max_paths 30 -path_type full -file $build_dir/paths_post_route.rpt
+  if {$physical_parent} {
+    set regs [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ u_matrix_vector/*}]
+    report_timing -from $regs -to $regs -delay_type max -max_paths 20 -path_type full -file $build_dir/core_setup_paths.rpt
+    report_timing -from $regs -to $regs -delay_type min -max_paths 20 -path_type full -file $build_dir/core_hold_paths.rpt
+  }
+  set metrics [dict create]
+  foreach kind {setup hold} option {-setup -hold} {
+    set worst [get_timing_paths -quiet $option -max_paths 1]
+    set failing [get_timing_paths -quiet $option -max_paths 1000000 -nworst 1 -slack_lesser_than 0.0]
+    set total 0.0
+    foreach path $failing {set total [expr {$total+[get_property SLACK $path]}]}
+    dict set metrics $kind [dict create worst_slack [get_property SLACK $worst] total_negative_slack $total failing_endpoints [llength $failing]]
+  }
+  set status PASS;set reason ""
+  if {[catch {npu_ooc_assert_timing $metrics} reason]} {set status FAIL}
+  if {[dict get $route_metrics errors]!=0 || [dict get $route_metrics explicit_gaps]!=0} {set status FAIL;append reason " route=$route_metrics"}
+  set fd [open $build_dir/implementation_summary.txt w]
+  puts $fd "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns region=$region physical_pes=$physical_pe_count registered_parent_context=$registered_context"
+  puts $fd "metrics=$metrics route=$route_metrics status=$status reason=$reason";close $fd
+  puts "MATRIX_PHYSICAL status=$status metrics=$metrics route=$route_metrics"
+  if {$status ne "PASS"} {exit 2}
+}
+
 close_project
 exit

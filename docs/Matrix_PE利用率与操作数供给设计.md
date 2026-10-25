@@ -108,3 +108,37 @@ private W4 则优先减少 group 的重复读取及缩放等待，并接入真�
 具体实测、负例及约束记录见[功能优化日志](logs/NPU功能优化日志.md)与
 [机器可读证据](logs/data/npu_pe_supply_20261025.json)。局部 OOC 可使用
 `soc/vivado/run_matrix_operand_buffers_ooc.tcl` 复核，不能替代完整 Matrix/SoC 时序验收。
+
+## 多上下文状态与 seed 时序边界
+
+八个 plane 的可达上下文并不相同。plane 0 同时兼容 legacy 的 16 个 context；其余 plane
+只接收 parallel 流，context 来自两位 `compute_context`/`result_context`。因此其余七个
+plane 各保留 4 个 context 即可，不改变队列容量、128 个物理 PE、每拍乘法数或支持的形状。
+高位在端口处显式截取；legacy 在这些 plane 上没有使能，不会因截取而别名覆盖可见结果。
+
+通用流水 PE 的公开结果原本为 48 bit。令 seed 为 \(S\)，各步贡献为 \(d_k\)，旧实现先在
+64-bit 状态中累加，再与独立的 seed 相加并输出低 48 bit。模运算的同态性给出
+
+\[
+ (S+\sum_k d_k)\bmod2^{48}
+ =\bigl(\cdots((S\bmod2^{48}+d_0)\bmod2^{48}+d_1)\cdots\bigr)\bmod2^{48}.
+\]
+
+故通用流式配置直接保存 48-bit 的 seed+dot 状态。seed load 初始化该状态，group 首步
+覆盖为首个贡献，后续步执行同一 48-bit 加法；读出不再增加一套 seed 加法器。这个等价只针对
+原公开 48-bit 模语义，不是在新位置饱和或舍入。W4A8-only 的独立 lane 合同不受影响。
+
+seed 请求、掩码、context 和载荷另有一个寄存边界，使上游 descriptor/path 选择不直接
+驱动全部 PE 的状态写控制。该寄存级每拍接收一份 seed；连续 seed 不互相阻塞，算术仍须
+排空后才允许 seed。pending 包含未退休 seed，clear 可取消；同 context 同列的读出口用
+在途 seed 旁路，保持接收 seed 后立即可读的行为。valid、产品和 seed 载荷不混用复位逻辑。
+
+活动 PE 计数采用固定平衡加法树，避免描述为 128 项线性累加；这只改变组合组织，不改变
+统计拍、掩码或分母。宽结果捕获 FIFO 显式使用同步 BRAM，容量和读出协议不变，避免旧
+分布式 RAM 读出短路径的 hold 风险。
+
+复核命令为 `make -C rtl/engines matrix-parallel-pe-bank`，覆盖连续 masked seed、立即
+读回、clear、16 个 legacy context、48 个乱符号/尾部/反压 split-K group 及 context 复用。
+完整 Matrix 的父寄存物理核验可设置 `NPU_MATRIX_REGISTERED_CONTEXT=1`，调用
+`run_matrix_vector_ooc_xc7a200t.tcl <out> 2 0 1 0 128 impl`。核验壳观察签名与反馈分离，
+不进入生产 SoC；必须区分核心内部、父上下文、外部 IO 以及整个报告的时序结果。

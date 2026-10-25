@@ -71,6 +71,31 @@ module tb_npu_matrix_parallel_pe_bank;
     repeat(5)@(posedge clk);
     @(negedge clk);reset_n=1;
     repeat(5)@(posedge clk);
+    // seed可以连续每拍接收，接收同沿后的读回不因新增控制寄存而延迟。
+    for(int ctx=0;ctx<16;ctx++)begin
+      @(negedge clk);seedctx=4'(ctx);rctx=4'(ctx);seed=1;seedmask=16'h5555;
+      for(int c=0;c<C;c++)seeddata[c*48+:48]=48'(ctx*101+c+9001);
+      @(posedge clk);#1;
+      for(int c=0;c<C;c++)begin
+        if(legacy_result[c*48+:48] !== (seedmask[c] ? seeddata[c*48+:48] : 48'd0))
+          $fatal(1,"back-to-back masked seed visibility ctx=%0d col=%0d",ctx,c);
+      end
+    end
+    @(negedge clk);seed=0;seedmask='1;
+    repeat(3)@(posedge clk);
+    for(int ctx=0;ctx<16;ctx++)begin
+      @(negedge clk);rctx=4'(ctx);#1;
+      for(int c=0;c<C;c++)
+        if(legacy_result[c*48+:48] !== (c%2==0 ? 48'(ctx*101+c+9001) : 48'd0))
+          $fatal(1,"retired masked seed visibility ctx=%0d col=%0d",ctx,c);
+    end
+    // clear取消尚在seed寄存级的事务，不能由旁路泄露旧代际数据。
+    @(negedge clk);seed=1;seedctx=15;rctx=15;seeddata='1;
+    @(posedge clk);@(negedge clk);seed=0;clear=1;
+    @(posedge clk);#1;
+    if(legacy_result!=='0)$fatal(1,"clear failed to invalidate pending seed");
+    @(negedge clk);clear=0;
+    repeat(3)@(posedge clk);
     // 传统16列路径先在全部16个context写入接近48-bit边界的种子。
     for(int ctx=0;ctx<16;ctx++)begin
       @(negedge clk);seedctx=4'(ctx);rctx=4'(ctx);seed=1;

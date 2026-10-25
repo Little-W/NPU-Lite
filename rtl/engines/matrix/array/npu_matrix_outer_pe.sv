@@ -55,7 +55,7 @@ module npu_matrix_outer_pe #(
   // 2^48 preserves those bits through load, shift and every MAC, including
   // wraparound, so the unobservable upper sixteen bits need no storage.
   localparam bit FOLDED_GENERIC_SEED = !W4A8_ONLY &&
-    (ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT;
+    ((ACCUM_CONTEXTS == 64) || STREAM_GROUP_INIT) && PIPELINED_PRODUCT;
   localparam int unsigned ACCUM_STATE_BITS = COMPACT_W4A8_CONTEXTS ? 33 :
     FOLDED_GENERIC_SEED ? 48 : 2 * ACCUM_LANE_BITS;
   localparam int unsigned CONTEXT_SEED_BITS =
@@ -593,11 +593,12 @@ module npu_matrix_outer_pe #(
       assign read_alt_lane_accum = lane_accum_q[0][accum_read_alt_context_i];
       assign read_third_lane_accum = lane_accum_q[0][accum_read_third_context_i];
       assign read_fourth_lane_accum = lane_accum_q[0][accum_read_fourth_context_i];
-      assign read_seed = seed_q[0][accum_read_context_i];
-      assign read_alt_seed = seed_q[0][accum_read_alt_context_i];
-      assign read_third_seed = seed_q[0][accum_read_third_context_i];
-      assign read_fourth_seed = seed_q[0][accum_read_fourth_context_i];
-      assign active_seed = seed_q[active_context_bank][active_context_slot];
+      // 通用流式上下文直接保存 seed+dot mod 2^48；公共出口看不到高16位。
+      assign read_seed = FOLDED_GENERIC_SEED ? 48'sd0 : seed_q[0][accum_read_context_i];
+      assign read_alt_seed = FOLDED_GENERIC_SEED ? 48'sd0 : seed_q[0][accum_read_alt_context_i];
+      assign read_third_seed = FOLDED_GENERIC_SEED ? 48'sd0 : seed_q[0][accum_read_third_context_i];
+      assign read_fourth_seed = FOLDED_GENERIC_SEED ? 48'sd0 : seed_q[0][accum_read_fourth_context_i];
+      assign active_seed = FOLDED_GENERIC_SEED ? 48'sd0 : seed_q[active_context_bank][active_context_slot];
     end
   endgenerate
 
@@ -728,10 +729,14 @@ module npu_matrix_outer_pe #(
       always_ff @(posedge clk_i) begin
         if (reset_n && !accum_clear_i) begin
           if (accum_load_i || output_shift_i) begin
-            lane_accum_q[write_context_bank][write_context_slot] <= '0;
-            seed_q[write_context_bank][write_context_slot] <= accum_load_i
-              ? accum_load_value_i[SEED_BITS-1:0]
-              : output_shift_value_i[SEED_BITS-1:0];
+            if(FOLDED_GENERIC_SEED)
+              lane_accum_q[write_context_bank][write_context_slot] <= accum_load_i
+                ? accum_load_value_i : output_shift_value_i;
+            else begin
+              lane_accum_q[write_context_bank][write_context_slot] <= '0;
+              seed_q[write_context_bank][write_context_slot] <= accum_load_i
+                ? accum_load_value_i[SEED_BITS-1:0] : output_shift_value_i[SEED_BITS-1:0];
+            end
           end else begin
             if (PIPELINED_PRODUCT && step_valid_i && dtype_supported) begin
               for (integer index = 0; index < 8; index++) begin
@@ -742,7 +747,7 @@ module npu_matrix_outer_pe #(
             if (accumulation_step) begin
               lane_accum_q[active_context_bank][active_context_slot] <=
                 active_first ? active_contribution : lane_accum_sum;
-              if (active_first)
+              if (active_first && !FOLDED_GENERIC_SEED)
                 seed_q[active_context_bank][active_context_slot] <= '0;
             end
           end

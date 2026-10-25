@@ -46,7 +46,14 @@ module npu_matrix_parallel_pe_bank #(
   logic [PLANES*COLUMNS*64-1:0] input_a_q;
   logic [PLANES*COLUMNS*32-1:0] input_b_q;
   wire issue_parallel=input_valid_q && input_parallel_q;
-  wire seed=seed_valid_i && !parallel_mode_i && !pipeline_pending_o;
+  // seed 可逐拍推进；仅阻止与尚未退休的乘加交叠，不能把上一拍seed误作算术占用。
+  wire arithmetic_pending=input_valid_q || (|pe_pending) || end_valid_q ||
+      (|context_busy_q);
+  wire seed=seed_valid_i && !parallel_mode_i && !arithmetic_pending;
+  logic seed_valid_q;
+  logic [3:0] seed_context_q;
+  logic [COLUMNS-1:0] seed_mask_q;
+  logic [COLUMNS*48-1:0] seed_data_q;
   wire [PE_COUNT-1:0] pe_pending;
   wire result_queue_ready;
   assign legacy_ready_o=startup_q[1] && !clear_i && !operand_clear_i && !parallel_mode_i && !seed_valid_i;
@@ -58,14 +65,27 @@ module npu_matrix_parallel_pe_bank #(
   assign physical_step_o=input_valid_q && !clear_i;
   assign active_pe_count_o=enabled_count;
   logic [$clog2(PE_COUNT+1)-1:0] enabled_count;
-  always_comb begin
-    enabled_count=0;
-    for(integer c=0;c<PE_COUNT;c++)
-      if(!clear_i && input_valid_q && input_enable_q[c])enabled_count=enabled_count+1'b1;
+  // 固定平衡树替代128项串行求和；活动掩码只在树根门控，避免valid广播至全部加法器。
+  localparam int POPCOUNT_LEAVES=2**$clog2(PE_COUNT);
+  wire [$clog2(PE_COUNT+1)-1:0] popcount_tree[1:2*POPCOUNT_LEAVES-1];
+  for(genvar n=0;n<POPCOUNT_LEAVES;n++)begin:g_count_leaf
+    if(n<PE_COUNT)assign popcount_tree[POPCOUNT_LEAVES+n]=input_enable_q[n];
+    else assign popcount_tree[POPCOUNT_LEAVES+n]='0;
   end
+  for(genvar n=1;n<POPCOUNT_LEAVES;n++)begin:g_count_sum
+    assign popcount_tree[n]=popcount_tree[2*n]+popcount_tree[2*n+1];
+  end
+  assign enabled_count=physical_step_o ? popcount_tree[1] : '0;
   // 包含FIFO结果/已占context，不允许旧模式的未退休结果跨模式。
-  assign pipeline_pending_o=input_valid_q || (|pe_pending) || end_valid_q ||
-      (|context_busy_q);
+  assign pipeline_pending_o=arithmetic_pending || seed_valid_q;
+  // 宽seed载荷不复位；valid负责取消和保护。打一拍隔离上游选择链与PE内同步清零扇出。
+  always_ff @(posedge clk_i or negedge reset_n)
+    if(!reset_n)seed_valid_q<=0;
+    else if(clear_i)seed_valid_q<=0;
+    else seed_valid_q<=seed;
+  always_ff @(posedge clk_i)if(seed)begin
+    seed_context_q<=seed_context_i;seed_mask_q<=seed_mask_i;seed_data_q<=seed_data_i;
+  end
   npu_sync_fifo #(.WIDTH(2),.DEPTH(4),.CUT_READY(1),.REGISTER_STORAGE(1)) u_results(
     .clk_i,.reset_n,.clear_i,.s_valid_i(end_valid_q),.s_ready_o(result_queue_ready),
     .s_data_i(end_context_q),.m_valid_o(result_valid),.m_ready_i(result_ready),
@@ -120,6 +140,9 @@ module npu_matrix_parallel_pe_bank #(
     end
   end
   for(genvar p=0;p<PLANES;p++)begin:g_plane
+    // 只有plane0接收传统context[3:0]。其余plane仅使用四个split-K结果context。
+    localparam int CONTEXTS=p==0 ? 16 : 4;
+    localparam int CONTEXT_W=$clog2(CONTEXTS);
     (* ASYNC_REG="TRUE",DONT_TOUCH="TRUE" *) logic [1:0] reset_release_q;
     (* DONT_TOUCH="TRUE" *) logic [1:0] dtype_q;
     (* DONT_TOUCH="TRUE" *) logic w4_q,w6_q,clear_q;
@@ -132,13 +155,13 @@ module npu_matrix_parallel_pe_bank #(
     for(genvar c=0;c<COLUMNS;c++)begin:g_column
       wire [47:0] value;
       wire enable=input_valid_q && input_enable_q[p*COLUMNS+c];
-      npu_matrix_outer_pe #(.PIPELINED_PRODUCT(1),.ACCUM_CONTEXTS(16),.STREAM_GROUP_INIT(1)) u_pe(
+      npu_matrix_outer_pe #(.PIPELINED_PRODUCT(1),.ACCUM_CONTEXTS(CONTEXTS),.STREAM_GROUP_INIT(1)) u_pe(
         .clk_i,.reset_n(reset_release_q[1]),.accum_clear_i(clear_q),
-        .accum_load_i(seed && p==0 && seed_mask_i[c]),
-        .accum_control_context_i(seed ? seed_context_i : input_context_q),
-        .accum_read_context_i(parallel_mode_i ? {2'b00,result_context} : legacy_read_context_i),
-        .accum_read_alt_context_i(4'd0),.accum_read_third_context_i(4'd0),.accum_read_fourth_context_i(4'd0),
-        .accum_load_value_i(seed_data_i[c*48+:48]),.output_shift_i(1'b0),.output_shift_value_i(48'd0),
+        .accum_load_i(seed_valid_q && p==0 && seed_mask_q[c]),
+        .accum_control_context_i(CONTEXT_W'(seed_valid_q ? seed_context_q : input_context_q)),
+        .accum_read_context_i(CONTEXT_W'(parallel_mode_i ? {2'b00,result_context} : legacy_read_context_i)),
+        .accum_read_alt_context_i(CONTEXT_W'(0)),.accum_read_third_context_i(CONTEXT_W'(0)),.accum_read_fourth_context_i(CONTEXT_W'(0)),
+        .accum_load_value_i(seed_data_q[c*48+:48]),.output_shift_i(1'b0),.output_shift_value_i(48'd0),
         .step_valid_i(enable),.step_first_i(input_parallel_q ? input_first_q : input_legacy_first_q[c]),
         .dtype_i(dtype_q),.w4a8_i(w4_q),.w6a8_i(w6_q),
         .operand_a_i(input_a_q[(p*COLUMNS+c)*64+:64]),
@@ -146,7 +169,9 @@ module npu_matrix_parallel_pe_bank #(
         .accum_o(value),.accum_alt_o(),.accum_third_o(),.accum_fourth_o(),
         .pipeline_pending_o(pe_pending[p*COLUMNS+c]));
       assign m_partial_o[(p*COLUMNS+c)*48+:48]=context_mask_q[result_context][p*COLUMNS+c] ? value : 48'd0;
-      if(p==0)assign legacy_result_o[c*48+:48]=legacy_initialized_q[legacy_read_context_i][c] ? value : 48'd0;
+      // 对尚在seed寄存级的同context列直接旁路，保持原来接收seed后立即可读的合同。
+      if(p==0)assign legacy_result_o[c*48+:48]=seed_valid_q && seed_context_q==legacy_read_context_i && seed_mask_q[c]
+          ? seed_data_q[c*48+:48] : legacy_initialized_q[legacy_read_context_i][c] ? value : 48'd0;
     end
   end
 `ifndef SYNTHESIS
@@ -155,7 +180,7 @@ module npu_matrix_parallel_pe_bank #(
   always_ff @(posedge clk_i)if(reset_n && !clear_i)begin
     if(accept_parallel && s_first_i==group_open_q)$fatal(1,"invalid parallel group boundary");
     if(end_valid_q && !result_queue_ready)$fatal(1,"parallel result context overflow");
-    if(seed_valid_i && pipeline_pending_o)$fatal(1,"matrix seed overtook pending arithmetic");
+    if(seed_valid_i && arithmetic_pending)$fatal(1,"matrix seed overtook pending arithmetic");
     if(input_valid_q && input_parallel_q && !parallel_mode_i)$fatal(1,"matrix mode changed in flight");
   end
 `endif

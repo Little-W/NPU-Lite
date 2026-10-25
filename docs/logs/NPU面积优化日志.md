@@ -4604,3 +4604,20 @@ VU13P-2、5ns/.2ns uncertainty；setup+0.687ns/TNS0，综合hold−.171ns/26016�
 211→177 LUT（−16.11%），102→121 FF，15→12 CARRY8，RAM/DSP/LUTRAM均0；
 综合setup+3.052→+3.192ns。完整Complex与独立Online数值回归通过，276条提交digest
 与原基线相同。完整物理收益仍待路由报告，见吞吐剖析记录及row_reader_cursor归档。
+
+## 2026-10-25：通用流式 PE 的 48-bit 等价状态折叠
+
+保留原公开低48位语义，将 seed 与 dot 的独立存储/读出相加折叠为同一模48累加状态。
+所有数据类型与每拍乘法数保留；不是删除低精度/大位宽模式。4-context 单 PE 的同配置
+布局布线对照为 VU13P-2、200MHz、0.2ns uncertainty、1ns输入/输出、STREAM_GROUP_INIT=1、
+PIPELINED_PRODUCT=1：
+
+| 实现 | LUT | FF | setup WNS/ns | hold WHS/ns |
+| --- | ---: | ---: | ---: | ---: |
+| 独立 seed/dot | 1105 | 395 | +0.288 | +0.095 |
+| 等价模48状态 | 719 | 201 | +0.282 | +0.059 |
+
+LUT减少34.93%，FF减少49.11%，两者TNS/THS均0。原始报告位于远端
+`/tmp/npu_timing_final_20261025/pe_ooc/{baseline4,candidate4}/`，工具maxThreads=2。
+该对照只证明4-context叶级资源下降，不将其线性相乘作为完整Matrix的实测面积。
+16-context PE及完整Matrix/Complex结果继续单独核验。功能及seed时序边界说明见功能日志。

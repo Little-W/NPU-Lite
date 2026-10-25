@@ -1170,3 +1170,16 @@ matrix-operand-credit-stream:
 			tb/tb_npu_matrix_operand_credit_stream.sv; \
 		$(OBJ_ROOT)/matrix-operand-credit-stream-$$group/Vtb_npu_matrix_operand_credit_stream; \
 	done
+
+.PHONY: matrix-parallel-pe-bank
+matrix-parallel-pe-bank:
+	mkdir -p $(OBJ_ROOT)/matrix-parallel-pe-bank
+	$(VERILATOR) $(VFLAGS) --assert -CFLAGS -O3 \
+		--top-module tb_npu_matrix_parallel_pe_bank \
+		--Mdir $(OBJ_ROOT)/matrix-parallel-pe-bank \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		matrix/array/npu_matrix_base_mul4x8.sv matrix/array/npu_matrix_segmented_adder64.sv \
+		matrix/array/npu_matrix_outer_pe.sv matrix/array/npu_matrix_parallel_pkg.sv \
+		matrix/array/npu_matrix_parallel_pe_bank.sv matrix/tiles/npu_matrix_plane_reduce_pipeline.sv \
+		tb/tb_npu_matrix_parallel_pe_bank.sv
+	$(OBJ_ROOT)/matrix-parallel-pe-bank/Vtb_npu_matrix_parallel_pe_bank
