@@ -33,7 +33,9 @@ module npu_matrix_parallel_tile_buffer (
   logic fifo_valid,fifo_ready;
   parallel_step_t assembled,head;
   wire consume=fifo_valid && packet_ready_i && !clear_i;
-  assign packet_ready_o=reserved_q<2 && !clear_i;
+  // 当前拍输出被消费时同步回收信用；否则两项信用会周期性变为110发射。
+  // 输出valid/数据来自已注册FIFO，consume不依赖本拍RAM请求，不形成组合环。
+  assign packet_ready_o=(reserved_q<2 || consume) && !clear_i;
   assign packet_o={fifo_valid && !clear_i,head[$bits(parallel_step_t)-2:0]};
   always_ff @(posedge clk_i or negedge reset_n)
     if(!reset_n)begin reserved_q<=0;read_valid_q<=0;end

@@ -1,3 +1,6 @@
+`ifdef NPU_MATRIX_PE_TELEMETRY
+`include "soc/sim/verilator/npu_matrix_pe_activity_monitor.sv"
+`endif
 `timescale 1ns/1ps
 
 module tb_npu_rv64_soc_chat #(
@@ -130,6 +133,21 @@ module tb_npu_rv64_soc_chat #(
     output logic        npu_complex_active_o,
     output logic [7:0]  npu_complex_opcode_o
 );
+`ifdef NPU_MATRIX_PE_TELEMETRY
+    if(NPU_MATRIX_PHYSICAL_PE_COUNT==128)begin:g_matrix_pe_monitor
+      npu_matrix_pe_activity_monitor u_monitor (
+        .clk_i,.reset_n(reset_n_i),
+        .window_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.u_datapath.compute_window_active),
+        .physical_step_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_physical_step_active),
+        .active_pe_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_physical_active_pe_count),
+        .parallel_mode_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.u_datapath.use_parallel),
+        .tile_mode_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.g_parallel_group.u_execution.tile_active_o),
+        .dtype_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_config_dtype),
+        .w4_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_config_w4a8),
+        .w6_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_config_w6a8)
+      );
+    end
+`endif
     logic dma_active_q;
     logic matrix_active_q;
     logic complex_active_q;
@@ -451,15 +469,9 @@ module tb_npu_rv64_soc_chat #(
             if (u_dut.u_npu.matrix_done_valid && u_dut.u_npu.matrix_done_ready)
                 npu_matrix_done_count_o <= npu_matrix_done_count_o + 1'b1;
             // 逐拍统计真实 PE 事件；外层任务包含多个 Direct 子任务，完成时读取
-            // 子任务局部计数会漏记或重复计数。contract=2 不再依赖局部 clear。
+            // 子任务局部计数会漏记或重复计数。contract=3 包含首末包之间的FIFO空泡。
             if (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
-                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.compute_step_i ||
-                (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
-                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.use_parallel &&
-                 u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
-                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.parallel_i.valid) ||
-                u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
-                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_physical_step_active) begin
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.compute_window_active) begin
                 npu_matrix_compute_window_cycle_count_o <= npu_matrix_compute_window_cycle_count_o + 1'b1;
                 npu_matrix_available_pe_slot_count_o <= npu_matrix_available_pe_slot_count_o +
                     64'(NPU_MATRIX_PHYSICAL_PE_COUNT);

@@ -1155,3 +1155,18 @@ matrix-group-requant-tile-max-stream:
 		matrix/group_requant/datapath/npu_matrix_group_requant_tile_max_pipeline.sv \
 		tb/tb_npu_group_requant_tile_max_pipeline.sv
 	$(OBJ_ROOT)/matrix-group-requant-tile-max-stream/Vtb_npu_group_requant_tile_max_pipeline
+
+.PHONY: matrix-operand-credit-stream
+matrix-operand-credit-stream:
+	@set -e; for group in 0 1; do \
+		mkdir -p $(OBJ_ROOT)/matrix-operand-credit-stream-$$group; \
+		$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_operand_credit_stream \
+			-GGROUP_BUFFER=$$group -CFLAGS -O3 \
+			--Mdir $(OBJ_ROOT)/matrix-operand-credit-stream-$$group \
+			../npu_rtl_pkg.sv $(PKG) matrix/array/npu_matrix_parallel_pkg.sv \
+			../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+			matrix/memory/npu_matrix_parallel_tile_buffer.sv \
+			matrix/memory/npu_matrix_parallel_group_buffer.sv \
+			tb/tb_npu_matrix_operand_credit_stream.sv; \
+		$(OBJ_ROOT)/matrix-operand-credit-stream-$$group/Vtb_npu_matrix_operand_credit_stream; \
+	done

@@ -20,6 +20,32 @@ def snapshots(path: Path):
                 yield values
 
 
+def analyze_pe_activity(sample: dict[str, int]) -> dict:
+    """将空间占用、任务窗口及全时间利用率分开；按真实物理执行拍分类。"""
+    cycles, pes = sample['cycles'], sample['pe_count']
+    if cycles <= 0 or pes <= 0:
+        raise ValueError('activity sample requires positive cycles and PE count')
+    def divide(a, b):
+        return a / b if b else None
+    modes = {}
+    for name in ('group', 'tile_w4', 'tile_w8', 'tile_i16', 'legacy_w4',
+                 'legacy_w6', 'legacy_w8', 'legacy_i16', 'other'):
+        steps, slots = sample.get(name+'_steps', 0), sample.get(name+'_slots', 0)
+        if slots > steps * pes:
+            raise ValueError('active PE slots exceed physical capacity')
+        modes[name] = dict(physical_cycles=steps, active_slots=slots,
+                           spatial_fraction=divide(slots, steps*pes),
+                           fraction_of_physical_cycles=divide(steps, sample['physical_cycles']))
+    if sum(v['physical_cycles'] for v in modes.values()) != sample['physical_cycles']:
+        raise ValueError('PE activity modes do not cover the physical cycles')
+    if sum(v['active_slots'] for v in modes.values()) != sample['active_slots']:
+        raise ValueError('PE activity modes do not cover the active slots')
+    return dict(cycles=cycles, pe_count=pes,
+                spatial_fraction=divide(sample['active_slots'], sample['physical_cycles']*pes),
+                window_fraction=divide(sample['active_slots'], sample['window_cycles']*pes),
+                total_time_fraction=sample['active_slots']/(cycles*pes), modes=modes)
+
+
 def analyze(end: dict[str, int], begin: dict[str, int] | None = None,
             *, clock_hz: int = 200_000_000, bus_bits: int = 256) -> dict:
     if bus_bits not in (64, 128, 256) or clock_hz <= 0:
@@ -72,8 +98,9 @@ def analyze(end: dict[str, int], begin: dict[str, int] | None = None,
     }
     # contract 1 是外层任务结束时读取/复用 Direct 局部计数，不能计算真实全程 PE 利用率。
     pe = {'contract': end.get('matrix_perf_contract', 1), 'reliable': False}
-    if pe['contract'] == 2 and (begin is None or begin.get('matrix_perf_contract') == 2):
+    if pe['contract'] in (2, 3) and (begin is None or begin.get('matrix_perf_contract') == pe['contract']):
         pe.update(reliable=True,
+                  window_includes_operand_fifo_gaps=pe['contract'] >= 3,
                   active_slots_per_window=ratio('matrix_active_pe_slots', 'matrix_available_pe_slots'),
                   active_step_fraction=fraction('matrix_active_step_cycles'),
                   compute_window_fraction=fraction('matrix_compute_window_cycles'))
@@ -111,6 +138,18 @@ def main():
     if last is None:
         parser.error('no SoC progress snapshots found')
     report = analyze(last, first if args.delta else None, clock_hz=args.clock_hz, bus_bits=args.bus_bits)
+    last_activity = None
+    with args.log.open(errors='replace') as stream:
+        for line in stream:
+            if line.startswith('SOC_MATRIX_PE_ACTIVITY '):
+                last_activity = {key: int(value, 16 if value.startswith('0x') else 10)
+                                 for key, value in FIELDS.findall(line)}
+    if last_activity is not None:
+        report['pe_activity'] = analyze_pe_activity(last_activity)
+        # 模式分类有独立的固定报告周期，不能冒充 progress --delta 的观察区间。
+        report['pe_activity']['start_cycles'] = 0
+        report['pe_activity']['end_cycles'] = last_activity['cycles']
+        report['pe_activity']['scope'] = 'cumulative mode telemetry; independent of progress interval'
     result = json.dumps(report, ensure_ascii=False, indent=2) + '\n'
     if args.output:
         args.output.write_text(result)

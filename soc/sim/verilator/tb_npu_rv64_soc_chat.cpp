@@ -1357,7 +1357,7 @@ int main(int argc, char **argv)
                             ? (all_write_words - npu_write_beats * (top.npu_axi_data_bytes_o/8U)) * 8U : 0U)
                     << " pe_issues="
                     << delta(current.pe_issues, profile_previous.pe_issues)
-                    << " matrix_perf_contract=2 matrix_compute_window_cycles="
+                    << " matrix_perf_contract=3 matrix_compute_window_cycles="
                     << delta(current.matrix_compute_window_cycles,
                              profile_previous.matrix_compute_window_cycles)
                     << " matrix_active_step_cycles="
@@ -1529,7 +1529,7 @@ int main(int argc, char **argv)
                       << " complex_l1_stalls="
                       << top.npu_complex_l1_stall_count_o
                       << " pe_issues=" << top.npu_matrix_pe_issue_count_o
-                      << " matrix_perf_contract=2 matrix_compute_window_cycles="
+                      << " matrix_perf_contract=3 matrix_compute_window_cycles="
                       << top.npu_matrix_compute_window_cycle_count_o
                       << " matrix_active_step_cycles="
                       << top.npu_matrix_active_step_cycle_count_o
@@ -1719,7 +1719,7 @@ int main(int argc, char **argv)
                       << top.npu_dma_active_cycle_count_o
                       << " matrix_active="
                       << top.npu_matrix_active_cycle_count_o
-                      << " matrix_perf_contract=2 matrix_compute_window_cycles="
+                      << " matrix_perf_contract=3 matrix_compute_window_cycles="
                       << top.npu_matrix_compute_window_cycle_count_o
                       << " matrix_active_step_cycles="
                       << top.npu_matrix_active_step_cycle_count_o

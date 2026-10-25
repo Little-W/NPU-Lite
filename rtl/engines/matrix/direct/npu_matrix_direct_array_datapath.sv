@@ -732,6 +732,20 @@ module npu_matrix_direct_array_datapath #(
     end
   end
 
+  // 从首包可见到末包物理执行均属于计算窗口，包含首包背压和中间FIFO空泡。
+  logic parallel_group_open_q;
+  wire parallel_step_accept = use_parallel && parallel_i.valid && parallel_ready_o;
+  wire compute_window_active = compute_step_i || array_physical_step_active ||
+      (use_parallel && (parallel_group_open_q || parallel_i.valid));
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if(!reset_n) parallel_group_open_q<=0;
+    else if(perf_clear_i) parallel_group_open_q<=0;
+    else if(parallel_step_accept) begin
+      if(parallel_i.first) parallel_group_open_q<=!parallel_i.last;
+      else if(parallel_i.last) parallel_group_open_q<=0;
+    end
+  end
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       compute_window_cycles_o <= 64'd0;
@@ -744,7 +758,7 @@ module npu_matrix_direct_array_datapath #(
       active_pe_slots_o <= 64'd0;
       available_pe_slots_o <= 64'd0;
     end else begin
-      if (compute_step_i || array_physical_step_active) begin
+      if (compute_window_active) begin
         compute_window_cycles_o <= compute_window_cycles_o + 1'b1;
         available_pe_slots_o <= available_pe_slots_o + 64'(PHYSICAL_PE_COUNT);
       end

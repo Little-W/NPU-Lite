@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from analyze_npu_pipeline_utilization import analyze, snapshots
+from analyze_npu_pipeline_utilization import analyze, snapshots, analyze_pe_activity
 
 
 class PipelineUtilizationTest(unittest.TestCase):
@@ -26,8 +26,29 @@ class PipelineUtilizationTest(unittest.TestCase):
         self.assertEqual(result['pe']['active_slots_per_window'],0.75)
         self.assertEqual(result['pe']['active_step_fraction'],0.07)
         self.assertTrue(result['pe']['reliable'])
+        self.assertTrue(result['pe']['window_includes_operand_fifo_gaps'])
         end['matrix_perf_contract']=1
         self.assertFalse(analyze(end,start)['pe']['reliable'])
+
+    def test_mode_activity_separates_spatial_and_time(self):
+        sample=dict(cycles=1000,pe_count=128,window_cycles=30,physical_cycles=20,
+                    active_slots=1440,group_steps=10,group_slots=1280,
+                    legacy_i16_steps=10,legacy_i16_slots=160)
+        result=analyze_pe_activity(sample)
+        self.assertEqual(result['modes']['group']['spatial_fraction'],1.0)
+        self.assertEqual(result['modes']['legacy_i16']['spatial_fraction'],0.125)
+        self.assertEqual(result['spatial_fraction'],0.5625)
+        self.assertEqual(result['window_fraction'],0.375)
+        self.assertEqual(result['total_time_fraction'],0.01125)
+        sample['active_slots']+=1
+        with self.assertRaises(ValueError):analyze_pe_activity(sample)
+
+    def test_contract_three_retains_gap_measurement(self):
+        result=analyze(dict(sim_cycles=100,matrix_perf_contract=3,matrix_active_pe_slots=2048,
+                            matrix_available_pe_slots=3200,matrix_active_step_cycles=16,
+                            matrix_compute_window_cycles=25))
+        self.assertTrue(result['pe']['reliable'])
+        self.assertEqual(result['pe']['active_slots_per_window'],0.64)
 
     def test_counter_reset_and_invalid_configuration(self):
         with self.assertRaises(ValueError):
