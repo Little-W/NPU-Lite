@@ -32,6 +32,8 @@ DMA_SRCS := \
 	dma/streams/npu_dma_axis_rx_stream.sv \
 	dma/streams/npu_dma_system_to_l1_stream.sv \
 	dma/datapath/npu_dma_l1_copy_pipeline.sv \
+	dma/datapath/npu_dma_l1_segment_cursor.sv \
+	dma/datapath/npu_dma_l1_segment_copy_admission.sv \
 	dma/datapath/npu_dma_l1_convert_admission.sv \
 	dma/datapath/npu_dma_l1_convert_pipeline.sv \
 	dma/control/npu_dma_controller.sv \
@@ -1087,10 +1089,14 @@ complex-parallel-fma:
 .PHONY: dma-l1-convert-banked
 dma-l1-convert-banked:
 	mkdir -p $(OBJ_ROOT)
-	$(VERILATOR) $(VFLAGS) $(DMA_TEST_ARGS) --top-module tb_npu_dma_l1_convert_banked \
+	$(VERILATOR) $(VFLAGS) $(DMA_TEST_ARGS) -Itb --top-module tb_npu_dma_l1_convert_banked \
 		--Mdir $(OBJ_ROOT)/dma-l1-convert-banked ../npu_rtl_pkg.sv $(PKG) $(DMA_SRCS) \
 		../memory/npu_l1buf.sv tb/tb_npu_dma_l1_convert_banked.sv
-	$(OBJ_ROOT)/dma-l1-convert-banked/Vtb_npu_dma_l1_convert_banked
+	$(OBJ_ROOT)/dma-l1-convert-banked/Vtb_npu_dma_l1_convert_banked $(DMA_BANKED_PLUSARGS)
+
+.PHONY: dma-l1-segments-banked
+dma-l1-segments-banked: DMA_BANKED_PLUSARGS=+segments
+dma-l1-segments-banked: dma-l1-convert-banked
 
 .PHONY: matrix-tile-decode
 matrix-tile-decode:

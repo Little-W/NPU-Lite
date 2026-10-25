@@ -53,6 +53,8 @@ rtl_snapshot/engines/dma/datapath/npu_dma_cursor_advance.sv
 rtl_snapshot/engines/dma/datapath/npu_dma_l1_convert_admission.sv
 rtl_snapshot/engines/dma/datapath/npu_dma_l1_convert_pipeline.sv
 rtl_snapshot/engines/dma/datapath/npu_dma_l1_copy_pipeline.sv
+rtl_snapshot/engines/dma/datapath/npu_dma_l1_segment_cursor.sv
+rtl_snapshot/engines/dma/datapath/npu_dma_l1_segment_copy_admission.sv
 rtl_snapshot/engines/dma/datapath/npu_dma_datapath.sv
 rtl_snapshot/engines/dma/streams/npu_dma_system_to_l1_stream.sv
 rtl_snapshot/engines/dma/control/npu_dma_controller.sv

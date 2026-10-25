@@ -212,11 +212,21 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
         : {2'd0, shape_packed[31:0]};
   wire [17:0] l1_copy_transfer_beats =
     l1_copy_transfer_bytes[20:3];
+  logic l1_segment_copy_eligible;
+  npu_dma_l1_copy_cmd_t l1_segment_copy_cmd;
+  npu_dma_l1_segment_copy_admission u_segment_copy_admission(
+    .clk_i,.reset_n,.capture_i(state_q==ST_CHECK),
+    .opcode_i(opcode_q),.descriptor_i(desc_q),
+    .at_first_byte_i(dp_progress_i==0 && dp_current_src_addr_i=={1'b0,src_base[47:0]} &&
+                     dp_current_dst_addr_i=={1'b0,dst_base[47:0]}),
+    .eligible_o(l1_segment_copy_eligible),.command_o(l1_segment_copy_cmd));
   always_comb begin
     l1_copy_cmd = '0;
     l1_copy_cmd.src_base = dp_current_src_addr_i[20:0];
     l1_copy_cmd.dst_base = dp_current_dst_addr_i[20:0];
     l1_copy_cmd.beat_count = l1_copy_transfer_beats;
+    l1_copy_cmd.outstanding_limit=5'd8;
+    if(l1_segment_copy_eligible)l1_copy_cmd=l1_segment_copy_cmd;
   end
   assign l1_copy_read_rsp = {
     l1_rsp_valid_i && state_q==ST_L1_COPY_RUN, l1_rsp_rdata_i, l1_rsp_status_i
@@ -312,7 +322,7 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
     !(opcode_q == NPU_DMA_FILL && convert_mode != 0) &&
     dtype_conversion_valid;
   wire l1_copy_pipeline_eligible =
-    opcode_q == NPU_DMA_COPY_1D && rank == 8'd1 &&
+    l1_segment_copy_eligible || (opcode_q == NPU_DMA_COPY_1D && rank == 8'd1 &&
     src_space == 8'd0 && dst_space == 8'd0 &&
     src_dtype == dst_dtype && convert_mode == 8'd0 &&
     dp_source_in_range_i && dp_destination_in_range_i &&
@@ -332,7 +342,7 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
     l1_copy_src_offset <=
       src_region_bytes[20:0] - l1_copy_transfer_bytes[20:0] &&
     l1_copy_dst_offset <=
-      dst_region_bytes[20:0] - l1_copy_transfer_bytes[20:0];
+      dst_region_bytes[20:0] - l1_copy_transfer_bytes[20:0]);
 
   npu_dma_l1_convert_admission u_convert_admission(
     .opcode_i(opcode_q),.rank_i(rank),.src_space_i(src_space),.dst_space_i(dst_space),

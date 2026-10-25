@@ -97,6 +97,11 @@ package npu_engine_pkg;
     logic [20:0] src_base;
     logic [20:0] dst_base;
     logic [17:0] beat_count;
+    // row_beats=0保留连续复制；PACK/SPLIT按静态指令给出的段长和步长行进。
+    logic [17:0] row_beats;
+    logic [20:0] src_row_stride;
+    logic [20:0] dst_row_stride;
+    logic [4:0] outstanding_limit;
   } npu_dma_l1_copy_cmd_t;
 
   typedef struct packed {

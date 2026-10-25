@@ -1,9 +1,10 @@
 // 使用真实16-bank、2MiB伪双端L1，比较转换流水与原scalar DMA，不以理想RAM代替仲裁。
-module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1);
+module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1,parameter bit MEMORY_STALL=1'b0);
   import npu_engine_pkg::*;
   logic clk=0,reset_n=0;
   always #2.5 clk=~clk;
   logic task_valid=0,task_ready,done_valid;
+  logic [7:0] dma_opcode=NPU_DMA_COPY_1D;
   logic [2047:0] desc;
   logic [7:0] status;
   logic [47:0] fault;
@@ -21,20 +22,25 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1);
   logic [63:0] dma_data;
   logic [7:0] dma_strb;
   logic copy_valid,copy_rsp_ready;
+  logic copy_ready;
   logic [20:0] copy_addr;
   logic [63:0] copy_data;
   logic [7:0] copy_strb;
   logic mif_req;
   integer cycles=0,reads=0,writes=0,duplex=0;
   logic measuring=0;
+  integer io_phase_q=0;
+  wire allow_read=!MEMORY_STALL || io_phase_q%11>=3;
+  wire allow_write=!MEMORY_STALL || io_phase_q%97>=48;
   logic [7:0] expected [0:1023];
-  assign req_valid={copy_valid,dma_valid,bfm_valid};
+  assign req_valid={copy_valid && allow_write,dma_valid && allow_read,bfm_valid};
   assign req_write={1'b1,dma_write,bfm_write};
   assign req_addr={copy_addr,dma_addr,bfm_addr};
   assign req_data={copy_data,dma_data,bfm_data};
   assign req_strb={copy_strb,dma_strb,8'hff};
   assign rsp_ready={copy_rsp_ready,dma_rsp_ready,1'b1};
-  assign dma_ready=req_ready[1];
+  assign dma_ready=req_ready[1] && allow_read;
+  assign copy_ready=req_ready[2] && allow_write;
   npu_l1buf #(.CLIENTS(3),.L1_BYTES(2*1024*1024),.BANKS(16)) u_l1(
     .clk_i(clk),.reset_n,.req_valid_i(req_valid),.req_ready_o(req_ready),.req_write_i(req_write),
     .req_addr_i(req_addr),.req_wdata_i(req_data),.req_wstrb_i(req_strb),
@@ -47,12 +53,12 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1);
     .l1_idle_o(),.write_pending_o(),.panel_write_pending_o());
   npu_dma_engine #(.ENABLE_L1_CONVERT_PIPELINE(ENABLE_CONVERT)) dut(
     .clk_i(clk),.reset_n,.task_valid_i(task_valid),.task_ready_o(task_ready),
-    .opcode_i(NPU_DMA_COPY_1D),.command_id_i(12'd0),.desc_i(desc),
+    .opcode_i(dma_opcode),.command_id_i(12'd0),.desc_i(desc),
     .done_valid_o(done_valid),.done_ready_i(1'b1),.done_status_o(status),.done_fault_addr_o(fault),
     .done_progress_o(progress),.l1_req_valid_o(dma_valid),.l1_req_ready_i(dma_ready),
     .l1_req_write_o(dma_write),.l1_req_addr_o(dma_addr),.l1_req_wdata_o(dma_data),.l1_req_wstrb_o(dma_strb),
     .l1_rsp_valid_i(rsp_valid[1]),.l1_rsp_ready_o(dma_rsp_ready),.l1_rsp_rdata_i(rsp_data[127:64]),.l1_rsp_status_i(rsp_status[5:3]),
-    .l1_copy_write_req_valid_o(copy_valid),.l1_copy_write_req_ready_i(req_ready[2]),
+    .l1_copy_write_req_valid_o(copy_valid),.l1_copy_write_req_ready_i(copy_ready),
     .l1_copy_write_req_addr_o(copy_addr),.l1_copy_write_req_data_o(copy_data),.l1_copy_write_req_strb_o(copy_strb),
     .l1_copy_write_rsp_valid_i(rsp_valid[2]),.l1_copy_write_rsp_ready_o(copy_rsp_ready),.l1_copy_write_rsp_status_i(rsp_status[8:6]),
     .mif_req_valid_o(mif_req),.mif_req_ready_i(1'b1),.mif_req_write_o(),.mif_req_addr_o(),
@@ -66,6 +72,8 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1);
     .external_axis_bus_error_status_o(),.external_axis_fault_addr_o());
   always @(posedge clk)if(reset_n)begin
     cycles++;
+    if(task_valid && task_ready)io_phase_q<=0;
+    else io_phase_q<=io_phase_q+1;
     if(task_valid && task_ready)begin reads=0;writes=0;duplex=0;end
     if(measuring)begin
       if(req_valid[1] && req_ready[1] && !req_write[1])reads++;
@@ -82,6 +90,7 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1);
     assert(rsp_status[2:0]==0)else $fatal(1,"banked BFM failed");
     result=rsp_data[63:0];@(negedge clk);
   endtask
+  `include "tb_npu_dma_l1_segment_cases.svh"
   task automatic run_case(input bit widen,input integer n,dst_phase,credits);
     logic [63:0] word_data,readback,digest;
     integer src_bytes,dst_bytes,src_addr,dst_addr,sample,golden,start;
@@ -131,6 +140,9 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1);
   endtask
   initial begin
     desc=0;repeat(6)@(negedge clk);reset_n=1;repeat(4)@(negedge clk);
+    if($test$plusargs("segments"))begin
+      check_segment_copies();$finish;
+    end
     for(integer direction=0;direction<2;direction++)
       for(integer credit=1;credit<=4;credit*=2)begin
         run_case(1'(direction),128,0,credit);
