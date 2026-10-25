@@ -1,0 +1,382 @@
+{
+  "schema": "transformer_npu.throughput_iteration.20261026",
+  "is_measurement": false,
+  "hardware_target_verified": false,
+  "semantic_acceptance": false,
+  "samples": [
+    {
+      "chunk": 32,
+      "actual_context": 30,
+      "current_program_tps": 8.13266920872219,
+      "candidate_graph_tps": 8.27289295621075,
+      "current_cycles": 24592172,
+      "candidate_cycles": 24175340,
+      "scheduling_cycle_saving": 416832,
+      "candidate_deployable": false,
+      "engine_service_cycles": {
+        "dma": 11431270,
+        "complex": 2743862,
+        "matrix": 18285336,
+        "control": 3332
+      },
+      "matrix_complex_overlap_cycles": 402168,
+      "service_breakdown": {
+        "matrix/MQR4_CONTINUE/accum": {
+          "tasks": 18840,
+          "cycles": 12206856
+        },
+        "dma/COPY_1D": {
+          "tasks": 14925,
+          "cycles": 10440109
+        },
+        "matrix/MQR4_CONTINUE/final": {
+          "tasks": 18840,
+          "cycles": 2694120
+        },
+        "matrix/DIRECT_GEMM": {
+          "tasks": 10168,
+          "cycles": 2442264
+        },
+        "matrix/MQR4_INLINE/reduce": {
+          "tasks": 168,
+          "cycles": 786312
+        },
+        "complex/ONLINE_SOFTMAX_PV": {
+          "tasks": 672,
+          "cycles": 762384
+        },
+        "complex/FP32_MUL_SCALE": {
+          "tasks": 1104,
+          "cycles": 575040
+        },
+        "dma/SPLIT": {
+          "tasks": 336,
+          "cycles": 517440
+        },
+        "dma/TRANSPOSE_2D": {
+          "tasks": 96,
+          "cycles": 406080
+        },
+        "complex/REQUANTIZE": {
+          "tasks": 1708,
+          "cycles": 313116
+        },
+        "complex/F2I": {
+          "tasks": 1248,
+          "cycles": 204768
+        },
+        "complex/ARGMAX": {
+          "tasks": 651,
+          "cycles": 164956
+        },
+        "complex/ACT": {
+          "tasks": 456,
+          "cycles": 147216
+        },
+        "matrix/MQR4_GEMM/accum": {
+          "tasks": 168,
+          "cycles": 131760
+        },
+        "complex/MUL_RESCALE": {
+          "tasks": 456,
+          "cycles": 120840
+        },
+        "complex/ADD_RESCALE": {
+          "tasks": 192,
+          "cycles": 104640
+        },
+        "complex/FP32_REQUANTIZE": {
+          "tasks": 336,
+          "cycles": 95088
+        },
+        "complex/RMS_A8": {
+          "tasks": 49,
+          "cycles": 81046
+        },
+        "complex/DYNAMIC_A8": {
+          "tasks": 48,
+          "cycles": 68976
+        },
+        "complex/FP32_MAC": {
+          "tasks": 144,
+          "cycles": 58176
+        },
+        "complex/ROPE": {
+          "tasks": 384,
+          "cycles": 47616
+        },
+        "dma/SCATTER_ND": {
+          "tasks": 24,
+          "cycles": 41664
+        },
+        "dma/PACK": {
+          "tasks": 48,
+          "cycles": 25680
+        },
+        "matrix/MQR4_INLINE/final": {
+          "tasks": 168,
+          "cycles": 24024
+        },
+        "control/CONTEXT_PATCH": {
+          "tasks": 384,
+          "cycles": 1536
+        },
+        "control/EVENT_REARM_RANGE": {
+          "tasks": 306,
+          "cycles": 1224
+        },
+        "dma/GATHER_ND": {
+          "tasks": 1,
+          "cycles": 297
+        },
+        "control/SET_KV_WINDOW": {
+          "tasks": 52,
+          "cycles": 208
+        },
+        "control/CONTEXT_LOOP_BEGIN": {
+          "tasks": 24,
+          "cycles": 96
+        },
+        "control/CONTEXT_GUARD": {
+          "tasks": 24,
+          "cycles": 96
+        },
+        "control/CONTEXT_LOOP_END": {
+          "tasks": 24,
+          "cycles": 96
+        },
+        "control/SET_WEIGHT_WINDOW": {
+          "tasks": 18,
+          "cycles": 72
+        },
+        "control/GLOBAL_FENCE": {
+          "tasks": 1,
+          "cycles": 4
+        }
+      },
+      "traffic": {
+        "read_bytes": 264445888,
+        "write_bytes": 12288,
+        "estimated_cycles": 10330398,
+        "bytes_per_cycle": 32,
+        "efficiency": 0.8,
+        "excludes_instruction_and_descriptor_bytes": true
+      },
+      "budget": {
+        "engine_serial_floor_cycles": 18285336,
+        "engine_only_token_per_s": 10.937726274212297,
+        "additional_cycles_to_remove": 4175340,
+        "complex_service_cycles": 2743862,
+        "matrix_service_cycles": 18285336,
+        "dma_service_cycles": 11431270,
+        "is_hardware_lower_bound": false
+      },
+      "analysis_wall_seconds": 38.07980397902429,
+      "cost_profile_provenance": {
+        "clock_hz": 200000000,
+        "ddr_timing": true,
+        "matrix_physical_pes": 128,
+        "complex_online_pv_lanes": 8,
+        "npu_axi_bits": 256,
+        "system_axi_bits": 256,
+        "binary_sha256": "352d753cce4358299a5a1b30d2e7d129aae53608355d40475fec68a4bb3e7aac",
+        "simulation_threads": 2,
+        "manifest_sha256": "daaf7cb1a82ba4bf84c176718f0c5bcd8ecebd2e93c2b131236d924bbd7ca2ba",
+        "rtl_features": {
+          "dma_segment_pipeline": true,
+          "matrix_natural_width_decode": true,
+          "matrix_early_half": true,
+          "complex_registered_row_boundary": true
+        },
+        "group_service_reference_cycles": 54
+      }
+    },
+    {
+      "chunk": 128,
+      "actual_context": 1024,
+      "current_program_tps": 3.9143119535963016,
+      "candidate_graph_tps": 3.946507770792196,
+      "current_cycles": 51094548,
+      "candidate_cycles": 50677716,
+      "scheduling_cycle_saving": 416832,
+      "candidate_deployable": false,
+      "engine_service_cycles": {
+        "dma": 25272430,
+        "complex": 12067526,
+        "matrix": 21561536,
+        "control": 14180
+      },
+      "matrix_complex_overlap_cycles": 402168,
+      "service_breakdown": {
+        "dma/TRANSPOSE_2D": {
+          "tasks": 3072,
+          "cycles": 12994560
+        },
+        "matrix/MQR4_CONTINUE/accum": {
+          "tasks": 18840,
+          "cycles": 12206856
+        },
+        "dma/COPY_1D": {
+          "tasks": 15117,
+          "cycles": 10914373
+        },
+        "complex/ONLINE_SOFTMAX_PV": {
+          "tasks": 3024,
+          "cycles": 8815296
+        },
+        "matrix/DIRECT_GEMM": {
+          "tasks": 31000,
+          "cycles": 5718464
+        },
+        "matrix/MQR4_CONTINUE/final": {
+          "tasks": 18840,
+          "cycles": 2694120
+        },
+        "complex/REQUANTIZE": {
+          "tasks": 22540,
+          "cycles": 1583868
+        },
+        "dma/PACK": {
+          "tasks": 768,
+          "cycles": 804096
+        },
+        "matrix/MQR4_INLINE/reduce": {
+          "tasks": 168,
+          "cycles": 786312
+        },
+        "complex/FP32_MUL_SCALE": {
+          "tasks": 1104,
+          "cycles": 575040
+        },
+        "dma/SPLIT": {
+          "tasks": 336,
+          "cycles": 517440
+        },
+        "complex/F2I": {
+          "tasks": 1248,
+          "cycles": 204768
+        },
+        "complex/ARGMAX": {
+          "tasks": 651,
+          "cycles": 164956
+        },
+        "complex/ACT": {
+          "tasks": 456,
+          "cycles": 147216
+        },
+        "matrix/MQR4_GEMM/accum": {
+          "tasks": 168,
+          "cycles": 131760
+        },
+        "complex/MUL_RESCALE": {
+          "tasks": 456,
+          "cycles": 120840
+        },
+        "complex/ADD_RESCALE": {
+          "tasks": 192,
+          "cycles": 104640
+        },
+        "complex/FP32_REQUANTIZE": {
+          "tasks": 336,
+          "cycles": 95088
+        },
+        "complex/RMS_A8": {
+          "tasks": 49,
+          "cycles": 81046
+        },
+        "complex/DYNAMIC_A8": {
+          "tasks": 48,
+          "cycles": 68976
+        },
+        "complex/FP32_MAC": {
+          "tasks": 144,
+          "cycles": 58176
+        },
+        "complex/ROPE": {
+          "tasks": 384,
+          "cycles": 47616
+        },
+        "dma/SCATTER_ND": {
+          "tasks": 24,
+          "cycles": 41664
+        },
+        "matrix/MQR4_INLINE/final": {
+          "tasks": 168,
+          "cycles": 24024
+        },
+        "control/CONTEXT_PATCH": {
+          "tasks": 2928,
+          "cycles": 11712
+        },
+        "control/EVENT_REARM_RANGE": {
+          "tasks": 306,
+          "cycles": 1224
+        },
+        "control/CONTEXT_GUARD": {
+          "tasks": 192,
+          "cycles": 768
+        },
+        "dma/GATHER_ND": {
+          "tasks": 1,
+          "cycles": 297
+        },
+        "control/SET_KV_WINDOW": {
+          "tasks": 52,
+          "cycles": 208
+        },
+        "control/CONTEXT_LOOP_BEGIN": {
+          "tasks": 24,
+          "cycles": 96
+        },
+        "control/CONTEXT_LOOP_END": {
+          "tasks": 24,
+          "cycles": 96
+        },
+        "control/SET_WEIGHT_WINDOW": {
+          "tasks": 18,
+          "cycles": 72
+        },
+        "control/GLOBAL_FENCE": {
+          "tasks": 1,
+          "cycles": 4
+        }
+      },
+      "traffic": {
+        "read_bytes": 278208448,
+        "write_bytes": 12288,
+        "estimated_cycles": 10867998,
+        "bytes_per_cycle": 32,
+        "efficiency": 0.8,
+        "excludes_instruction_and_descriptor_bytes": true
+      },
+      "budget": {
+        "engine_serial_floor_cycles": 25272430,
+        "engine_only_token_per_s": 7.913762151087173,
+        "additional_cycles_to_remove": 30677716,
+        "complex_service_cycles": 12067526,
+        "matrix_service_cycles": 21561536,
+        "dma_service_cycles": 25272430,
+        "is_hardware_lower_bound": false
+      },
+      "analysis_wall_seconds": 55.27899174997583,
+      "cost_profile_provenance": {
+        "clock_hz": 200000000,
+        "ddr_timing": true,
+        "matrix_physical_pes": 128,
+        "complex_online_pv_lanes": 8,
+        "npu_axi_bits": 256,
+        "system_axi_bits": 256,
+        "binary_sha256": "352d753cce4358299a5a1b30d2e7d129aae53608355d40475fec68a4bb3e7aac",
+        "simulation_threads": 2,
+        "manifest_sha256": "daaf7cb1a82ba4bf84c176718f0c5bcd8ecebd2e93c2b131236d924bbd7ca2ba",
+        "rtl_features": {
+          "dma_segment_pipeline": true,
+          "matrix_natural_width_decode": true,
+          "matrix_early_half": true,
+          "complex_registered_row_boundary": true
+        },
+        "group_service_reference_cycles": 54
+      }
+    }
+  ]
+}

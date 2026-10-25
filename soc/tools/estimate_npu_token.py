@@ -30,7 +30,7 @@ def main():
     p.add_argument('--clock-hz', type=int, default=200_000_000)
     p.add_argument('--window', type=int, default=8)
     p.add_argument('--issue-cycles', type=int, default=4)
-    p.add_argument('--group-service-cycles', type=int, default=55)
+    p.add_argument('--group-service-cycles', type=int, help='override calibration reference; an unimplemented hardware scenario')
     p.add_argument('--target', type=float, default=10.)
     p.add_argument('--ddr-bytes-per-cycle', type=int, default=32)
     p.add_argument('--ddr-efficiency', type=float, default=0.8)
@@ -87,14 +87,20 @@ def main():
             'matrix_physical_pes', 'complex_online_pv_lanes', 'npu_axi_bits',
             'system_axi_bits', 'binary_sha256', 'simulation_threads')}
         provenance['manifest_sha256'] = hashlib.sha256(a.calibration_manifest.read_bytes()).hexdigest()
+        provenance['rtl_features'] = {k: manifest[k] for k in (
+            'dma_segment_pipeline', 'matrix_natural_width_decode',
+            'matrix_early_half', 'complex_registered_row_boundary') if k in manifest}
+        provenance['group_service_reference_cycles'] = 54 if manifest.get('matrix_early_half') else 55
     if provenance and (provenance.get('matrix_physical_pes') != 128 or
             provenance.get('complex_online_pv_lanes') != 8 or
             provenance.get('npu_axi_bits') != a.ddr_bytes_per_cycle*8 or
             provenance.get('clock_hz') != a.clock_hz):
         p.error('cost profile hardware/clock differs from this screening configuration')
+    group_reference = provenance.get('group_service_reference_cycles', 55)
     report, candidate = screen_document(json.loads(raw), context_tokens=a.context_tokens,
         observations=observations, clock_hz=a.clock_hz, window=a.window,
-        issue_cycles=a.issue_cycles, group_cycles=a.group_service_cycles,
+        issue_cycles=a.issue_cycles, group_cycles=group_reference if a.group_service_cycles is None else a.group_service_cycles,
+        calibration_group_cycles=group_reference,
         target_token_per_s=a.target, optimize=a.optimize,
         ddr_bytes_per_cycle=a.ddr_bytes_per_cycle, ddr_efficiency=a.ddr_efficiency,
         cpu_tail_cycles=a.cpu_tail_cycles, uart_baud=a.uart_baud,
@@ -120,6 +126,9 @@ def main():
         a.write_document.write_text(json.dumps(candidate, ensure_ascii=False)+'\n')
     print(json.dumps(dict(output=str(a.output), estimated_token_per_s={k:v['estimated_token_per_s']
           for k,v in report['bounds'].items()}, moved=report['reordered_operations'],
+          current_program_token_per_s={k:v['estimated_token_per_s'] for k,v in report['current_program_bounds'].items()},
+          candidate_deployable=report['event_contract_audit']['deployable_event_contract'],
+          analysis_wall_seconds=report['analysis_wall_seconds'],
           hardware_target_verified=False), ensure_ascii=False))
 
 

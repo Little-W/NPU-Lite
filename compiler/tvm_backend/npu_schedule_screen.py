@@ -295,11 +295,12 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
                     direct_cycles=None, window=8, issue_cycles=4, clock_hz=200_000_000,
                     target_token_per_s=10., optimize=False, ddr_bytes_per_cycle=32,
                     ddr_efficiency=0.8, cpu_tail_cycles=50000, uart_baud=115200,
-                    text_bytes_per_token=8):
+                    text_bytes_per_token=8, calibration_group_cycles=55):
     # Reorder the fixed program first, then expand runtime loops for the requested history.
     if clock_hz <= 0 or target_token_per_s <= 0 or cpu_tail_cycles < 0 or uart_baud <= 0 or text_bytes_per_token < 0:
         raise ValueError('invalid clock, target or CPU/UART configuration')
-    median = CostModel(observations, group_cycles=group_cycles, direct_cycles=direct_cycles)
+    median = CostModel(observations, group_cycles=group_cycles, direct_cycles=direct_cycles,
+                       calibration_group_cycles=calibration_group_cycles)
     fixed_tasks = build_tasks(document, median)
     order = list(range(len(fixed_tasks)))
     search = None
@@ -314,11 +315,14 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
     arithmetic = arithmetic_roofline(expanded)
     uart_cycles = ceil(text_bytes_per_token*10*clock_hz/uart_baud)
     reports = {}
+    original_reports = {}
     coverage = {}
     prototype, graph = None, None
+    original_expanded = expand_context(document, context_tokens) if order != list(range(len(order))) else None
+    original_prototype, original_graph = None, None
     for bound in ('low', 'median', 'high'):
         model = CostModel(observations, bound=bound, group_cycles=group_cycles,
-                          direct_cycles=direct_cycles)
+                          direct_cycles=direct_cycles, calibration_group_cycles=calibration_group_cycles)
         if prototype is None:
             tasks = build_tasks(expanded, model)
             prototype = tasks
@@ -342,6 +346,26 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
         report['useful_ddr_payload_fraction'] = (traffic['read_bytes']+traffic['write_bytes'])/(
             ddr_bytes_per_cycle*report['estimated_cycles'])
         reports[bound] = report
+        if original_expanded is not None:
+            original_model = CostModel(observations, bound=bound, group_cycles=group_cycles,
+                                       direct_cycles=direct_cycles, calibration_group_cycles=calibration_group_cycles)
+            if original_prototype is None:
+                original_tasks = build_tasks(original_expanded, original_model)
+                original_prototype = original_tasks
+                original_graph = dependency_graph(original_tasks)
+            else:
+                original_tasks = [replace(t, cycles=original_model.duration(op, document.get('tensors', {})))
+                    for t, op in zip(original_prototype, original_expanded['operations'])]
+            original_result = simulate_window(original_tasks, window=window, issue_cycles=issue_cycles,
+                                               _graph=original_graph)
+            original_result.pop('intervals')
+            original_result['engine_graph_cycles'] = original_result['estimated_cycles']
+            original_result['estimated_cycles'] = max(original_result['estimated_cycles'],
+                traffic['estimated_cycles'])+cpu_tail_cycles+uart_cycles
+            original_result['estimated_token_per_s'] = clock_hz/original_result['estimated_cycles']
+            original_reports[bound] = original_result
+        else:
+            original_reports[bound] = dict(report)
         if bound == 'median':
             breakdown = defaultdict(lambda: dict(tasks=0, cycles=0))
             for op, task in zip(expanded['operations'], tasks):
@@ -359,7 +383,11 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
     target_cycles = int(clock_hz/target_token_per_s)
     report = dict(schema='transformer_npu.schedule_screen.v1', context_tokens=context_tokens,
                   clock_hz=clock_hz, window=window, issue_cycles=issue_cycles,
-                  group_service_cycles=group_cycles, bounds=reports, coverage=coverage,
+                  group_service_cycles=group_cycles, calibration_group_service_cycles=calibration_group_cycles,
+                  bounds=reports, coverage=coverage,
+                  current_program_bounds=original_reports,
+                  scheduling_cycle_saving={b:original_reports[b]['estimated_cycles']-reports[b]['estimated_cycles']
+                                           for b in reports},
                   ddr_traffic_lower_bound=traffic,
                   arithmetic_roofline=arithmetic,
                   parallelism_budget=dict(engine_serial_floor_cycles=engine_floor,
@@ -373,7 +401,7 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
                   output_assumptions=dict(cpu_tail_cycles=cpu_tail_cycles,
                       text_bytes_per_token=text_bytes_per_token, uart_baud=uart_baud,
                       uart_tail_cycles=uart_cycles, calibrated=False),
-                  hardware_projection=group_cycles != 55,
+                  hardware_projection=group_cycles != calibration_group_cycles,
                   event_contract_audit=audit,
                   target_token_per_s=target_token_per_s,
                   target_cycle_budget=int(clock_hz/target_token_per_s),
@@ -385,7 +413,7 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
                          'Missing cost shapes use explicit analytical costs and a wider uncertainty band.',
                          'Ordered/stateful/unknown-footprint operations remain cuts.',
                          'Bank contention is not re-simulated; CPU/UART tail uses explicit assumptions.',
-                         'A lower group service than 55 is an unimplemented hardware scenario.',
+                         'A group service different from the calibration reference is an unimplemented hardware scenario.',
                          'Only explicit graph dependencies and proven non-conflicting memory can be reordered.'])
     if search is not None:
         for item in ('baseline', 'optimized'):

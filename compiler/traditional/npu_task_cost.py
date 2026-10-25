@@ -175,12 +175,13 @@ def parse_dma_segment_trace(text):
 
 class CostModel:
     def __init__(self, observations=None, *, bound='median', group_cycles=55,
-                 direct_cycles=None):
-        if bound not in ('low', 'median', 'high') or group_cycles < 36:
+                 direct_cycles=None, calibration_group_cycles=55):
+        if bound not in ('low', 'median', 'high') or group_cycles < 36 or calibration_group_cycles < 36:
             raise ValueError('invalid cost model bound or W4 group service')
         self.observations = observations or {}
         self.bound = bound
         self.group_cycles = group_cycles
+        self.calibration_group_cycles = calibration_group_cycles
         self.direct_cycles = direct_cycles or {}
         self.coverage = defaultdict(int)
         self.unprofiled = defaultdict(int)
@@ -191,9 +192,9 @@ class CostModel:
         if values:
             self.coverage['measured_shape_tasks'] += 1
             cost = ceil({'low': min, 'median': median, 'high': max}[self.bound](values))
-            if key[0] == 'mqr' and key[6] == 1 and self.group_cycles != 55:
+            if key[0] == 'mqr' and key[6] == 1 and self.group_cycles != self.calibration_group_cycles:
                 self.coverage['projected_service_tasks'] += 1
-                cost += key[1]*ceil(key[3]/128)*(self.group_cycles-55)
+                cost += key[1]*ceil(key[3]/128)*(self.group_cycles-self.calibration_group_cycles)
             return max(1, cost)
         self.coverage['analytical_tasks'] += 1
         self.unprofiled[str(key)] += 1

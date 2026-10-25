@@ -97,6 +97,8 @@ descriptor 和 CPU 总线流量，不能代替完整 DDR 模型。
 近似，分块越细时越需要补充 sequencer 微测试。
 
 重排搜索比较关键路径、Matrix、Complex、DMA 四种优先顺序，再用相同的八槽模型评分。
+`current_program_bounds` 保留相同实际历史下的原程序估计，`bounds` 是搜索候选估计；
+`scheduling_cycle_saving` 才是只由重排产生的收益，不能把分块/硬件成本变化混算进去。
 没有改善则保留原序。**估计器推导的内存边不等于硬件已有事件等待**：导出候选 IR 前还要
 审计这些边是否已由显式事件/ordered 合同覆盖。覆盖不足时只保存分析报告，拒绝输出可部署
 候选。它不能靠拓扑排序悄悄补上硬件根本没有实现的等待，也不自动移除 ordered 标志。
@@ -136,7 +138,9 @@ make npu-token-estimate \
 报告包含 `analysis_wall_seconds`，便于直接比较筛选耗时；流程不重新组装全部描述符，也不
 物化模型权重。完整 IR 的组装及字节等价性只需在修改模型导出合同后单独验证。
 
-`--group-service-cycles` 小于当前 55 周期基准时，仅表示尚未实现的硬件供给情景。
+成本表记录 `group_service_reference_cycles`。旧信用版本为 55，末拍预读版本为 54；默认
+使用表中基准，已有实测收益不再重复从 ACCUM 周期扣除。
+`--group-service-cycles` 不等于该表基准时，仅表示尚未实现的硬件供给情景。
 报告会标记 `hardware_projection=true`；不能通过降低这个参数宣称 RTL 已经达到目标。
 筛选保留的方案还必须通过真实数据微测试、编译事件合同、完整模型文本输出以及同约束
 setup/hold 和布线检查。实验结果与证据路径集中记录在 `docs/logs/`，本设计说明不作为

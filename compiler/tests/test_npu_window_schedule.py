@@ -82,6 +82,8 @@ class WindowScheduleTests(unittest.TestCase):
         self.assertTrue(report['graph_estimate_meets_target'])
         self.assertFalse(report['hardware_target_verified'])
         self.assertFalse(report['measured_shape_coverage_complete'])
+        self.assertEqual(report['current_program_bounds']['median']['estimated_cycles'],
+                         report['bounds']['median']['estimated_cycles'])
         self.assertEqual(d, output)
 
     def test_loop_expansion_preserves_fixed_program_and_actual_tail(self):
@@ -109,6 +111,10 @@ class WindowScheduleTests(unittest.TestCase):
         self.assertEqual(sampled.duration(op, {}), 232)
         self.assertEqual(CostModel().duration(op, {}), 231)
         self.assertEqual(sampled.coverage['measured_shape_tasks'], 1)
+        latest = CostModel({key: [228]}, group_cycles=54, calibration_group_cycles=54)
+        self.assertEqual(latest.duration(op, {}), 228)  # Do not subtract the already measured gain twice.
+        projected = CostModel({key: [228]}, group_cycles=53, calibration_group_cycles=54)
+        self.assertEqual(projected.duration(op, {}), 226)
 
     def test_patch_and_target_stay_adjacent(self):
         ops = [dict(name='patch', engine='control', opcode='CONTEXT_PATCH'),
