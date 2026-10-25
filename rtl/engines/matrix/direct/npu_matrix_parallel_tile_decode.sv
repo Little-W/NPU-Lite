@@ -15,15 +15,26 @@ module npu_matrix_parallel_tile_decode (
   wire w4=a==NPU_DTYPE_INT8 && b==NPU_DTYPE_INT4;
   wire compact_a=desc_i[736+8],compact_c=desc_i[736+9];
   wire [1:0] row_shift=compact_a ? (w4 ? 2'd3 : a==NPU_DTYPE_INT8 ? 2'd2 : 2'd1) : 2'd3;
-  wire [31:0] groups=w4 ? (k+7)>>3 : a==NPU_DTYPE_INT8 ? (k+3)>>2 : k;
-  wire [31:0] row_bytes=m<<row_shift;
-  wire [31:0] compact_stride=(row_bytes+7)&32'hfffffff8;
-  wire [31:0] stride=compact_a ? compact_stride : 32'd128;
-  wire [31:0] a_beats=(row_bytes+31)>>5;
-  wire [31:0] b_stride=a==NPU_DTYPE_INT16 ? 32'd32 : 32'd64;
+  // 合法形状已限制 M<=16、K<=4864；先在自然位宽计算，避免32位加法链
+  // 进入任务入口CE。原始32位形状仍参与末端边界校验，不能截位接受非法任务。
+  wire [13:0] k_round4={1'b0,k[12:0]}+14'd7;
+  wire [13:0] k_round8={1'b0,k[12:0]}+14'd3;
+  wire [12:0] groups=w4 ? k_round4[13:3] : a==NPU_DTYPE_INT8 ? k_round8[13:2] : k[12:0];
+  wire [8:0] row_bytes={4'd0,m[4:0]}<<row_shift;
+  wire [8:0] compact_stride=(row_bytes+9'd7)&9'h1f8;
+  wire [8:0] stride=compact_a ? compact_stride : 9'd128;
+  wire [8:0] a_beats=(row_bytes+9'd31)>>5;
   wire [31:0] c_bytes=compact_c ? 32'd64 : 32'd1024;
-  wire [21:0] compact_tile_bytes=groups[12:0]*stride[8:0];
-  wire [21:0] a_span=22'(groups[12:0]-13'd1)*22'(stride[8:0])+22'(a_beats[2:0]<<5);
+  // stride始终为8的倍数。六项门控移位树复用同一跨度乘积，避免DSP级联；
+  // (groups-1)*stride = groups*stride-stride，只对合法groups>=1生效。
+  wire [21:0] span0=(stride[3] ? {6'd0,groups,3'd0} : 22'd0)+
+                       (stride[4] ? {5'd0,groups,4'd0} : 22'd0);
+  wire [21:0] span1=(stride[5] ? {4'd0,groups,5'd0} : 22'd0)+
+                       (stride[6] ? {3'd0,groups,6'd0} : 22'd0);
+  wire [21:0] span2=(stride[7] ? {2'd0,groups,7'd0} : 22'd0)+
+                       (stride[8] ? {1'd0,groups,8'd0} : 22'd0);
+  wire [21:0] compact_tile_bytes=(span0+span1)+span2;
+  wire [21:0] a_span=compact_tile_bytes-{13'd0,stride}+{14'd0,a_beats[2:0],5'd0};
   wire [21:0] a_end={1'b0,desc_i[64+:21]}+a_span;
   wire [21:0] b_span={9'd0,groups[12:0]}<<(a==NPU_DTYPE_INT16 ? 5 : 6);
   wire [21:0] b_end={1'b0,desc_i[128+:21]}+b_span;
@@ -44,9 +55,10 @@ module npu_matrix_parallel_tile_decode (
     expected[736+:32]=32'h80 | (desc_i[742] ? 32'h40 : 0) | (compact_a ? 32'h100 : 0) | (compact_c ? 32'h200 : 0);
     // 原生前端的0x60是整个A tile跨度；旧手写compact任务也使用过单K组跨度。
     // 单tile内的实际K步长由M/dtype推导，两种旧入口均不改变数据布局。
-    expected[768+:32]=compact_a ? (desc_i[768+:32]==stride ? stride :
-        {10'd0,compact_tile_bytes}) : groups<<7;
-    expected[800+:32]=groups*b_stride;expected[832+:32]=c_bytes;
+    expected[768+:32]=compact_a ? (desc_i[768+:32]=={23'd0,stride} ? {23'd0,stride} :
+        {10'd0,compact_tile_bytes}) : {12'd0,groups,7'd0};
+    expected[800+:32]=a==NPU_DTYPE_INT16 ? {14'd0,groups,5'd0} : {13'd0,groups,6'd0};
+    expected[832+:32]=c_bytes;
   end
   assign eligible_o=!result_only_i && opcode_i==NPU_MATRIX_DIRECT_GEMM && desc_i==expected &&
       (w4 || (!w4_only_i && a==b && (a==NPU_DTYPE_INT8 || a==NPU_DTYPE_INT16))) &&

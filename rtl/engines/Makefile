@@ -1092,6 +1092,14 @@ dma-l1-convert-banked:
 		../memory/npu_l1buf.sv tb/tb_npu_dma_l1_convert_banked.sv
 	$(OBJ_ROOT)/dma-l1-convert-banked/Vtb_npu_dma_l1_convert_banked
 
+.PHONY: matrix-tile-decode
+matrix-tile-decode:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_tile_decode_equivalence \
+		--Mdir $(OBJ_ROOT)/matrix-tile-decode ../npu_rtl_pkg.sv $(PKG) \
+		matrix/direct/npu_matrix_parallel_tile_decode.sv tb/tb_npu_matrix_tile_decode.sv
+	$(OBJ_ROOT)/matrix-tile-decode/Vtb_tile_decode_equivalence
+
 .PHONY: dma-l1-convert-admission
 dma-l1-convert-admission:
 	mkdir -p $(OBJ_ROOT)
