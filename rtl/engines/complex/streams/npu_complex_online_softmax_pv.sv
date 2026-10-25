@@ -205,14 +205,15 @@ module npu_complex_online_softmax_pv #(
   wire sum_start=PIPELINE_SCORE_ROWS && PREFETCH_VALUE_DURING_VECTOR && next_row_eligible &&
       (state_q==ST_VEC_MUL_PRIME || row_prepare_q);
   wire vector_launch=state_q==ST_VALUE_WAIT &&
-      (value_stage_q==VALUE_DONE || (value_stream_done && value_stream_status==0)) &&
+      value_stage_q==VALUE_DONE &&
       (!sum_active || sum_ready) &&
       (PIPELINE_SCORE_ROWS || vector_pending_q==0);
   // 完整V行和sum就绪后预读下一行；旧分子未退休时由RAW旁路阻止实际发射。
-  // reader DONE可能与末beat转换提交重叠，但有序行的slot0早已写入。
+  // 使用已有的行完成寄存状态，不把L1响应ready/转换提交的组合逻辑
+  // 串入下一行分子BRAM地址。最多多等一个边界拍，行内FMA仍可逐拍发射。
   wire row_handoff=CONTINUOUS_SCORE_ROWS && PIPELINE_SCORE_ROWS &&
       vec_issue_fire && vector_issue_count_q==GROUPS-1 && next_row_eligible && sum_ready &&
-      (value_stage_q==VALUE_DONE || (value_stream_done && value_stream_status==0));
+      value_stage_q==VALUE_DONE;
   // launch/handoff要求sum为空闲或READY，task_start时主状态为IDLE且禁止请求。
   // 因而clear与REQUEST互斥，不能让V响应ready绕经clear污染math操作码/准入反馈。
   npu_complex_pv_sum_prepare #(.CLEAR_EXCLUDES_REQUEST(1'b1)) u_next_sum(

@@ -1,5 +1,13 @@
 # NPU 功能优化日志
 
+## 2026-10-26：Matrix 连续半组与 Complex 行完成寄存边界
+
+Matrix 在末拍 B 返回时预读前半，真实 L1 单组 55→54 周期，仍保持两拍全部 PE 连续发射；
+操作数 stream 与完整 Matrix group-requant 回归通过。Complex 使用已有 VALUE_DONE 寄存
+边界切断 PV 行换接的组合反馈，数值/吞吐回归通过，128-row UPDATE 最大增加两拍。
+新 Matrix/Complex OOC 并行运行，尚未宣称时序通过。详见
+[流水边界验证](Matrix与Complex流水边界验证_20261026.md)。
+
 ## 2026-10-26：短程性能估计与 L1 分段读写并行
 
 增加远端 `make npu-token-estimate`，以真实 IR、有限调度窗口、短程 SoC 服务样本比较分块

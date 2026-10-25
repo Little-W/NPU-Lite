@@ -28,8 +28,13 @@ module npu_matrix_parallel_group_buffer (
   logic fifo_ready,fifo_valid;
   logic [1:0] reserved_q;
   wire consume=fifo_valid && packet_ready_i && !clear_i;
+  // 每个bank的偶/奇chunk分别服务K的前/后半。前半就绪即可进入PE流水，
+  // 可与后半最后一拍B写入重叠；读写落在不同half地址，不覆盖已发出的操作数。
+  wire half_loaded=(&a_valid_q[packet_context_i]) &&
+      ((b_valid_q[packet_context_i] & (packet_half_i ? 16'haaaa : 16'h5555)) ==
+                                   (packet_half_i ? 16'haaaa : 16'h5555));
   // 消费和新RAM读可同拍；信用涵盖RAM读寄存与FIFO，载荷容量仍保持两项。
-  assign packet_ready_o=!clear_i && (reserved_q<2 || consume) && loaded_o[packet_context_i] &&
+  assign packet_ready_o=!clear_i && (reserved_q<2 || consume) && half_loaded &&
       !(load_valid_i && !load_weights_i && load_index_i==0 && load_context_i==packet_context_i);
   assign packet_o={fifo_valid && !clear_i,head[$bits(parallel_step_t)-2:0]};
   for(genvar context_index=0;context_index<2;context_index++)

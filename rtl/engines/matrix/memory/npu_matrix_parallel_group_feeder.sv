@@ -34,6 +34,10 @@ module npu_matrix_parallel_group_feeder (
   wire start=task_valid_i && task_ready_o;
   wire issue=mem_req_valid_o && mem_req_ready_i;
   wire receive=mem_rsp_valid_i && mem_rsp_ready_o;
+  // 最后一拍B正在成功退休时，前半已经完整，可提前启动同步RAM读；
+  // 不再提前到倒数第二拍，否则两半包之间会出现气泡，破坏PE连续两拍计算。
+  wire packet_request=(state_q==PACKET || (state_q==READ && received_q==35 && receive &&
+      mem_rsp_status_i==0)) && !stop_q;
   wire [21:0] a_end={1'b0,a_base_i}+22'd128;
   wire [21:0] b_end={1'b0,b_base_i}+22'd1024;
   wire bad_a=a_base_i[2:0]!=0 || a_end>22'h200000;
@@ -84,7 +88,7 @@ module npu_matrix_parallel_group_feeder (
     .load_weights_i(received_q>=4),.load_context_i(1'b0),
     .load_index_i(received_q<4 ? received_q[4:0] : 5'(received_q-6'd4)),
     .load_data_i(mem_rsp_data_i),.loaded_o(buffer_loaded),
-    .packet_valid_i(state_q==PACKET),.packet_ready_o(buffer_ready),
+    .packet_valid_i(packet_request),.packet_ready_o(buffer_ready),
     .packet_context_i(1'b0),.packet_half_i(half_q),.packet_tag_i(tag_q),
     .packet_columns_i(16'hffff>>(16-columns_q)),
     .packet_o(array_o),.packet_ready_i(array_ready_i));
@@ -124,7 +128,9 @@ module npu_matrix_parallel_group_feeder (
           fault_q<={27'd0,response_addr};state_q<=DRAIN;
         end else if(!stop_q && received_q==35)state_q<=PACKET;
       end
-      if(state_q==PACKET && buffer_ready)begin
+      // 前半操作数与后半B的装载重叠。第二半仍由buffer的逐half有效位准入，
+      // 错误保持原DRAIN流程，下一次任务clear会取消未完成的半组累加。
+      if(packet_request && buffer_ready)begin
         half_q<=1;
         if(half_q)state_q<=COMPUTE;
       end
