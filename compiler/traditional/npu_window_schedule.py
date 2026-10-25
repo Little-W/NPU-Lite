@@ -1,0 +1,236 @@
+"""Bounded-window scheduling model and conservative independent-task reordering.
+
+This model is not a cycle simulator. Durations must include engine service,
+not just arithmetic. Memory conflicts and stateful/ordered barriers stay intact.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from bisect import bisect_right
+import heapq
+from typing import Sequence
+
+
+@dataclass(frozen=True)
+class ScheduleTask:
+    name: str
+    engine: str
+    cycles: int
+    dependencies: tuple[str, ...] = ()
+    reads: tuple[tuple[str, int, int], ...] = ()
+    writes: tuple[tuple[str, int, int], ...] = ()
+    barrier: bool = False
+
+
+class _Frontier:
+    """Disjoint address intervals containing the last access on one engine."""
+    def __init__(self):
+        self.spaces = {}
+
+    def query(self, region):
+        space, lo, hi = region
+        segments = self.spaces.get(space, [])
+        first = max(0, bisect_right(segments, (lo, float('inf'), float('inf')))-1)
+        latest = None
+        for a, b, task in segments[first:]:
+            if a >= hi:
+                break
+            if b > lo:
+                latest = task if latest is None else max(latest, task)
+        # The frontier belongs to one serial engine: its newest overlapping
+        # access transitively orders all older accesses, including split ranges.
+        return set() if latest is None else {latest}
+
+    def update(self, region, task):
+        space, lo, hi = region
+        if hi <= lo:
+            return
+        segments = self.spaces.setdefault(space, [])
+        first = max(0, bisect_right(segments, (lo, float('inf'), float('inf')))-1)
+        while first < len(segments) and segments[first][1] <= lo:
+            first += 1
+        end = first
+        insert = []
+        while end < len(segments) and segments[end][0] < hi:
+            a, b, old = segments[end]
+            if a < lo:
+                insert.append((a, lo, old))
+            if b > hi:
+                insert.append((hi, b, old))
+            end += 1
+        insert.append((lo, hi, task))
+        segments[first:end] = sorted(insert)
+
+
+def dependency_graph(tasks: Sequence[ScheduleTask]) -> list[set[int]]:
+    """Preserve explicit events, engine order, RAW/WAR/WAW and global cuts.
+
+    Control/ordered tasks split epochs. Reordering never removes a wait,
+    changes a signal event, or changes the number of records in a loop body.
+    """
+    names = {t.name: i for i, t in enumerate(tasks)}
+    if len(names) != len(tasks):
+        raise ValueError('duplicate task names')
+    deps = [set() for _ in tasks]
+    previous_cut = None
+    engine_tail = {}
+    read_frontiers, write_frontiers = {}, {}
+    for i, task in enumerate(tasks):
+        if task.cycles < 1:
+            raise ValueError('task cycles must be positive')
+        for name in task.dependencies:
+            if name not in names or names[name] >= i:
+                raise ValueError(f'{task.name}: missing or future dependency {name}')
+            deps[i].add(names[name])
+        if previous_cut is not None:
+            deps[i].add(previous_cut)
+        if task.engine in engine_tail:
+            deps[i].add(engine_tail[task.engine])
+        engine_tail[task.engine] = i
+        if task.barrier:
+            deps[i].update(j for j in engine_tail.values() if j != i)
+            previous_cut = i
+            read_frontiers.clear()
+            write_frontiers.clear()
+        else:
+            for engine in write_frontiers.keys() | read_frontiers.keys():
+                if engine == task.engine:
+                    continue  # Same-engine predecessor already orders all accesses.
+                writers = write_frontiers.get(engine, _Frontier())
+                readers = read_frontiers.get(engine, _Frontier())
+                for region in task.reads:
+                    deps[i].update(writers.query(region))
+                for region in task.writes:
+                    deps[i].update(writers.query(region))
+                    deps[i].update(readers.query(region))
+            for regions, frontiers in ((task.reads, read_frontiers), (task.writes, write_frontiers)):
+                frontier = frontiers.setdefault(task.engine, _Frontier())
+                for region in regions:
+                    frontier.update(region, i)
+    return deps
+
+
+def simulate_window(tasks: Sequence[ScheduleTask], *, window: int = 8,
+                    issue_cycles: int = 4, dispatch_cycles: int = 1,
+                    _graph=None) -> dict:
+    """Finite admission, single engine per type, oldest-ready dispatch.
+
+    Completed tasks retire in program order (conservative slot lifetime).
+    Service times may already include memory stalls; bank arbitration is not
+    re-simulated. No unbounded-lookahead speed is presented as RTL throughput.
+    """
+    if window < 1 or issue_cycles < 1 or dispatch_cycles < 0:
+        raise ValueError('invalid window or frontend timing')
+    deps = dependency_graph(tasks) if _graph is None else _graph
+    finish = [None] * len(tasks)
+    intervals = [None] * len(tasks)
+    running = []
+    resource_free = {}
+    admitted = retired = completed = tick = next_issue = 0
+    while completed < len(tasks):
+        while running and running[0][0] <= tick:
+            end, i = heapq.heappop(running)
+            finish[i] = end
+            completed += 1
+        while retired < admitted and finish[retired] is not None:
+            retired += 1
+        if admitted < len(tasks) and admitted-retired < window and next_issue <= tick:
+            admitted += 1
+            next_issue = tick + issue_cycles
+        for i in range(retired, admitted):
+            task = tasks[i]
+            if intervals[i] is not None or resource_free.get(task.engine, 0) > tick:
+                continue
+            if not all(finish[j] is not None for j in deps[i]):
+                continue
+            start = tick + dispatch_cycles
+            end = start + task.cycles
+            intervals[i] = (start, end)
+            resource_free[task.engine] = end
+            heapq.heappush(running, (end, i))
+        events = [running[0][0]] if running else []
+        if admitted < len(tasks) and admitted-retired < window:
+            events.append(max(tick+1, next_issue))
+        if not events:
+            if completed == len(tasks):
+                break
+            raise ValueError('bounded scheduler deadlock')
+        tick = min(events)
+    by_engine = {}
+    for task, interval in zip(tasks, intervals):
+        by_engine.setdefault(task.engine, []).append(interval)
+    matrix = by_engine.get('matrix', [])
+    complex_ = by_engine.get('complex', [])
+    # Each resource is serial, so a linear merge measures the union intersection.
+    i = j = overlap = 0
+    while i < len(matrix) and j < len(complex_):
+        a, b = matrix[i], complex_[j]
+        overlap += max(0, min(a[1], b[1])-max(a[0], b[0]))
+        if a[1] <= b[1]:
+            i += 1
+        else:
+            j += 1
+    total = max((x[1] for x in intervals), default=0)
+    return dict(estimated_cycles=total, matrix_complex_overlap_cycles=overlap,
+                engine_service_cycles={k: sum(b-a for a, b in v)
+                                       for k, v in by_engine.items()},
+                intervals=intervals, is_measurement=False,
+                window=window, issue_cycles=issue_cycles,
+                dispatch_cycles=dispatch_cycles)
+
+
+def reorder_independent(tasks: Sequence[ScheduleTask], *, priority='critical', _graph=None) -> list[int]:
+    """List scheduling with a proof graph; move only independent cross-engine tasks."""
+    deps = dependency_graph(tasks) if _graph is None else _graph
+    successors = [[] for _ in tasks]
+    counts = [len(x) for x in deps]
+    for i, parents in enumerate(deps):
+        for j in parents:
+            successors[j].append(i)
+    critical = [t.cycles for t in tasks]
+    for i in reversed(range(len(tasks))):
+        critical[i] += max((critical[j] for j in successors[i]), default=0)
+    ready = {i for i, count in enumerate(counts) if count == 0}
+    order, ends, free = [], {}, {}
+    while ready:
+        def rank(i):
+            start = max(free.get(tasks[i].engine, 0),
+                        max((ends[j] for j in deps[i]), default=0))
+            prefer = -critical[i] if priority == 'critical' else (
+                0 if tasks[i].engine == priority else 1)
+            return start, prefer, i
+        i = min(ready, key=rank)
+        ready.remove(i)
+        start = rank(i)[0]
+        ends[i] = start + tasks[i].cycles
+        free[tasks[i].engine] = ends[i]
+        order.append(i)
+        for j in successors[i]:
+            counts[j] -= 1
+            if counts[j] == 0:
+                ready.add(j)
+    if len(order) != len(tasks):
+        raise ValueError('cyclic task graph')
+    # Stronger than an engine-only ordering: every original conflict/cut/event survives.
+    positions = {old: new for new, old in enumerate(order)}
+    if any(positions[j] >= positions[i] for i, parents in enumerate(deps) for j in parents):
+        raise AssertionError('scheduler changed a dependency')
+    return order
+
+
+def optimize_window(tasks: Sequence[ScheduleTask], **kwargs) -> tuple[list[int], dict]:
+    """Score candidates with the bounded model; keep the original on ties/regression."""
+    graph = dependency_graph(tasks)
+    baseline = simulate_window(tasks, _graph=graph, **kwargs)
+    best_order = list(range(len(tasks)))
+    best = baseline
+    trials = []
+    for priority in ('critical', 'matrix', 'complex', 'dma'):
+        order = reorder_independent(tasks, priority=priority, _graph=graph)
+        positions = {old: new for new, old in enumerate(order)}
+        remapped = [{positions[parent] for parent in graph[i]} for i in order]
+        result = simulate_window([tasks[i] for i in order], _graph=remapped, **kwargs)
+        trials.append(dict(priority=priority, estimated_cycles=result['estimated_cycles']))
+        if result['estimated_cycles'] < best['estimated_cycles']:
+            best_order, best = order, result
+    return best_order, dict(baseline=baseline, optimized=best, trials=trials)

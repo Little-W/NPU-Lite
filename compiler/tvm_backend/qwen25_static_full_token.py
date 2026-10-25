@@ -26,6 +26,7 @@ import numpy as np
 from safetensors import safe_open
 
 from compiler.traditional import integer_requant, npu_assembler
+from compiler.traditional.npu_memory_contract import attach_static_activation_table
 from compiler.tvm_backend.awq_w4a8_lowering import (
     MQR4_V3_ENTRY_BYTES,
     build_mqr4_v2_tiled_document,
@@ -3297,6 +3298,18 @@ def _overlap_mqr4_gate_glue_with_up(
     ]
     if not gate_ops or not up_ops or not silu_ops or not swiglu_ops:
         return False
+
+    # 静态参数镜像已将QLT1指针绑定到FFN LUT。将间接读取范围交给通用
+    # 调度器，避免把未知LUT访存错误地当作全引擎屏障；不改任何数值字段。
+    for operation in silu_ops:
+        common = operation.get('fields', {}).get('common', {})
+        params = common.get('quant_params')
+        source, output = common.get('src0'), common.get('dst')
+        if (isinstance(params, dict) and isinstance(source, dict) and isinstance(output, dict)
+                and source.get('dtype') == output.get('dtype') == 'int8'
+                and params.get('addr') == vertical.WIDE_FFN_PARAMS_L1+2*64):
+            attach_static_activation_table(operation,
+                table_address=vertical.WIDE_FFN_PARAMS_L1+vertical.FFN_SILU_LUT_OFFSET)
 
     def suffix(operation: Mapping[str, Any], prefix: str) -> str:
         return str(operation["name"])[len(prefix):]

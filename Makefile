@@ -1026,3 +1026,5 @@ clean:
 		"$(QWEN3_CHAT_RTL_SIMV)"
 	rm -rf "$(QWEN3_CHAT_RTL_SIMV).daidir" \
 		"$(PROJECT_ROOT)/.work/qwen3_int8/rtl_sim_gen"
+
+include compiler/performance.mk

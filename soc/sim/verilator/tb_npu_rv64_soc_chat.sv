@@ -1,6 +1,9 @@
 `ifdef NPU_MATRIX_PE_TELEMETRY
 `include "soc/sim/verilator/npu_matrix_pe_activity_monitor.sv"
 `endif
+`ifdef NPU_TASK_COST_TELEMETRY
+`include "soc/sim/verilator/npu_task_cost_monitor.sv"
+`endif
 `timescale 1ns/1ps
 
 module tb_npu_rv64_soc_chat #(
@@ -146,6 +149,16 @@ module tb_npu_rv64_soc_chat #(
         .w4_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_config_w4a8),
         .w6_i(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_config_w6a8)
       );
+    end
+`endif
+`ifdef NPU_TASK_COST_TELEMETRY
+    for(genvar monitor_index=0;monitor_index<4;monitor_index++)begin:g_task_cost
+      localparam integer ENGINE_ID=monitor_index+1;
+      npu_task_cost_monitor #(.ENGINE(ENGINE_ID)) u_monitor(
+        .clk_i,.reset_n(reset_n_i),.task_i(u_dut.u_npu.engine_task_req[monitor_index]),
+        .task_ready_i(u_dut.u_npu.engine_task_ready[monitor_index]),
+        .done_i(u_dut.u_npu.engine_task_done[monitor_index]),
+        .done_ready_i(u_dut.u_npu.engine_done_ready[monitor_index]));
     end
 `endif
     logic dma_active_q;
