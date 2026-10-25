@@ -7949,3 +7949,18 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
   同名前缀`.sim.log`，合同及SHA为`.manifest.json`。完整答案、token/s尚未产生。
 - 两个新增小数据通路的VU13P/5ns/0.2ns不确定度/1ns输入输出预算OOC在远端执行，报告
   `/tmp/npu_parallel_supply_20261025/ooc/`。不以局部功能通过代替全Matrix或SoC的post-route时序。
+
+### 2026-10-25：提交闭包回归与四路缩放局部物理检查
+
+- 将实际Git提交的RTL独立导出到远端`staged_src`，运行128PE真实Matrix、四路126组对照、
+  tile扫描37项对照均通过；增加L1背压及最后一列响应故障测试也通过。编译器提交闭包27项
+  回归通过。当前工作区其他未提交内容没有被整份混入本次提交。
+- 四路ACCUM模块独立post-route：XCVU13P、5ns、0.2ns不确定度及1ns输入输出预算下，
+  setup WNS **+1.177ns**、hold WHS **+0.009ns**、TNS/THS为0；4,118 LUT、3,591 FF、
+  20 DSP、192 LUT作小型8项标签FIFO，未引入大型LUTRAM。面积是模块总量，不是相对原单路
+  的增量；lane0外接共享乘法器，不能将该局部结果视作完整group控制器或全Matrix验收。
+  tile扫描模块的第二个独立OOC仍在执行，完整SoC时序也未据此宣称通过。
+- 补齐原Matrix OOC显式源文件列表，新增可复用入口
+  `soc/vivado/run_group_requant_pipeline_ooc.tcl`，记录工具、器件、约束与源码SHA；没有降低
+  目标频率或设置功能false path。真实报告在远端`/tmp/npu_parallel_supply_20261025/ooc/`，
+  小报告同步到本地`.work/logs/parallel_supply_20261025/ooc/`。

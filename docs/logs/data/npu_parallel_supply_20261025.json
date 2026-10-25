@@ -21,7 +21,8 @@
     ],
     "compiler_tests": 36,
     "pipeline_analyzer_tests": 4,
-    "compiler_staged_closure_tests": 27
+    "compiler_staged_closure_tests": 27,
+    "rtl_staged_closure": true
   },
   "full_chat_baseline": {
     "schema": "transformer_npu.pipeline_utilization.v1",
@@ -443,5 +444,20 @@
       "cycle_reduction_fraction": 0.01686997145081759
     }
   },
-  "note": "SoC fragment cycles include the same firmware command execution interval. Full-chat token/s and semantic acceptance not measured by these fragments."
+  "note": "SoC fragment cycles include the same firmware command execution interval. Full-chat token/s and semantic acceptance not measured by these fragments.",
+  "ooc": {
+    "scope": "parallel ACCUM module only; lane0 scale multiplier external/shared; not full Matrix/SoC",
+    "part": "xcvu13p-fhgb2104-2-i",
+    "period_ns": 5.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "post_route_wns_ns": 1.177,
+    "post_route_whs_ns": 0.009,
+    "luts": 4118,
+    "ffs": 3591,
+    "dsps": 20,
+    "small_fifo_lutram_luts": 192,
+    "timing_report_sha256": "f9f1edc26f5494c378cb01efdb58520dc862feaa323fff6e867ad34ca11a4760"
+  }
 }

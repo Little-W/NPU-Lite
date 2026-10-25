@@ -52,6 +52,8 @@ set sources [list \
   $root/rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv \
   $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
   $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
+  $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
+  $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_tile_max_pipeline.sv \
   $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv \
   $root/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack.sv \
   $root/rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_profile_decode.sv \
