@@ -28,6 +28,13 @@
       "hold_whs_ns": 0.059,
       "lut": 719,
       "ff": 201
+    },
+    "candidate16": {
+      "setup_wns_ns": 0.125,
+      "setup_tns_ns": 0.0,
+      "hold_whs_ns": 0.086,
+      "lut": 1472,
+      "ff": 778
     }
   },
   "source_sha256": {

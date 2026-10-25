@@ -70,8 +70,11 @@ module npu_matrix_parallel_group_feeder (
   assign done_status_o=status_q;
   assign done_fault_addr_o=fault_q;
   assign done_progress_o=status_q==NPU_STATUS_SUCCESS ? {59'd0,columns_q} : 64'd0;
+  // L1响应为已注册事务；同拍返回一项时可立即复用信用，容量仍为八项。
+  // 请求被反压后，returned信用已在pending中扣除，地址/valid仍保持至接受。
+  // 错误响应也须退休；stop/held继续负责停止新事务并排空已公布的请求。
   assign mem_req_valid_o=(state_q==READ || state_q==DRAIN) && issued_q<36 &&
-      pending_q<8 && (!stop_q || held_q);
+      (pending_q<8 || receive) && (!stop_q || held_q);
   assign mem_req_addr_o=issued_q<4 ? a_base_q+({15'd0,issued_q}<<5) :
       b_base_q+({15'd0,issued_q-6'd4}<<5);
   assign mem_rsp_ready_o=(state_q==READ || state_q==DRAIN) && pending_q!=0;

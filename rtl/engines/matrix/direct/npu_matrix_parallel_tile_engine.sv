@@ -74,8 +74,9 @@ module npu_matrix_parallel_tile_engine (
   assign done_valid_o=state_q==DONE;assign done_status_o=status_q;
   assign done_fault_o=fault_q;
   assign done_progress_o=status_q==NPU_STATUS_SUCCESS ? 64'(rows_q)*64'(columns_q) : 64'd0;
+  // 已注册L1响应当拍归还一项读信用，八项容量不变；A/B均保持原顺序及错误排空。
   assign mem_req_valid_o=(state_q==LOAD_A || state_q==LOAD_B || state_q==DRAIN) &&
-      !issued_all_q && pending_q<8 && (!stop_q || held_q);
+      !issued_all_q && (pending_q<8 || receive) && (!stop_q || held_q);
   assign mem_req_addr_o=(weights_q ? b_base_q : a_base_q)+request_offset[20:0]+
       ({19'd0,request_beat_q}<<5);
   assign mem_rsp_ready_o=pending_q!=0 && (state_q==LOAD_A || state_q==LOAD_B || state_q==DRAIN);

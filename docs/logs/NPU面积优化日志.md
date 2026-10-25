@@ -4616,8 +4616,11 @@ PIPELINED_PRODUCT=1：
 | --- | ---: | ---: | ---: | ---: |
 | 独立 seed/dot | 1105 | 395 | +0.288 | +0.095 |
 | 等价模48状态 | 719 | 201 | +0.282 | +0.059 |
+| 16-context，独立 seed/dot | 2645 | 1551 | +0.252 | +0.058 |
+| 16-context，等价模48状态 | 1472 | 778 | +0.125 | +0.086 |
 
 LUT减少34.93%，FF减少49.11%，两者TNS/THS均0。原始报告位于远端
 `/tmp/npu_timing_final_20261025/pe_ooc/{baseline4,candidate4}/`，工具maxThreads=2。
 该对照只证明4-context叶级资源下降，不将其线性相乘作为完整Matrix的实测面积。
-16-context PE及完整Matrix/Complex结果继续单独核验。功能及seed时序边界说明见功能日志。
+16-context PE 对照也已完成，LUT下降44.35%、FF下降49.84%，TNS/THS均0；其余条件相同。
+完整Matrix/Complex结果继续单独核验。功能及seed时序边界说明见功能日志。

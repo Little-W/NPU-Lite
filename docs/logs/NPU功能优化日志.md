@@ -8037,3 +8037,51 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
   `soc_timing_nihao_20261025.stdout` 与 `soc_timing_three_turn_20261025.stdout` 只展示 UART 对话；
   `.sim.log` 为计数，`.manifest.json` 保存参数及源码/包/二进制哈希。两路已接受任务并推进计数。
   五个旧仿真仍推进，未终止或替换。
+
+### 2026-10-25：L1 读信用前瞻与通用 tile/group 供给
+
+- 将通用 tile loader 与 private W4 group feeder 的八项 L1 读信用改为响应接受当拍回收。
+  pending 仍按 `issue-receive` 更新；请求反压、地址保持、错误响应时排空已经接受的请求
+  均保留。不增加 bank、读端口、FIFO 深度或物理 PE，不更改任何指令/量化数值合同。
+- 新增 `make -C rtl/engines matrix-parallel-group-feeder` 复核入口，用真实16-bank、2MiB
+  L1及128PE阵列核对每列独立公式、A求和、尾列、两拍满阵列连续计算、DONE保持及故障恢复。
+  反压相位改为任务相对周期，确保前一个任务变快不会改变下一任务的外部刺激。
+  远端同源码 A/B、14项联测均通过：无停顿任务 **59→55拍，下降6.78%**，传输均为
+  36个256-bit响应；队列满时同拍回收28次，最大在途仍为8。
+- 相同请求/响应反压序列下，正常任务均为 **83→83拍**，不宣称外部停顿受限时也获得6.78%
+  加速。响应0/9/35注入错误后均排空，正确报告地址，并能执行下一任务。
+  遇到错误当拍可能多接受一个合法的在途请求，其响应纳入排空，不提前发布完成。
+- 完整Direct的27项形状/精度/连续任务、`+panel_gaps`、GROUP_REQUANT各版本/饱和/数值
+  错误/恢复及 `+l1_stalls` 均通过。Direct独立测试的低延迟memory模型未填满8项信用，
+  此处27项总周期保持不变；不把真实L1联测的局部改善外推为整个模型下降6.78%。
+  对照在远端 `/tmp/npu_throughput_20261025/`；最终脚本含
+  `GROUP_FEEDER_CREDIT_COMPARE_PASS` 与 `L1_CREDIT_DIRECT_GROUP_COMPARE_PASS`。
+  机器证据见 `data/npu_l1_read_credit_20261025.json`。
+- 两组PE的200MHz物理对照现均完成：4-context setup/hold **+0.282/+0.059ns**，
+  16-context **+0.125/+0.086ns**，TNS/THS均0；详细资源只放面积日志。完整 Matrix/Complex
+  仍运行，新增信用源码另起完整Matrix OOC，保持原200MHz/.2ns/1ns约束，不以旧源码报告
+  替代新源码时序通过。
+- 最新信用版 SoC 在远端单独构建，源码冻结、构建O3/32任务、运行2线程；完成后自动启动
+  同一真实ChatML“你好”对照。原先两路`SOC_TIMING`及五个历史仿真保持运行。
+  其独立日志根仍为 `/media/proj_tmp/Transformer_NPU/.work/logs/timing_chat_20261025/`，
+  新日志名 `soc_supply_credit_nihao_20261025.stdout`；该文件仅在构建完成、前端启动后创建。
+  构建及启动状态见`soc_supply_credit_build_supervisor.log`、`supply_credit_supervisor.log`。
+
+### 2026-10-25：面向10 token/s的实测约束
+
+旧的1024-MAC/8PV fused“你好”已完整输出14个可见token及EOS。200MHz下，UART可见文本
+端到端为1,172,924,379周期，即5.864622s、2.387196 token/s（含真实prefill）；持续解码为
+6.486359 token/s。平均约30.83M周期/token，10 token/s要求20M周期/token，需再削减约35.1%。
+这不是最新信用版的已测吞吐，新版本仍在真实prefill阶段。
+
+对同一次旧运行的精确采样区间1,000M→1,030M周期：DMA/Matrix/Complex驻留为45.87%/
+72.50%/10.81%；Matrix-Complex重叠3.22%，Complex独占7.59%；DDR读beat占用27.16%，
+256bit总线分配带宽约1.738GB/s，上限6.4GB/s。这是30M周期采样，不等于单token边界。
+即便理想隐藏该区间全部Complex独占，也只能缩短约7.6%，不足以弥补35.1%的缺口。
+主要迭代对象是Matrix的输入供给、profile、分组缩放/宽累加和最终输出服务，而非继续盲目增加PE。
+Group ACCUM/REDUCE/FINAL为44.64%/2.55%/8.76%，profile与ACCUM epilogue为8.61%/20.08%；
+这些是嵌套统计，不能相加成为总时间。证据为远端同日志目录`old_decode_balance.json`。
+
+当前新SoC仍顺序执行各prefill token，未接入完整layer-major批处理。多行Linear片段已有接口
+不等于整个模型能批量prefill；后者必须同时保留逐行A8/输出scale、因果注意力、RoPE位置和KV
+提交顺序。优先复用B并按有界调度窗口暴露独立Complex链，再以真实UART文本端点核验10token/s。

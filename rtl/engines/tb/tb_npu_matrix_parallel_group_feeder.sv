@@ -39,11 +39,14 @@ module tb_npu_matrix_parallel_group_feeder;
   logic [7:0] physical_count;
   integer cycles=0,response_index=0,inject=-1;
   integer requests=0,responses=0,max_lanes=0,full_steps=0,first_step=0,last_step=0;
+  integer max_pending=0,recycled_credits=0;
+  integer stall_epoch=0;
   integer checks=0;
   longint signed expected[16],expected_sum;
   logic signed [31:0] activation_sum;
-  wire permit_req=!stall || cycles%7!=0;
-  wire permit_rsp=!stall || (cycles%31>=9 && cycles%5!=0);
+  // 每个任务从同一反压相位开始；A/B版本不能因前一任务提速而改用不同外部刺激。
+  wire permit_req=!stall || (cycles-stall_epoch)%7!=0;
+  wire permit_rsp=!stall || ((cycles-stall_epoch)%31>=9 && (cycles-stall_epoch)%5!=0);
   assign mr=wide_ready && permit_req;
   assign rv=wide_rsp_valid && permit_rsp;
   assign wide_rsp_ready=rr && permit_rsp;
@@ -94,6 +97,8 @@ module tb_npu_matrix_parallel_group_feeder;
   always @(posedge clk)begin
     cycles<=cycles+1;
     if(measure)begin
+      if(dut.pending_q>max_pending)max_pending=dut.pending_q;
+      if(dut.pending_q==8 && rv && rr && mv && mr)recycled_credits++;
       if(mv && mr)requests++;
       if(rv && rr)begin response_index<=response_index+1;responses++;end
       if($countones(lane_valid & lane_ready)>max_lanes)max_lanes=$countones(lane_valid & lane_ready);
@@ -130,8 +135,9 @@ module tb_npu_matrix_parallel_group_feeder;
       word_value=0;for(int c=0;c<16;c++)word_value[c*4+:4]=4'(bval(g,k,c));
       write_word(bbase+21'(k*8),word_value);
     end
-    @(negedge clk);cols=5'(n);tag=12'(g);stall=with_stall;inject=failure;
-    requests=0;responses=0;response_index=0;max_lanes=0;full_steps=0;measure=1;started=cycles;tv=1;
+    @(negedge clk);cols=5'(n);tag=12'(g);stall=with_stall;inject=failure;stall_epoch=cycles;
+    requests=0;responses=0;response_index=0;max_lanes=0;full_steps=0;
+    max_pending=0;recycled_credits=0;measure=1;started=cycles;tv=1;
     do @(posedge clk);while(!tr);
     @(negedge clk);tv=0;
     wait(dv);@(negedge clk);
@@ -149,7 +155,7 @@ module tb_npu_matrix_parallel_group_feeder;
       if(fault!=(failure<4 ? {27'd0,abase+21'(failure*32)} : {27'd0,bbase+21'((failure-4)*32)}))
         $fatal(1,"fault address mismatch");
     end
-    $display("MATRIX_PARALLEL_GROUP_CASE g=%0d columns=%0d stall=%0d fault=%0d cycles=%0d read_beats=%0d lanes=%0d full_steps=%0d",g,n,with_stall,failure,cycles-started,requests,max_lanes,full_steps);
+    $display("MATRIX_PARALLEL_GROUP_CASE g=%0d columns=%0d stall=%0d fault=%0d cycles=%0d read_beats=%0d lanes=%0d full_steps=%0d max_pending=%0d recycled_credits=%0d",g,n,with_stall,failure,cycles-started,requests,max_lanes,full_steps,max_pending,recycled_credits);
     repeat(3)@(negedge clk);
     if(!dv)$fatal(1,"DONE not retained");
     dr=1;@(negedge clk);dr=0;measure=0;stall=0;checks++;
