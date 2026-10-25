@@ -7923,3 +7923,29 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
   `soc/tools/analyze_npu_pipeline_utilization.py`区分引擎busy、重叠、DDR有效拍与PE合同，
   四项远端单测通过。证据索引为`.work/logs/parallel_supply_20261025/`；post-route面积/时序
   尚未对本改动验收，未宣称200MHz物理时序通过。
+
+### 2026-10-25：tile最大值流水与有限任务窗口中的Matrix/Complex穿插
+
+- 新增`npu_matrix_group_requant_tile_max_pipeline`，将逐列abs/公共指数对齐/max更新改为
+  II=1；FSM仅启动、等待、处理完成。16列48→19拍，37项独立128-bit公式对照覆盖尾列、
+  零、INT64_MIN、各列非法shift、溢出和错误后恢复，全部通过；真实Matrix正常/背压以及
+  K256/896/4864的精确group/RNE回归均通过。控制器保持1000行非注释代码以内。
+- 同一DDR时序SoC片段的累计优化效果：单行3735→3655拍；四行9060→8740拍；含native
+  M4探针的非共线四行9710→9390拍；N272/四行/四tilebank38580→35885拍，下降6.99%。
+  输出及每行scale仍逐字节相同。旧单路、四路及四路+扫描流水的完整对照保存于
+  `docs/logs/data/npu_parallel_supply_20261025.json`。L1没有扩容，PE数没有变化。
+- 进一步查明有限任务窗口的调度风险：将19个gate requant及19个SiLU全部放在首个UP Matrix
+  之前，会使8项任务窗口长时间看不到Matrix。编译器改为每两个UP ACCUM tile穿插一对独立
+  gate/SiLU；保持原UP DMA/Matrix顺序、gate生产者依赖与SwiGLU双输入join。新任务窗口回归
+  与完整24层图/事件/内存隔离回归共36项远端通过；另将实际暂存提交的编译器源码独立导出，
+  27项远端回归通过，确认没有依赖未提交的其他编译器改动。未改变量化数值或增加CPU计算。
+  尚未据此重新导出并验收完整模型，不把该项宣称为已测得全会话加速。
+- 新的真实prefill硬件对照在远端后台启动，监督PID72523，目录
+  `/tmp/npu_parallel_chat_20261025`；200MHz、DDR时序、128PE/8PV、AXI256、2线程仿真、
+  32线程编译。启动检查确认全零KV、32K容量、无固定前缀缓存，构建前后源SHA一致；
+  100000拍时accepted113、Matrix完成61、Complex完成5，`matrix_perf_contract=2`，
+  没有任务错误。仍使用原基线包以隔离RTL影响，包末端是argmax诊断，不是sampling质量验收。
+  原会话保留运行；新UART为`.work/logs/soc_parallel_supply_20261025.stdout`，周期数据为
+  同名前缀`.sim.log`，合同及SHA为`.manifest.json`。完整答案、token/s尚未产生。
+- 两个新增小数据通路的VU13P/5ns/0.2ns不确定度/1ns输入输出预算OOC在远端执行，报告
+  `/tmp/npu_parallel_supply_20261025/ooc/`。不以局部功能通过代替全Matrix或SoC的post-route时序。

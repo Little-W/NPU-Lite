@@ -2341,6 +2341,7 @@ def _replace_layer_linears_with_mqr4(
         )
     _overlap_mqr4_down_state_with_swiglu(result, layer)
     _overlap_mqr4_down_weight_prefetch(tensors, result, layer)
+    _overlap_mqr4_gate_glue_with_up(result, layer=layer)
     _bind_fused_norm_parameter_dependencies(result, layer=layer)
     referenced_tensors: set[str] = set()
     for operation in result:
@@ -3255,6 +3256,157 @@ def _overlap_lm_head_segment_prefetch(
         ]
         moved += 1
     return moved
+
+
+def _overlap_mqr4_gate_glue_with_up(
+    operations: list[dict[str, Any]], *, layer: int
+) -> bool:
+    """Run the independent gate requant/SiLU chain while Matrix computes up.
+
+    The gate and up projections consume the same post-attention A8 row but
+    write distinct L1 outputs.  Once gate's final output DMA retires, its
+    requant and SiLU commands do not depend on up.  The old vertical graph
+    placed every Complex glue command after both projections and marked them
+    ordered, draining the Matrix engine before each operation.  Weave the
+    gate-local chunks into the UP ACCUM stream and replace the global
+    barrier with a dependency on the gate terminal.  This lets Complex start
+    as soon as the gate output is ready; the following Matrix command can then
+    run concurrently.  The single Complex engine preserves chain order.
+    """
+
+    scope = f"full.layer{layer}"
+    gate_prefix = f"{scope}.ffn.gate_requant."
+    up_prefix = f"{scope}.ffn.up_requant."
+    silu_prefix = f"{scope}.ffn.silu."
+    swiglu_prefix = f"{scope}.ffn.swiglu."
+    gate_ops = [
+        operation for operation in operations
+        if str(operation.get("name", "")).startswith(gate_prefix)
+    ]
+    up_ops = [
+        operation for operation in operations
+        if str(operation.get("name", "")).startswith(up_prefix)
+    ]
+    silu_ops = [
+        operation for operation in operations
+        if str(operation.get("name", "")).startswith(silu_prefix)
+    ]
+    swiglu_ops = [
+        operation for operation in operations
+        if str(operation.get("name", "")).startswith(swiglu_prefix)
+    ]
+    if not gate_ops or not up_ops or not silu_ops or not swiglu_ops:
+        return False
+
+    def suffix(operation: Mapping[str, Any], prefix: str) -> str:
+        return str(operation["name"])[len(prefix):]
+
+    if [suffix(item, gate_prefix) for item in gate_ops] != [
+        suffix(item, silu_prefix) for item in silu_ops
+    ] or [suffix(item, up_prefix) for item in up_ops] != [
+        suffix(item, swiglu_prefix) for item in swiglu_ops
+    ] or [suffix(item, gate_prefix) for item in gate_ops] != [
+        suffix(item, up_prefix) for item in up_ops
+    ]:
+        raise Qwen25StaticFullTokenError(
+            f"layer{layer} gate/up/SiLU/SwiGLU chunks do not match"
+        )
+
+    gate_terminal = next(
+        (
+            str(operation["name"])
+            for operation in reversed(operations)
+            if str(operation.get("name", "")).startswith(
+                f"{scope}.mqr4.gate_proj."
+            )
+        ),
+        None,
+    )
+    parameter_name = f"{scope}.ffn.parameters"
+    if not any(
+        str(operation.get("name", "")) == parameter_name
+        for operation in operations
+    ):
+        return False
+    up_first_accum = next(
+        (
+            str(operation["name"])
+            for operation in operations
+            if str(operation.get("name", "")).startswith(
+                f"{scope}.mqr4.up_proj."
+            )
+            and operation.get("engine") == "matrix"
+            and operation.get("opcode") in ("MQR4_GEMM", "MQR4_CONTINUE")
+            and operation.get("fields", {}).get("matrix", {}).get("phase")
+            == "accum"
+        ),
+        None,
+    )
+    if gate_terminal is None or up_first_accum is None:
+        return False
+
+    moved_names = {
+        str(operation["name"]) for operation in (*gate_ops, *silu_ops)
+    }
+    operations[:] = [
+        operation for operation in operations
+        if str(operation.get("name", "")) not in moved_names
+    ]
+    for index, gate_operation in enumerate(gate_ops):
+        if index == 0:
+            dependencies = [gate_terminal, parameter_name]
+        else:
+            # The chunks are independent mathematically, but keep their
+            # Complex writes serialized explicitly.  Do not retain the old
+            # dependency on a preceding SwiGLU chunk: those chunks now run
+            # after this gate chain and that edge would deadlock the queue.
+            dependencies = [str(gate_ops[index - 1]["name"])]
+        if len(dependencies) > 2:
+            raise Qwen25StaticFullTokenError(
+                f"layer{layer} gate requant exceeds the two-event wait limit"
+            )
+        gate_operation["depends_on"] = dependencies
+    for gate_operation, silu_operation in zip(
+        gate_ops, silu_ops, strict=True
+    ):
+        # SiLU reads only the gate projection.  It is independent of the up
+        # projection requant and can run during up's Matrix accumulation.
+        silu_operation["depends_on"] = [str(gate_operation["name"])]
+    for up_operation, silu_operation, swiglu_operation in zip(
+        up_ops, silu_ops, swiglu_ops, strict=True
+    ):
+        # SwiGLU consumes both independently produced operands.  Since SiLU
+        # runs during UP ACCUM before up requant, make the join explicit
+        # instead of relying on the former ordered-operation barrier.
+        swiglu_operation["depends_on"] = [
+            str(up_operation["name"]), str(silu_operation["name"])
+        ]
+    for operation in (*gate_ops, *silu_ops):
+        operation.pop("flags", None)
+    # The scheduler has a bounded task window (eight entries in the SoC).
+    # Putting all Complex chunks before the first Matrix command hides that
+    # command behind the Complex queue even without ordered flags.  Weave one
+    # gate/SiLU pair after every two UP ACCUM tiles, preserving the UP DMA graph
+    # and all producer/join events.  This exposes both engines within one task
+    # window instead of relying on unbounded lookahead.
+    up_accum_names = [
+        str(operation["name"]) for operation in operations
+        if str(operation.get("name", "")).startswith(f"{scope}.mqr4.up_proj.")
+        and operation.get("engine") == "matrix"
+        and operation.get("fields", {}).get("matrix", {}).get("phase") == "accum"
+    ]
+    pairs_by_anchor: dict[str, list[dict[str, Any]]] = {}
+    for index, (gate_operation, silu_operation) in enumerate(
+        zip(gate_ops, silu_ops, strict=True)
+    ):
+        anchor = up_accum_names[min(index * 2, len(up_accum_names) - 1)]
+        pairs_by_anchor.setdefault(anchor, []).extend([gate_operation, silu_operation])
+    interleaved: list[dict[str, Any]] = []
+    for operation in operations:
+        interleaved.append(operation)
+        interleaved.extend(pairs_by_anchor.get(str(operation.get("name", "")), ()))
+    operations[:] = interleaved
+    return True
 
 
 def _partition_reusable_event_pools(

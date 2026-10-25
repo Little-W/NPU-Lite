@@ -48,6 +48,7 @@ MATRIX_SRCS := \
 	matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
+	matrix/group_requant/datapath/npu_matrix_group_requant_tile_max_pipeline.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_store_pack.sv \
 	matrix/group_requant/descriptor/npu_matrix_group_requant_profile_decode.sv \
@@ -575,6 +576,7 @@ matrix-group-requant-profile:
 		../common/npu_sync_fifo.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_tile_max_pipeline.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_store_pack.sv \
 		matrix/group_requant/descriptor/npu_matrix_group_requant_profile_decode.sv \
@@ -612,6 +614,7 @@ matrix-group-requant-group-pipeline:
 		../common/npu_sync_fifo.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_tile_max_pipeline.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_store_pack.sv \
 		matrix/group_requant/descriptor/npu_matrix_group_requant_profile_decode.sv \
@@ -645,6 +648,7 @@ matrix-group-requant-accum-pipeline:
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_tile_max_pipeline.sv \
 		tb/tb_npu_group_requant_accum_pipeline.sv
 	$(OBJ_ROOT)/matrix-group-requant-accum-backpressure/Vtb_npu_group_requant_accum_pipeline
 
@@ -1139,5 +1143,15 @@ matrix-group-requant-parallel-accum:
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_tile_max_pipeline.sv \
 		tb/tb_npu_group_requant_parallel_accum.sv
 	$(OBJ_ROOT)/matrix-group-requant-parallel-accum/Vtb_npu_group_requant_parallel_accum
+
+.PHONY: matrix-group-requant-tile-max-stream
+matrix-group-requant-tile-max-stream:
+	mkdir -p $(OBJ_ROOT)/matrix-group-requant-tile-max-stream
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_group_requant_tile_max_pipeline \
+		--Mdir $(OBJ_ROOT)/matrix-group-requant-tile-max-stream \
+		matrix/group_requant/datapath/npu_matrix_group_requant_tile_max_pipeline.sv \
+		tb/tb_npu_group_requant_tile_max_pipeline.sv
+	$(OBJ_ROOT)/matrix-group-requant-tile-max-stream/Vtb_npu_group_requant_tile_max_pipeline

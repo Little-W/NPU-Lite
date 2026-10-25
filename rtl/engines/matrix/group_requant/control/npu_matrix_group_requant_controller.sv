@@ -249,8 +249,7 @@ module npu_matrix_group_requant_controller #(
   wire [63:0] wide_stream_data = !desc_compact_wide && control_q.wide_req_q[0]
     ? {64{wide_read_data[63]}}
     : wide_read_data;
-  // Fetch the entire <=16-column result tile once before streamed normalization.
-  // Reuse wide_q/control_q.common_shift_q; no extra data cache or per-column multiplier.
+  // FINAL 只读取一次 <=16 列结果；ACCUM、tile 扫描和输出阶段共享同一份宽累加存储。
   wire [5:0] final_wide_beat_count = address_rsp.final_wide_beat_count;
   wire [3:0] final_wide_rsp_column = address_rsp.final_wide_rsp_column;
   wire [20:0] final_wide_stream_addr = address_rsp.final_wide_stream_addr;
@@ -388,6 +387,15 @@ module npu_matrix_group_requant_controller #(
     .commit_valid_o(acc_commit_valid), .commit_column_o(acc_commit_column),
     .commit_value_o(acc_commit_value), .commit_shift_o(acc_commit_shift),
     .released_o(acc_released), .done_o(acc_done), .error_o(acc_error)
+  );
+
+  logic tile_scan_done,tile_scan_error;
+  logic [63:0] tile_scan_maximum;
+  npu_matrix_group_requant_tile_max_pipeline u_tile_max_pipeline (
+    .clk_i,.reset_n,.start_i(control_q.state_q==TILE_MAX_SHIFT_PREP),
+    .columns_i(desc_tile_cols),.tile_shift_i(control_q.tile_shift_q),
+    .common_shift_i(control_q.common_shift_q),.wide_i(wide_q),
+    .done_o(tile_scan_done),.error_o(tile_scan_error),.maximum_o(tile_scan_maximum)
   );
 
   npu_matrix_group_requant_final_pipeline u_final_pipeline(
@@ -601,6 +609,9 @@ module npu_matrix_group_requant_controller #(
   npu_matrix_group_requant_setup_step #(.DIRECT_RESULT_BYPASS(DIRECT_RESULT_BYPASS)) u_setup_step (.req_i(setup_req), .base_i(control_base), .rsp_o(setup_rsp));
   group_requant_accum_step_req_t accum_req;
   group_requant_accum_step_rsp_t accum_rsp;
+  assign accum_req.tile_scan_done = tile_scan_done;
+  assign accum_req.tile_scan_error = tile_scan_error;
+  assign accum_req.tile_scan_maximum = tile_scan_maximum;
   assign accum_req.acc_commit_column = acc_commit_column;
   assign accum_req.acc_commit_shift = acc_commit_shift;
   assign accum_req.acc_commit_valid = acc_commit_valid;

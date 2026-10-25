@@ -213,6 +213,8 @@ package npu_matrix_group_requant_control_pkg;
     logic  acc_done;
     logic  acc_error;
     logic  acc_released;
+    logic tile_scan_done, tile_scan_error;
+    logic [63:0] tile_scan_maximum;
     logic [31:0] accum_count_q;
     logic [3:0] accum_meta_beat_count;
     logic  accum_meta_error_q;

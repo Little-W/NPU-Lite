@@ -352,59 +352,21 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
             rsp_o.state_q = DONE;
           end
         end
-        TILE_MAX_SHIFT_PREP: begin
-          for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
-            if ({27'd0,req_i.column_q} + 32'(lane) < req_i.desc_tile_cols) begin
-              rsp_o.tile_align_operand_q[lane] = req_i.scale_align_rsp.input_magnitude;
-              if (req_i.tile_shift_q > req_i.common_shift_q[req_i.column_q+4'(lane)] &&
-                  req_i.tile_shift_q-req_i.common_shift_q[req_i.column_q+4'(lane)] > 8'd15) begin
-                rsp_o.tile_align_amount_q[lane] = 0;
-                rsp_o.tile_align_range_error_q[lane] = 1'b1;
-              end else begin
-                rsp_o.tile_align_amount_q[lane] = req_i.tile_shift_q >
-                  req_i.common_shift_q[req_i.column_q+4'(lane)]
-                  ? 4'(req_i.tile_shift_q-req_i.common_shift_q[req_i.column_q+4'(lane)])
-                  : 4'd0;
-                rsp_o.tile_align_range_error_q[lane] = 1'b0;
-              end
-            end else begin
-              rsp_o.tile_align_operand_q[lane] = 0;
-              rsp_o.tile_align_amount_q[lane] = 0;
-              rsp_o.tile_align_range_error_q[lane] = 1'b0;
-            end
-          rsp_o.state_q = TILE_MAX_PREP;
-        end
-        TILE_MAX_PREP: begin
-          for (integer lane=0; lane<SCALE_LANES; lane=lane+1)
-            if ({27'd0,req_i.column_q} + 32'(lane) < req_i.desc_tile_cols) begin
-              rsp_o.aligned_magnitude_q[lane] = req_i.scale_align_rsp.tile_magnitude;
-              rsp_o.align_overflow_q[lane] = req_i.scale_align_rsp.tile_overflow;
-            end else begin
-              rsp_o.aligned_magnitude_q[lane] = 0;
-              rsp_o.align_overflow_q[lane] = 0;
-            end
-          /* The shared scale path has one lane. Keep the alignment register
-           * boundary, then update the tile maximum directly; no lane tree or
-           * additional batch registers are needed. */
-          rsp_o.state_q = TILE_MAX_COMMIT;
-        end
-        TILE_MAX_COMMIT: begin
-          if (|req_i.align_overflow_q) begin
-            rsp_o.status_q = NPU_STATUS_NUMERIC_EXCEPTION; rsp_o.state_q = DONE;
+        // 扫描模块每拍接收一列；FSM 仅启动、等待、处理完成状态。
+        TILE_MAX_SHIFT_PREP: rsp_o.state_q = TILE_MAX_PREP;
+        TILE_MAX_PREP: rsp_o.state_q = TILE_MAX_COMMIT;
+        TILE_MAX_COMMIT: if (req_i.tile_scan_done) begin
+          if (req_i.tile_scan_error) begin
+            rsp_o.status_q = NPU_STATUS_NUMERIC_EXCEPTION;
+            rsp_o.state_q = DONE;
           end else begin
-            if (req_i.aligned_magnitude_q[0] > req_i.tile_max_q)
-              rsp_o.tile_max_q = req_i.aligned_magnitude_q[0];
-            if ({27'd0,req_i.column_q} + {27'd0,SCALE_LANE_COUNT} >= req_i.desc_tile_cols) begin
-              rsp_o.column_q = 0;
-              rsp_o.mem_write_q = 1;
-              rsp_o.wide_req_q = 0;
-              rsp_o.wide_rsp_q = 0;
-              rsp_o.wide_error_q = 1'b0;
-              rsp_o.state_q = WIDE_LO;
-            end else begin
-              rsp_o.column_q = req_i.column_q+SCALE_LANE_COUNT;
-              rsp_o.state_q = TILE_MAX_SHIFT_PREP;
-            end
+            rsp_o.tile_max_q = req_i.tile_scan_maximum;
+            rsp_o.column_q = 0;
+            rsp_o.mem_write_q = 1;
+            rsp_o.wide_req_q = 0;
+            rsp_o.wide_rsp_q = 0;
+            rsp_o.wide_error_q = 1'b0;
+            rsp_o.state_q = WIDE_LO;
           end
         end
         WIDE_LO: begin
