@@ -175,6 +175,7 @@ rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv
+rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_store_pack.sv
 rtl/engines/matrix/group_requant/descriptor/npu_matrix_group_requant_profile_decode.sv

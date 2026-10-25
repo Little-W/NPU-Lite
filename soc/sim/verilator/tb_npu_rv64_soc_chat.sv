@@ -448,22 +448,36 @@ module tb_npu_rv64_soc_chat #(
             if (u_dut.u_npu.dma_done_valid &&
                 u_dut.u_npu.dma_done_ready)
                 npu_dma_done_count_o <= npu_dma_done_count_o + 1'b1;
-            if (u_dut.u_npu.matrix_done_valid &&
-                u_dut.u_npu.matrix_done_ready) begin
+            if (u_dut.u_npu.matrix_done_valid && u_dut.u_npu.matrix_done_ready)
                 npu_matrix_done_count_o <= npu_matrix_done_count_o + 1'b1;
-                npu_matrix_compute_window_cycle_count_o <=
-                    npu_matrix_compute_window_cycle_count_o +
-                    u_dut.u_npu.matrix_compute_window_cycles_o;
-                npu_matrix_active_step_cycle_count_o <=
-                    npu_matrix_active_step_cycle_count_o +
-                    u_dut.u_npu.matrix_active_step_cycles_o;
-                npu_matrix_active_pe_slot_count_o <=
-                    npu_matrix_active_pe_slot_count_o +
-                    u_dut.u_npu.matrix_active_pe_slots_o;
-                npu_matrix_available_pe_slot_count_o <=
-                    npu_matrix_available_pe_slot_count_o +
-                    u_dut.u_npu.matrix_available_pe_slots_o;
+            // 逐拍统计真实 PE 事件；外层任务包含多个 Direct 子任务，完成时读取
+            // 子任务局部计数会漏记或重复计数。contract=2 不再依赖局部 clear。
+            if (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.compute_step_i ||
+                (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.use_parallel &&
+                 u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.parallel_i.valid) ||
+                u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_physical_step_active) begin
+                npu_matrix_compute_window_cycle_count_o <= npu_matrix_compute_window_cycle_count_o + 1'b1;
+                npu_matrix_available_pe_slot_count_o <= npu_matrix_available_pe_slot_count_o +
+                    64'(NPU_MATRIX_PHYSICAL_PE_COUNT);
             end
+            if (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.direct_step_accept ||
+                (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.use_parallel &&
+                 u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.parallel_i.valid &&
+                 u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.parallel_ready_o))
+                npu_matrix_active_step_cycle_count_o <= npu_matrix_active_step_cycle_count_o + 1'b1;
+            if (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_physical_step_active)
+                npu_matrix_active_pe_slot_count_o <= npu_matrix_active_pe_slot_count_o +
+                    64'(u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
+                    g_outer_engine.u_multi_dtype_outer_engine.u_datapath.array_physical_active_pe_count);
             if (u_dut.u_npu.complex_done_valid &&
                 u_dut.u_npu.complex_done_ready)
                 npu_complex_done_count_o <= npu_complex_done_count_o + 1'b1;

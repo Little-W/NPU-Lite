@@ -102,18 +102,17 @@ module npu_matrix_group_requant_controller #(
   logic signed [63:0] mul_value [0:SCALE_LANES-1];
   logic signed [94:0] mul_result [0:SCALE_LANES-1];
   logic [30:0] mul_multiplier [0:SCALE_LANES-1];
-  logic [3:0] acc_select_column, acc_commit_column;
-  wire [3:0] scale_read_column = acc_mode_q
-      ? acc_select_column : control_q.column_q[3:0];
-  logic acc_mul_start, acc_commit_valid, acc_done, acc_error, acc_released;
+  logic [0:ACCUM_LANES-1][3:0] acc_commit_column;
+  logic [ACCUM_LANES-1:0] acc_commit_valid;
+  wire [3:0] scale_read_column = control_q.column_q[3:0];
+  logic acc_mul_start, acc_done, acc_error, acc_released;
 
   wire profile_active = control_q.state_q == PROF_ENTRY ||
       (control_q.state_q == ACC_PIPE && control_q.profile_prefetch_q);
-  logic signed [63:0] acc_mul_value, acc_commit_value;
+  logic signed [63:0] acc_mul_value;
+  logic signed [0:ACCUM_LANES-1][63:0] acc_commit_value;
   logic [30:0] acc_mul_multiplier;
-  logic [7:0] acc_commit_shift;
-  logic signed [79:0] acc_shift_operand;
-  logic [3:0] acc_shift_amount;
+  logic [0:ACCUM_LANES-1][7:0] acc_commit_shift;
   // 把多阶段共享对齐数据通路的控制字段集中打包，避免 FSM 与移位器实现混在一起。
   npu_matrix_group_requant_scale_align_pkg::npu_matrix_group_requant_scale_align_req_t
     scale_align_req;
@@ -372,23 +371,20 @@ module npu_matrix_group_requant_controller #(
     end
   endgenerate
 
-  npu_matrix_group_requant_accum_pipeline u_accum_pipeline (
+  npu_matrix_group_requant_parallel_accum u_accum_pipeline (
     .clk_i(clk_i), .reset_n(reset_n), .start_i(control_q.state_q == ACC_PREP),
     .columns_i(desc_tile_cols), .first_group_i(control_q.group_q == 0),
-    .select_column_o(acc_select_column),
-    .partial_i(control_q.partial_q[scale_read_column]),
+    .partial_i(control_q.partial_q),
     .activation_sum_i(control_q.activation_sum_q),
-    .weight_zero_i(weight_zero_q[scale_read_column]),
-    .weight_multiplier_i(weight_multiplier_q[scale_read_column]),
-    .weight_shift_i(weight_shift_q[scale_read_column]),
-    .common_shift_i(control_q.common_shift_q[scale_read_column]),
-    .wide_i(wide_read_data),
+    .weight_zero_i(weight_zero_q),
+    .weight_multiplier_i(weight_multiplier_q),
+    .weight_shift_i(weight_shift_q),
+    .common_shift_i(control_q.common_shift_q),
+    .wide_i(wide_q),
     .mul_start_o(acc_mul_start), .mul_ready_i(mul_ready[0]),
     .mul_valid_i(mul_valid[0]), .mul_overflow_i(mul_overflow[0]),
     .mul_value_o(acc_mul_value), .mul_multiplier_o(acc_mul_multiplier),
     .mul_result_i(mul_result[0]),
-    .shift_operand_o(acc_shift_operand), .shift_amount_o(acc_shift_amount),
-    .shift_result_i(scale_align_rsp.shifted),
     .commit_valid_o(acc_commit_valid), .commit_column_o(acc_commit_column),
     .commit_value_o(acc_commit_value), .commit_shift_o(acc_commit_shift),
     .released_o(acc_released), .done_o(acc_done), .error_o(acc_error)
@@ -412,8 +408,7 @@ module npu_matrix_group_requant_controller #(
     scale_align_req.tile_max_prep = control_q.state_q == TILE_MAX_PREP;
     scale_align_req.red_alignment_pending = control_q.red_alignment_pending_q;
     scale_align_req.final_align = fin_active_q || control_q.state_q == FIN_ALIGN;
-    scale_align_req.acc_operand = acc_shift_operand;
-    scale_align_req.acc_amount = acc_shift_amount;
+    // ACCUM 各路独立对齐，公共移位器只服务 REDUCE/FINAL。
     scale_align_req.tile_operand = control_q.tile_align_operand_q[0];
     scale_align_req.tile_amount = fin_active_q ? fin_align_amount : control_q.tile_align_amount_q[0];
     scale_align_req.tile_range_error = !fin_active_q && control_q.tile_align_range_error_q[0];
@@ -1062,23 +1057,19 @@ module npu_matrix_group_requant_controller #(
     end
   end
 
-  // Both write sources are mutually exclusive command phases. Share one
-  // payload before fixed column enables instead of a variable array write.
-  // ACCUM initializes every live column before reuse; FINAL receives the
-  // low word before inspecting its high word. Invalid columns never issue.
-  wire wide_accum_write = control_q.state_q == ACC_PIPE && acc_commit_valid;
+  // 列按 lane=column%4 固定归属，避免四路任意索引写回形成大交叉开关。
   wire wide_memory_write = control_q.state_q == FIN_WIDE0 && final_wide_rsp_fire &&
       !control_q.final_wide_error_q && l1_rsp_status_i == 0 &&
       !final_wide_high_invalid && (desc_compact_wide || !control_q.final_wide_rsp_q[0]);
-  wire [3:0] wide_write_column = wide_accum_write
-      ? acc_commit_column : final_wide_rsp_column;
-  wire [63:0] wide_write_data = wide_accum_write
-      ? acc_commit_value : l1_rsp_rdata_i;
   for (genvar column=0;column<16;column++) begin : g_wide_column_write
-    always_ff @(posedge clk_i)
-      if (reset_n && (wide_accum_write || wide_memory_write) &&
-          wide_write_column == 4'(column))
-        wide_q[column] <= wide_write_data;
+    localparam integer LANE = column % ACCUM_LANES;
+    wire accum_write = control_q.state_q == ACC_PIPE && acc_commit_valid[LANE] &&
+        acc_commit_column[LANE] == 4'(column);
+    always_ff @(posedge clk_i) begin
+      if (reset_n && accum_write) wide_q[column] <= acc_commit_value[LANE];
+      else if (reset_n && wide_memory_write && final_wide_rsp_column == 4'(column))
+        wide_q[column] <= l1_rsp_rdata_i;
+    end
   end
 
 endmodule

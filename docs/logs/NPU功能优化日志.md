@@ -7898,3 +7898,28 @@ DIRECT_GEMM按plane0实际最多16PE/128 W4A8 MAC每拍报告，避免把资源�
 - UART 对话日志 `.work/logs/soc_shared_fast_prefill_20261024_2140.stdout`；性能/周期日志
   同名前缀 `.sim.log`；源与包合同为 `.manifest.json`；构建为 `.build.log`，进程生命周期为
   `.launch.log`，退出时自动写 `.exit`。上述文件均位于远端主项目，未传输模型或构建产物。
+
+### 2026-10-25：分组定点缩放四路流水与 PE 逐拍遥测
+
+- 真实 ChatML prefill 的约 4.5 亿拍累计观测：Matrix busy 约69.7%、Complex busy约12.3%、
+  DMA busy约45.7%，Matrix/Complex重叠约3.9%。这些 busy 含控制/等待且彼此重叠，不是
+  PE利用率。256-bit实际AXI/DDR有效读拍约23.8%，约1.52GB/s（200MHz单方向原始6.4GB/s）。
+  旧MIF计数观察不到native DMA，不能据其idle接近100%判断DDR未工作。L1显式仲裁等待很少，
+  暂无证据支持先增加bank或容量。原全会话PE计数仅在外层任务完成时采样会漏记/重复内部Direct，
+  改为逐拍物理执行事件，并标记`matrix_perf_contract=2`；旧日志不据此宣称95%利用率。
+- 新增`npu_matrix_group_requant_parallel_accum`：四路列交错，共用已有单路II=1核心；lane0
+  继续复用REDUCE/FINAL乘法器，仅增三个ACCUM乘法器，不复制最终舍入通路。所有路完成输入
+  发射后才允许profile复用；全部返回排空后结束。四路按固定列归属写回，tile shift取同拍最大值。
+  W4码、zero point、Q31/24有效位、宽累加、最终一次RNE及错误合同不变，未增加FP32缩放。
+- 远端独立公式/旧单路对照通过126组，覆盖1..16列、38个group、符号/仿射校正、背压、四路
+  各自的非法shift/乘数与错误后恢复。满16列无背压25→13拍，带背压29→14拍；整套1597拍
+  对比单路2960拍。真实Matrix正常/背压回归、K256/896/4864长group精确输出均通过。
+- 同一DDR时序SoC包、同一128PE/8PV/AXI256配置：单行K256/N32 3735→3710拍，四行
+  9060→8965拍；含native M4探针的非共线四行9710→9615拍；N272/四行/四tilebank
+  38580→37790拍（约2.05%），输出及每行scale逐字节相同。局部缩放近减半并未带来整图近减半，
+  后续要继续压低profile/控制尾部并推进数据预取/算子重叠。不能将片段成绩作为全模型token/s。
+- 所有构建/仿真位于远端`/tmp/npu_parallel_supply_20261025`，32线程编译、2线程仿真。
+  已有完整对话仿真保持运行；本轮未重启旧会话。分析工具
+  `soc/tools/analyze_npu_pipeline_utilization.py`区分引擎busy、重叠、DDR有效拍与PE合同，
+  四项远端单测通过。证据索引为`.work/logs/parallel_supply_20261025/`；post-route面积/时序
+  尚未对本改动验收，未宣称200MHz物理时序通过。

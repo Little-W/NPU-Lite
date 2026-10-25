@@ -47,6 +47,7 @@ MATRIX_SRCS := \
 	matrix/group_requant/descriptor/npu_matrix_group_requant_direct_desc.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
+	matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_store_pack.sv \
 	matrix/group_requant/descriptor/npu_matrix_group_requant_profile_decode.sv \
@@ -573,6 +574,7 @@ matrix-group-requant-profile:
 		../common/npu_sync_sdp_ram.sv \
 		../common/npu_sync_fifo.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_store_pack.sv \
 		matrix/group_requant/descriptor/npu_matrix_group_requant_profile_decode.sv \
@@ -609,6 +611,7 @@ matrix-group-requant-group-pipeline:
 		../common/npu_sync_sdp_ram.sv \
 		../common/npu_sync_fifo.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_align.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_store_pack.sv \
 		matrix/group_requant/descriptor/npu_matrix_group_requant_profile_decode.sv \
@@ -641,6 +644,7 @@ matrix-group-requant-accum-pipeline:
 		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
 		tb/tb_npu_group_requant_accum_pipeline.sv
 	$(OBJ_ROOT)/matrix-group-requant-accum-backpressure/Vtb_npu_group_requant_accum_pipeline
 
@@ -1124,3 +1128,16 @@ matrix-parallel-native-decode:
 		matrix/direct/npu_matrix_parallel_tile_decode.sv \
 		tb/tb_npu_matrix_parallel_native_decode.sv
 	$(OBJ_ROOT)/matrix-parallel-native-decode/Vtb_npu_matrix_parallel_native_decode
+
+# 同一数值合同下比较四路与单路 ACCUM，包含背压、尾列与异常排空。
+.PHONY: matrix-group-requant-parallel-accum
+matrix-group-requant-parallel-accum:
+	mkdir -p $(OBJ_ROOT)/matrix-group-requant-parallel-accum
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_group_requant_parallel_accum \
+		--Mdir $(OBJ_ROOT)/matrix-group-requant-parallel-accum \
+		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_scale_mul.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_accum_pipeline.sv \
+		matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv \
+		tb/tb_npu_group_requant_parallel_accum.sv
+	$(OBJ_ROOT)/matrix-group-requant-parallel-accum/Vtb_npu_group_requant_parallel_accum

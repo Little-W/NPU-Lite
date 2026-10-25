@@ -229,3 +229,26 @@ make -C soc sim-prefill-linear \
 完整模型的层内多行排布、逐位置 RoPE、causal attention、KV 写入顺序及只对最后一行计算 LM-head
 仍需由 full-model prefill 导出器整合；不能把这个片段的权重流量收益或单个 Linear 耗时当作
 完整对话的性能和语义验收。Q25FUL2 的单 token prefill 入口保持原行为。
+
+## 分组缩放的并行供给与统计合同
+
+ACCUM 按列号模4交错分配四条 II=1 定点缩放流水，每路依次处理至多四列。
+第零路与 REDUCE/FINAL 共享现有乘法器，其余三路仅服务 ACCUM。每路复用相同的
+仿射校正、指数对齐、溢出检查与64-bit未舍入宽累加定义；Q31参数仍只有24个有效位。
+公共行尺度在分组合并后应用，最终输出仍只做一次RNE，不引入逐group舍入。
+
+控制器以所有有效lane的发射完成作为profile可覆盖条件，以所有已接收结果退休作为任务完成条件。
+短tile屏蔽空lane，错误也要排空全部有效lane及已经接受的L1/Direct事务。按固定column/lane归属
+写宽累加寄存器，避免任意四写口交叉开关；同拍各lane提交的common shift先更新对应列，tile shift
+取最大值，保证不同group/列的公共指数不因提交顺序改变。
+
+SoC遥测`matrix_perf_contract=2`逐拍采样物理PE执行、有效PE数、输入接受和计算请求窗口。
+`active_slots/available_slots`是包含供给气泡与首尾排空的窗口利用率，不能与任务busy率混淆。
+旧版在Matrix外层任务结束时读取Direct局部计数，无法可靠覆盖内部多个子任务；分析工具拒绝
+把旧合同报告为真实PE利用率。DDR带宽则以实际AXI/DDR握手拍统计，原native DMA没有经过旧MIF
+观察点，因此旧MIF idle计数不能代表外存空闲。
+
+M=1、K128、N16时2048个MAC至少消耗128B激活加1024B权重。无跨行/跨token权重复用时，
+其算术强度约1.78MAC/B，256-bit每拍满载也仅能持续供给约56.9MAC/cycle。1024MAC/cycle
+峰值应通过多行prefill的权重复用发挥；持续decode不能仅靠增加PE达到95%的全时间峰值利用。
+优化顺序是移除控制/缩放气泡、预取并重叠取数与计算，再依据实测bank冲突和驻留工作集决定L1扩容。

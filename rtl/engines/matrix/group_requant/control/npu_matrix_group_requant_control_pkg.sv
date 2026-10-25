@@ -1,5 +1,7 @@
 package npu_matrix_group_requant_control_pkg;
   import npu_engine_pkg::*;
+  // ACCUM 并行列通路与末端舍入通路分别定宽，避免无谓复制 FINAL 硬件。
+  localparam integer unsigned ACCUM_LANES = 4;
   localparam integer unsigned SCALE_LANES = 1;
   localparam logic [4:0] SCALE_LANE_COUNT = 5'd1;
   localparam logic [31:0] M4TS_REDUCED = 32'h2;
@@ -205,9 +207,9 @@ package npu_matrix_group_requant_control_pkg;
   } group_requant_setup_step_rsp_t;
   // group/Direct GEMM、profile预取和宽整数部分和累加；原状态转移不增加拍数。
   typedef struct packed {
-    logic [3:0] acc_commit_column;
-    logic [7:0] acc_commit_shift;
-    logic  acc_commit_valid;
+    logic [0:ACCUM_LANES-1][3:0] acc_commit_column;
+    logic [0:ACCUM_LANES-1][7:0] acc_commit_shift;
+    logic [ACCUM_LANES-1:0] acc_commit_valid;
     logic  acc_done;
     logic  acc_error;
     logic  acc_released;

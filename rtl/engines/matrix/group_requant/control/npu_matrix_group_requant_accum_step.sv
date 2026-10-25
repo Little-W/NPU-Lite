@@ -251,9 +251,13 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
             rsp_o.profile_rsp_q = 0;
             rsp_o.profile_error_q = 1'b0;
           end
-          if (req_i.acc_commit_valid) begin
-            rsp_o.common_shift_q[req_i.acc_commit_column] = req_i.acc_commit_shift;
-            if (req_i.acc_commit_shift > req_i.tile_shift_q) rsp_o.tile_shift_q = req_i.acc_commit_shift;
+          // 每路提交不同列；同拍多路的 tile shift 必须取最大值。
+          for (integer lane=0;lane<ACCUM_LANES;lane++) begin
+            if (req_i.acc_commit_valid[lane]) begin
+              rsp_o.common_shift_q[req_i.acc_commit_column[lane]] = req_i.acc_commit_shift[lane];
+              if (req_i.acc_commit_shift[lane] > rsp_o.tile_shift_q)
+                rsp_o.tile_shift_q = req_i.acc_commit_shift[lane];
+            end
           end
           if (req_i.acc_done) begin
             if (req_i.acc_error || req_i.profile_error_q ||
