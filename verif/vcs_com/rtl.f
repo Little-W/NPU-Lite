@@ -112,6 +112,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/memory/npu_complex_l1_fabric.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv
+/home/etc/FPGA/Transformer_NPU/rtl/common/npu_reset_distribution.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_sync_fifo.sv
 /home/etc/FPGA/Transformer_NPU/rtl/common/npu_unsigned_round_shift.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_address_pkg.sv

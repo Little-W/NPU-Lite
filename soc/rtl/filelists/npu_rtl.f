@@ -15,6 +15,7 @@ rtl/common/npu_memory_bus_pkg.sv
 rtl/engines/npu_engine_pkg.sv
 rtl/engines/matrix/array/npu_matrix_parallel_pkg.sv
 rtl/common/npu_sync_sdp_ram.sv
+rtl/common/npu_reset_distribution.sv
 rtl/common/npu_sync_fifo.sv
 rtl/common/npu_unsigned_round_shift.sv
 rtl/control/frontend/npu_cmd_fifo_payload_ram.sv

@@ -44,6 +44,7 @@ rtl_snapshot/control/system/npu_crg.sv
 rtl_snapshot/control/system/npu_wdt.sv
 
 rtl_snapshot/common/npu_sync_sdp_ram.sv
+rtl_snapshot/common/npu_reset_distribution.sv
 rtl_snapshot/common/npu_sync_fifo.sv
 rtl_snapshot/common/npu_unsigned_round_shift.sv
 rtl_snapshot/engines/dma/datapath/npu_dma_address_pkg.sv

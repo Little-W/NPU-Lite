@@ -54,3 +54,13 @@ ram-output-register:
 		-O3 -CFLAGS -O3 --threads 2 -j $(BUILD_JOBS) --top-module tb_npu_sync_sdp_ram --Mdir $(OBJ_ROOT)/ram-output-register \
 		npu_sync_sdp_ram.sv tb/tb_npu_sync_sdp_ram.sv
 	$(OBJ_ROOT)/ram-output-register/Vtb_npu_sync_sdp_ram
+
+.PHONY: reset-distribution
+test: reset-distribution
+reset-distribution:
+	mkdir -p $(OBJ_ROOT)/reset-distribution
+	$(VERILATOR) --binary --timing --assert -Wall --timescale 1ns/1ps \
+		-O3 --threads 2 -j $(BUILD_JOBS) --top-module tb_npu_reset_distribution \
+		--Mdir $(OBJ_ROOT)/reset-distribution \
+		npu_reset_distribution.sv tb/tb_npu_reset_distribution.sv
+	$(OBJ_ROOT)/reset-distribution/Vtb_npu_reset_distribution

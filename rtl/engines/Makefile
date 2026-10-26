@@ -116,6 +116,7 @@ MV_ENGINE_SRCS := \
 	context/npu_matrix_vector_engine.sv
 
 COMPLEX_SRCS := \
+	../common/npu_reset_distribution.sv \
 	../npu_rtl_pkg.sv \
 	../common/npu_unsigned_round_shift.sv \
 	$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \

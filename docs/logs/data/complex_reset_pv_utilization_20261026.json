@@ -1,0 +1,234 @@
+{
+  "schema": "transformer_npu.complex_reset_and_utilization.v1",
+  "date": "2026-10-26",
+  "full_dialogue_acceptance": false,
+  "target_token_per_s": 10,
+  "clock_hz": 200000000,
+  "reset_distribution": {
+    "branches": 15,
+    "release_edges": 3
+  },
+  "reset_test": {
+    "sha256": "dcfc0167e8e0741728f3d37a6f4377f540c6fe75f047d095603a6daad1950bb5",
+    "normal_and_stall": false,
+    "reset_result": [
+      "RESET_DISTRIBUTION_PASS branches=15 releases=10 interrupted=2 edges=3"
+    ],
+    "useful_pv": [],
+    "long_pv": []
+  },
+  "complex_test": {
+    "sha256": "6c240af27a19c00f395d0f5e4566f2b7e3a7a83d760d0e52736d538cb66732cf",
+    "normal_and_stall": true,
+    "reset_result": [],
+    "useful_pv": [],
+    "long_pv": [
+      {
+        "mode": "0",
+        "cycles": "2824"
+      },
+      {
+        "mode": "1",
+        "cycles": "3176"
+      },
+      {
+        "mode": "2",
+        "cycles": "574"
+      },
+      {
+        "mode": "0",
+        "cycles": "2845"
+      },
+      {
+        "mode": "1",
+        "cycles": "3206"
+      },
+      {
+        "mode": "2",
+        "cycles": "596"
+      }
+    ]
+  },
+  "util_8": {
+    "sha256": "42b1c834a9854d0871f4816d23c0f76f5f302ae20bcce3bfe48552e2468f526e",
+    "normal_and_stall": true,
+    "reset_result": [],
+    "useful_pv": [
+      {
+        "lanes": "8",
+        "mode": "0",
+        "valid_length": "128",
+        "elements": "8192",
+        "window_cycles": "2056",
+        "window_util_percent": "49.805447"
+      },
+      {
+        "lanes": "8",
+        "mode": "1",
+        "valid_length": "128",
+        "elements": "8192",
+        "window_cycles": "2056",
+        "window_util_percent": "49.805447"
+      },
+      {
+        "lanes": "8",
+        "mode": "2",
+        "valid_length": "128",
+        "elements": "0",
+        "window_cycles": "0",
+        "window_util_percent": "0.000000"
+      },
+      {
+        "lanes": "8",
+        "mode": "0",
+        "valid_length": "128",
+        "elements": "8192",
+        "window_cycles": "2056",
+        "window_util_percent": "49.805447"
+      },
+      {
+        "lanes": "8",
+        "mode": "1",
+        "valid_length": "128",
+        "elements": "8192",
+        "window_cycles": "2056",
+        "window_util_percent": "49.805447"
+      },
+      {
+        "lanes": "8",
+        "mode": "2",
+        "valid_length": "128",
+        "elements": "0",
+        "window_cycles": "0",
+        "window_util_percent": "0.000000"
+      }
+    ],
+    "long_pv": [
+      {
+        "mode": "0",
+        "cycles": "2824"
+      },
+      {
+        "mode": "1",
+        "cycles": "3176"
+      },
+      {
+        "mode": "2",
+        "cycles": "574"
+      },
+      {
+        "mode": "0",
+        "cycles": "2845"
+      },
+      {
+        "mode": "1",
+        "cycles": "3206"
+      },
+      {
+        "mode": "2",
+        "cycles": "596"
+      }
+    ]
+  },
+  "util_4": {
+    "sha256": "65d47972e50564ba00ef6c53199534d31707a2d5c3ea20b9068e13d800fb6bca",
+    "normal_and_stall": true,
+    "reset_result": [],
+    "useful_pv": [
+      {
+        "lanes": "4",
+        "mode": "0",
+        "valid_length": "128",
+        "elements": "8192",
+        "window_cycles": "2318",
+        "window_util_percent": "88.352028"
+      },
+      {
+        "lanes": "4",
+        "mode": "1",
+        "valid_length": "128",
+        "elements": "8192",
+        "window_cycles": "2318",
+        "window_util_percent": "88.352028"
+      },
+      {
+        "lanes": "4",
+        "mode": "2",
+        "valid_length": "128",
+        "elements": "0",
+        "window_cycles": "0",
+        "window_util_percent": "0.000000"
+      },
+      {
+        "lanes": "4",
+        "mode": "0",
+        "valid_length": "128",
+        "elements": "8192",
+        "window_cycles": "2354",
+        "window_util_percent": "87.000850"
+      },
+      {
+        "lanes": "4",
+        "mode": "1",
+        "valid_length": "128",
+        "elements": "8192",
+        "window_cycles": "2354",
+        "window_util_percent": "87.000850"
+      },
+      {
+        "lanes": "4",
+        "mode": "2",
+        "valid_length": "128",
+        "elements": "0",
+        "window_cycles": "0",
+        "window_util_percent": "0.000000"
+      }
+    ],
+    "long_pv": [
+      {
+        "mode": "0",
+        "cycles": "3092"
+      },
+      {
+        "mode": "1",
+        "cycles": "3452"
+      },
+      {
+        "mode": "2",
+        "cycles": "582"
+      },
+      {
+        "mode": "0",
+        "cycles": "3147"
+      },
+      {
+        "mode": "1",
+        "cycles": "3518"
+      },
+      {
+        "mode": "2",
+        "cycles": "606"
+      }
+    ]
+  },
+  "latest_routed_ooc": {
+    "path": "/home/yusen/opt/npu_ooc_20261026/complex",
+    "global_setup_ns": -1.006,
+    "global_hold_ns": 0.01,
+    "internal_worst_ns": -0.165,
+    "internal_check": "recovery",
+    "reset_fanout": 13527,
+    "not_new_reset_implementation": true
+  },
+  "new_soc_manifest_sha256": "b768e0f8851bd8b53e2bfbe4f25db94e40801678a9c197ac8112ae2e81607361",
+  "new_soc": {
+    "binary_sha256": "d4801f3d25d21c8224ceeb445989f867a73e223a5242820362ccb340d3d8f02a",
+    "package_sha256": "0366a0273919074f7f4a681ec11e708c7b2ec4124caa964587dbd2ed61e33aef",
+    "capacity_tokens": 32768,
+    "prefilled_kv": false,
+    "ddr_timing": true,
+    "simulation_threads": 2,
+    "physical_matrix_pes": 128,
+    "online_pv_lanes": 8
+  }
+}

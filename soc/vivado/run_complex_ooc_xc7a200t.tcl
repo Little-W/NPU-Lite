@@ -44,6 +44,7 @@ set argmax_name [expr {[string first "npu_complex_integer_argmax_stream" $engine
   "npu_complex_integer_argmax_stream" : "npu_complex_int8_argmax_stream"}]
 
 set sources [list \
+  $root/rtl/common/npu_reset_distribution.sv \
   $root/rtl/npu_rtl_pkg.sv \
   $root/rtl/engines/npu_engine_pkg.sv \
   $root/rtl/common/npu_sync_sdp_ram.sv \
@@ -254,6 +255,31 @@ if {$implement} {
   set route_gaps [dict get $route_metrics explicit_gaps]
   report_utilization -file $build_dir/utilization_post_route.rpt
   report_timing_summary -delay_type min_max -report_unconstrained -file $build_dir/timing_post_route.rpt
+  if {$registered_context} {
+    # 同时保留完整IO门禁和核内路径报告；核内报告包含复位recovery/removal，
+    # 仅用于定位短板，不以核内通过替代下面的全局setup/hold验收。
+    set core_regs [all_registers -clock core_clk]
+    report_timing -from $core_regs -to $core_regs -max_paths 20 \
+      -file $build_dir/core_paths_post_route.rpt
+    set core_metrics [dict create]
+    foreach kind {setup hold} option {-setup -hold} {
+      set worst [get_timing_paths -quiet -from $core_regs -to $core_regs $option -max_paths 1]
+      set slack NA
+      set start NA
+      set end NA
+      if {[llength $worst]} {
+        set path [lindex $worst 0]
+        set slack [get_property SLACK $path]
+        set start [get_property STARTPOINT_PIN $path]
+        set end [get_property ENDPOINT_PIN $path]
+      }
+      dict set core_metrics $kind [dict create worst_slack $slack start $start end $end]
+    }
+    set fd [open $build_dir/core_timing_summary.txt w]
+    puts $fd "core_metrics=$core_metrics global_timing_gate_unchanged=1"
+    close $fd
+    puts "COMPLEX_REGISTERED_CORE metrics=$core_metrics"
+  }
   set metrics [dict create]
   foreach kind {setup hold} option {-setup -hold} {
     set worst [get_timing_paths -quiet $option -max_paths 1]

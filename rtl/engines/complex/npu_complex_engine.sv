@@ -73,6 +73,15 @@ module npu_complex_engine #(
   import npu_engine_pkg::*;
   import npu_complex_engine_partition_pkg::*;
 
+  // 按功能分区复制末级复位FF，避免单个释放寄存器驱动万级异步清零端点。
+  // 所有分区同拍释放；仅复位后增加三拍启动等待，不改变行内流水或数值顺序。
+  localparam int RESET_BRANCHES=15;
+  wire [RESET_BRANCHES-1:0] local_reset_n;
+  wire reset_ready;
+  npu_reset_distribution #(.BRANCHES(RESET_BRANCHES)) u_reset_distribution (
+    .clk_i, .reset_n, .reset_n_o(local_reset_n), .ready_o(reset_ready));
+
+
   logic                 rope_stream_task_ready, rope_stream_done_valid;
   logic [7:0]           rope_stream_done_status;
   logic [47:0]          rope_stream_done_fault_addr;
@@ -80,8 +89,8 @@ module npu_complex_engine #(
   logic rope_stream_l1_req_valid;
   logic [1:0] rope_stream_saturations;
   logic [11:0] numeric_command_q;
-  always_ff @(posedge clk_i or negedge reset_n) begin
-    if(!reset_n) numeric_command_q<=0;
+  always_ff @(posedge clk_i or negedge local_reset_n[0]) begin
+    if(!local_reset_n[0]) numeric_command_q<=0;
     else if(task_valid_i&&task_ready_o) numeric_command_q<=command_id_i;
   end
   logic                 rope_stream_l1_req_write;
@@ -348,11 +357,11 @@ module npu_complex_engine #(
   assign task_router_req.rope_stream_done_fault_addr = rope_stream_done_fault_addr; assign task_router_req.rope_stream_done_progress = rope_stream_done_progress; assign task_router_req.rope_stream_done_status = rope_stream_done_status;
   assign task_router_req.rope_stream_done_valid = rope_stream_done_valid; assign task_router_req.rope_stream_task_ready = rope_stream_task_ready; assign task_router_req.sum_done_fault_addr = sum_done_fault_addr;
   assign task_router_req.sum_done_progress = sum_done_progress; assign task_router_req.sum_done_status = sum_done_status; assign task_router_req.sum_done_valid = sum_done_valid;
-  assign task_router_req.sum_task_ready = sum_task_ready; assign task_router_req.task_valid_i = task_valid_i;
+  assign task_router_req.sum_task_ready = sum_task_ready; assign task_router_req.task_valid_i = task_valid_i && reset_ready;
    assign done_fault_addr_o = task_router_rsp.done_fault_addr_o; assign done_progress_o = task_router_rsp.done_progress_o;
   assign done_status_o = task_router_rsp.done_status_o; assign done_valid_o = task_router_rsp.done_valid_o;
 
-   assign task_ready_o = task_router_rsp.task_ready_o;
+   assign task_ready_o = task_router_rsp.task_ready_o && reset_ready;
   npu_complex_task_router #(
     .ENABLE_FP32_REQUANT_STREAM(ENABLE_FP32_REQUANT_STREAM),
     .ENABLE_LEGACY_SLOW_CONTROLLER(ENABLE_LEGACY_SLOW_CONTROLLER),
@@ -360,7 +369,7 @@ module npu_complex_engine #(
     .ENABLE_GENERIC_SUM_STREAMS(ENABLE_GENERIC_SUM_STREAMS),
     .ENABLE_MIXED_FMA_STREAM(ENABLE_MIXED_FMA_STREAM),
     .ENABLE_FP16_MIXED_PIPELINE(ENABLE_FP16_MIXED_PIPELINE)
-  ) u_task_router (.clk_i, .reset_n, .req_i(task_router_req), .rsp_o(task_router_rsp));
+  ) u_task_router (.clk_i, .reset_n(local_reset_n[0]), .req_i(task_router_req), .rsp_o(task_router_rsp));
   complex_l1_fabric_req_t l1_fabric_req;
   complex_l1_fabric_rsp_t l1_fabric_rsp;
   assign l1_fabric_req.argmax_stream_l1_req_addr = argmax_stream_l1_req_addr; assign l1_fabric_req.argmax_stream_l1_req_valid = argmax_stream_l1_req_valid; assign l1_fabric_req.argmax_stream_l1_req_wdata = argmax_stream_l1_req_wdata;
@@ -405,7 +414,7 @@ module npu_complex_engine #(
   assign l1_write_req_wdata_o = l1_fabric_rsp.l1_write_req_wdata_o; assign l1_write_req_wstrb_o = l1_fabric_rsp.l1_write_req_wstrb_o; assign l1_write_rsp_ready_o = l1_fabric_rsp.l1_write_rsp_ready_o;
 
   assign write_intent_addr_o = l1_fabric_rsp.write_intent_addr_o; assign write_intent_o = l1_fabric_rsp.write_intent_o;
-  npu_complex_l1_fabric u_l1_fabric (.clk_i, .reset_n, .req_i(l1_fabric_req), .rsp_o(l1_fabric_rsp));
+  npu_complex_l1_fabric u_l1_fabric (.clk_i, .reset_n(local_reset_n[1]), .req_i(l1_fabric_req), .rsp_o(l1_fabric_rsp));
   complex_arithmetic_fabric_req_t arithmetic_fabric_req;
   complex_arithmetic_fabric_rsp_t arithmetic_fabric_rsp;
   assign arithmetic_fabric_req.datapath_math_req_ready = legacy_path_rsp.datapath_math_req_ready; assign arithmetic_fabric_req.datapath_math_rsp_result = legacy_path_rsp.datapath_math_rsp_result; assign arithmetic_fabric_req.datapath_math_rsp_valid = legacy_path_rsp.datapath_math_rsp_valid;
@@ -452,7 +461,7 @@ module npu_complex_engine #(
   npu_complex_arithmetic_fabric #(
     .ONLINE_LANES(ONLINE_LANES),
     .ENABLE_FP16_MIXED_PIPELINE(ENABLE_FP16_MIXED_PIPELINE)
-  ) u_arithmetic_fabric (.clk_i, .reset_n, .req_i(arithmetic_fabric_req), .rsp_o(arithmetic_fabric_rsp));
+  ) u_arithmetic_fabric (.clk_i, .reset_n(local_reset_n[2]), .req_i(arithmetic_fabric_req), .rsp_o(arithmetic_fabric_rsp));
   complex_legacy_path_req_t legacy_path_req;
   complex_legacy_path_rsp_t legacy_path_rsp;
   assign legacy_path_req.controller_task_valid = task_router_rsp.controller_task_valid; assign legacy_path_req.datapath_math_operand0 = arithmetic_fabric_rsp.datapath_math_operand0; assign legacy_path_req.datapath_math_operand1 = arithmetic_fabric_rsp.datapath_math_operand1;
@@ -479,11 +488,11 @@ module npu_complex_engine #(
     .ENABLE_LEGACY_SLOW_CONTROLLER(ENABLE_LEGACY_SLOW_CONTROLLER),
     .ENABLE_QWEN_NORM_ONLY_CONTROLLER(ENABLE_QWEN_NORM_ONLY_CONTROLLER),
     .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT)
-  ) u_legacy_path (.clk_i, .reset_n, .req_i(legacy_path_req), .rsp_o(legacy_path_rsp));
+  ) u_legacy_path (.clk_i, .reset_n(local_reset_n[3]), .req_i(legacy_path_req), .rsp_o(legacy_path_rsp));
 
   npu_complex_rope_stream u_rope_stream (
     .clk_i(clk_i),
-    .reset_n(reset_n),
+    .reset_n(local_reset_n[4]),
     .task_valid_i(task_router_rsp.stream_task_valid && !task_router_rsp.stream_qact_q && !task_router_rsp.stream_argmax_q &&
                   !task_router_rsp.stream_quant_q),
     .task_ready_o(rope_stream_task_ready),
@@ -517,7 +526,7 @@ module npu_complex_engine #(
 
   npu_complex_int8_lut_stream u_qact_lut_stream (
     .clk_i(clk_i),
-    .reset_n(reset_n),
+    .reset_n(local_reset_n[5]),
     .task_valid_i(task_router_rsp.stream_task_valid && task_router_rsp.stream_qact_q && !task_router_rsp.stream_argmax_q &&
                   !task_router_rsp.stream_quant_q),
     .task_ready_o(qact_stream_task_ready),
@@ -557,7 +566,7 @@ module npu_complex_engine #(
 
   npu_complex_int8_argmax_stream u_int8_argmax_stream (
     .clk_i(clk_i),
-    .reset_n(reset_n),
+    .reset_n(local_reset_n[6]),
     .task_valid_i(task_router_rsp.stream_task_valid && task_router_rsp.stream_argmax_q && !task_router_rsp.stream_quant_q),
     .task_ready_o(argmax_stream_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q),
@@ -587,7 +596,7 @@ module npu_complex_engine #(
 
   npu_complex_quant_stream u_quant_stream (
     .clk_i(clk_i),
-    .reset_n(reset_n),
+    .reset_n(local_reset_n[7]),
     .task_valid_i(task_router_rsp.stream_task_valid && task_router_rsp.stream_quant_q),
     .task_ready_o(quant_stream_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q),
@@ -647,7 +656,7 @@ module npu_complex_engine #(
 
   npu_complex_fp32_mac_stream u_fp32_mac_stream (
     .clk_i(clk_i),
-    .reset_n(reset_n),
+    .reset_n(local_reset_n[8]),
     .task_valid_i(task_router_rsp.mac_task_valid),
     .task_ready_o(mac_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q),
@@ -701,7 +710,7 @@ module npu_complex_engine #(
   generate
   if (ENABLE_MIXED_FMA_STREAM) begin : g_mixed_fma_stream
   npu_complex_mixed_fma_stream u_mixed_fma_stream (
-    .clk_i(clk_i), .reset_n(reset_n),
+    .clk_i(clk_i), .reset_n(local_reset_n[9]),
     .task_valid_i(task_router_rsp.mixed_task_valid), .task_ready_o(mixed_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q), .fp16_i(task_router_rsp.mixed_fp16_q),
     .add_i(task_router_rsp.mixed_add_q),
@@ -811,7 +820,7 @@ module npu_complex_engine #(
     .wide_req_addr_o(pv_read_addr_o),.wide_rsp_valid_i(pv_read_rsp_valid_i),
     .wide_rsp_ready_o(pv_read_rsp_ready_o),.wide_rsp_data_i(pv_read_rsp_data_i),
     .wide_rsp_status_i(pv_read_rsp_status_i),
-    .clk_i(clk_i), .reset_n(reset_n),
+    .clk_i(clk_i), .reset_n(local_reset_n[10]),
     .task_valid_i(task_router_rsp.online_task_valid), .task_ready_o(online_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q),
     .src0_base_i(task_router_rsp.launch_src0_base_q),
@@ -865,7 +874,7 @@ module npu_complex_engine #(
     .compact_a_i(task_router_rsp.desc_route_q[16'h38*8+17]),
     .dst_dtype_i(task_router_rsp.launch_dst_dtype_q),
     .qparams_base_i(task_router_rsp.launch_quant_qparams_base_q),
-    .clk_i(clk_i), .reset_n(reset_n),
+    .clk_i(clk_i), .reset_n(local_reset_n[11]),
     .task_valid_i(task_router_rsp.dynamic_task_valid), .task_ready_o(dynamic_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q),
     .source_int8_i(task_router_rsp.launch_dynamic_source_int8_q),
@@ -922,7 +931,7 @@ module npu_complex_engine #(
   npu_complex_rms_a8_stream #(
     .CACHE_DEPTH(RMS_A8_CACHE_DEPTH)
   ) u_rms_a8_stream (
-    .clk_i(clk_i), .reset_n(reset_n),
+    .clk_i(clk_i), .reset_n(local_reset_n[12]),
     .task_valid_i(task_router_rsp.rms_task_valid), .task_ready_o(rms_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q),
     .src_base_i(task_router_rsp.launch_src0_base_q),
@@ -967,8 +976,8 @@ module npu_complex_engine #(
       (task_router_rsp.hsum_task_valid && hsum_task_ready);
   wire sum_slice_reject = sum_launch && sum_slice_active_q &&
       sum_slice_mode_q != sum_launch_mode;
-  always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n) begin sum_slice_active_q<=0;sum_slice_mode_q<=0;sum_slice_role_q<=0;end
+  always_ff @(posedge clk_i or negedge local_reset_n[0]) begin
+    if (!local_reset_n[0]) begin sum_slice_active_q<=0;sum_slice_mode_q<=0;sum_slice_role_q<=0;end
     else begin
       if(sum_launch) begin
         sum_slice_mode_q<=sum_launch_mode;
@@ -983,7 +992,7 @@ module npu_complex_engine #(
   npu_complex_fp32_sum_stream u_fp32_sum_stream (
     .clear_i(sum_slice_reject && sum_launch_mode != 0),
     .clk_i(clk_i),
-    .reset_n(reset_n),
+    .reset_n(local_reset_n[13]),
     .task_valid_i(task_router_rsp.sum_task_valid),
     .task_ready_o(sum_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q && !sum_slice_reject),
@@ -1034,7 +1043,7 @@ module npu_complex_engine #(
 
   npu_complex_fp16_sum_stream u_fp16_sum_stream (
     .clear_i(sum_slice_reject && sum_launch_mode == 0),
-    .clk_i(clk_i), .reset_n(reset_n),
+    .clk_i(clk_i), .reset_n(local_reset_n[14]),
     .wide_accum_i(task_router_rsp.launch_dst_dtype_q == NPU_DTYPE_INT32),
     .task_valid_i(task_router_rsp.hsum_task_valid), .task_ready_o(hsum_task_ready),
     .desc_valid_i(task_router_rsp.launch_desc_valid_q && !sum_slice_reject),
