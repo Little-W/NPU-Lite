@@ -218,9 +218,9 @@ def reorder_independent(tasks: Sequence[ScheduleTask], *, priority='critical', _
     return order
 
 
-def optimize_window(tasks: Sequence[ScheduleTask], **kwargs) -> tuple[list[int], dict]:
+def optimize_window(tasks: Sequence[ScheduleTask], *, _graph=None, **kwargs) -> tuple[list[int], dict]:
     """Score candidates with the bounded model; keep the original on ties/regression."""
-    graph = dependency_graph(tasks)
+    graph = dependency_graph(tasks) if _graph is None else _graph
     baseline = simulate_window(tasks, _graph=graph, **kwargs)
     best_order = list(range(len(tasks)))
     best = baseline

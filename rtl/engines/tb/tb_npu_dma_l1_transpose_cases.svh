@@ -61,6 +61,7 @@ task automatic transpose_case(input integer rows,columns,source_stride,destinati
 endtask
 
 task automatic check_transposes;
+  transpose_case(8,64,128,16); // GQA 按8行填充后的原生 Direct A 面板。
   transpose_case(16,64,512,32,0,0,-1,-1,0); // 导出器省略inner stride时仍是标准INT16连续内维。
   transpose_case(4,4,8,8);
   transpose_case(8,8,16,16);

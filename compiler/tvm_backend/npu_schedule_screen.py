@@ -18,7 +18,7 @@ from compiler.traditional.npu_window_schedule import (
 BITS = {'int4': 4, 'int8': 8, 'int16': 16, 'int32': 32, 'fp16': 16, 'fp32': 32}
 
 
-def memory_accesses(operation, tensors):
+def memory_accesses(operation, tensors, *, direct_result_bypass=False):
     effects = declared_effects(operation)
     if effects is not None:
         return effects
@@ -35,6 +35,10 @@ def memory_accesses(operation, tensors):
             continue  # REDUCE/FINAL do not re-read the GEMM operands/profile.
         if group_phase == 'accum' and role == 'src0':
             continue  # Dynamic A8's source row is not the Matrix A8 code buffer.
+        if group_phase == 'accum' and role == 'dst' and direct_result_bypass:
+            # npu_matrix_engine wires DIRECT_RESULT_BYPASS=1: the private
+            # partial-result bus replaces the compatibility L1 C scratch.
+            continue
         if (engine == 'complex' and operation['opcode'] == 'ONLINE_SOFTMAX_PV'
                 and f.get('online_mode') == 'final' and role != 'dst'):
             continue
@@ -53,6 +57,11 @@ def memory_accesses(operation, tensors):
                         size *= 64  # One complete 64-value row for each score.
                     elif role == 'dst':
                         size = 16+64*4  # Magic/max/sum and FP32 numerators.
+                if operation['opcode'] == 'ARGMAX':
+                    if role == 'src0' and f.get('matrix_tiled_c'):
+                        size = ceil(int(f.get('length', 1))/16)*64
+                    elif role == 'dst':
+                        size = 4  # Only the selected UINT32 index is stored.
                 if role == 'quant_params':
                     # These four admitted ABI records are exactly 16 words.
                     # ACT tables and other records need an explicit extent.
@@ -87,10 +96,15 @@ def memory_accesses(operation, tensors):
                                   or (operation['opcode'] == 'RMS_A8' and role == 'src2')):
             # M4TS is updated by the producer as well as read for configuration.
             writes.append(region)
-    # MQR state/wide/shifts/summary are read-modify-write, not just common.dst.
+    # Group-requant effects are phase-specific. FINAL only reads packed shifts
+    # and never touches the external output-scale record. That record is
+    # written once by REDUCE; its later Complex readers may overlap FINAL.
+    # Treating every pointer as RMW invents a WAR edge for every output tile.
     if engine == 'matrix' and operation['opcode'].startswith('MQR4'):
         for role in ('state', 'common_shifts', 'summaries', 'output_scale'):
-            if group_phase == 'final' and role == 'summaries':
+            if ((group_phase == 'final' and role in ('summaries', 'output_scale'))
+                    or (group_phase == 'accum' and role == 'output_scale')
+                    or (group_phase == 'reduce' and role == 'common_shifts')):
                 continue
             ref = f.get(role)
             if ref is None:
@@ -100,8 +114,11 @@ def memory_accesses(operation, tensors):
                 known = False
                 continue
             r = (str(t['space']), int(t['addr']), int(t['addr'])+int(t['region_bytes']))
-            reads.append(r)
-            writes.append(r)
+            if not (role == 'output_scale' and group_phase == 'reduce'):
+                reads.append(r)
+            if not ((role == 'common_shifts' and group_phase == 'final')
+                    or (role == 'summaries' and group_phase == 'reduce')):
+                writes.append(r)
         # aux1 points to the wide accumulator; conservatively keep all users ordered.
         if group_phase == 'accum' and common.get('aux1'):
             t = tensor(common['aux1'], tensors)
@@ -110,15 +127,58 @@ def memory_accesses(operation, tensors):
     return tuple(reads), tuple(writes), known
 
 
-def build_tasks(document, costs: CostModel):
+def _event_ordered_argmax(operations):
+    """Prove the hidden ARGMAX reduction state is ordered by real events.
+
+    PARTIAL/FINAL share Complex state, not a global Matrix/DMA fence. Only
+    relax the conservative cut when explicit ancestors (or a real ordered
+    command) already serialize every earlier ARGMAX. No event is invented.
+    """
+    ancestors, last = {}, None
+    chain_valid = True
+    certified = set()
+    for operation in operations:
+        name = str(operation['name'])
+        if operation.get('flags', {}).get('ordered'):
+            ancestors.clear()
+            last = None
+            chain_valid = True
+            continue
+        inherited = 0
+        for parent in operation.get('depends_on', ()):
+            if parent in ancestors:
+                bit, parents = ancestors[parent]
+                inherited |= bit | parents
+        bit = 1 << len(ancestors)
+        ancestors[name] = bit, inherited
+        if operation['engine'] == 'complex' and operation['opcode'] == 'ARGMAX':
+            chain_valid = chain_valid and (last is None or bool(last & inherited))
+            if chain_valid:
+                certified.add(name)
+            last = bit
+    return certified
+
+
+def build_tasks(document, costs: CostModel, *, for_reorder=True):
     tasks = []
     tensors = document.get('tensors', {})
     patch_target = False
     guarded_records = 0
+    previous_meta = None
+    event_ordered_argmax = _event_ordered_argmax(document['operations'])
     for op in document['operations']:
-        reads, writes, known = memory_accesses(op, tensors)
-        barrier = (bool(op.get('flags', {}).get('ordered')) or op['engine'] == 'control'
-                   or not known or patch_target or guarded_records > 0)
+        reads, writes, known = memory_accesses(op, tensors, direct_result_bypass=
+            document.get('target', {}).get('matrix_result_transport') == 'private_return')
+        metadata = op['engine'] == 'control' and op['opcode'] in ('CONTEXT_PATCH', 'CONTEXT_GUARD')
+        barrier = (bool(op.get('flags', {}).get('ordered'))
+                   or (op['engine'] == 'control' and (for_reorder or not metadata))
+                   or not known or (for_reorder and (patch_target or guarded_records > 0)))
+        dependencies = tuple(op.get('depends_on', ()))
+        if not for_reorder and previous_meta is not None:
+            # Sequencer metadata is processed before its physical successor;
+            # it does not wait for already dispatched engines to drain.
+            dependencies += (previous_meta,)
+        previous_meta = str(op['name']) if metadata else None
         # CONTEXT_PATCH modifies the immediately following command. Its target
         # cannot be moved away even when its memory is independent.
         patch_target = op['opcode'] == 'CONTEXT_PATCH'
@@ -127,11 +187,12 @@ def build_tasks(document, costs: CostModel):
             guarded_records = int(op['fields']['control']['skip_commands'])
         # Even absent explicit ordered flags, reductions can carry internal
         # state across slices. They are never converted to pointwise chains.
-        if op['engine'] == 'complex' and op['opcode'] in (
-            'NORM', 'STAT', 'SOFTMAX', 'FP32_SUM', 'ARGMAX'):
+        if (op['engine'] == 'complex' and op['opcode'] in (
+            'NORM', 'STAT', 'SOFTMAX', 'FP32_SUM', 'ARGMAX')
+                and not (op['opcode'] == 'ARGMAX' and str(op['name']) in event_ordered_argmax)):
             barrier = True
         tasks.append(ScheduleTask(str(op['name']), op['engine'], costs.duration(op, tensors),
-                                  tuple(op.get('depends_on', ())), reads, writes, barrier))
+                                  dependencies, reads, writes, barrier))
     return tasks
 
 
@@ -324,7 +385,7 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
         model = CostModel(observations, bound=bound, group_cycles=group_cycles,
                           direct_cycles=direct_cycles, calibration_group_cycles=calibration_group_cycles)
         if prototype is None:
-            tasks = build_tasks(expanded, model)
+            tasks = build_tasks(expanded, model, for_reorder=False)
             prototype = tasks
             graph = dependency_graph(tasks)
         else:
@@ -350,7 +411,7 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
             original_model = CostModel(observations, bound=bound, group_cycles=group_cycles,
                                        direct_cycles=direct_cycles, calibration_group_cycles=calibration_group_cycles)
             if original_prototype is None:
-                original_tasks = build_tasks(original_expanded, original_model)
+                original_tasks = build_tasks(original_expanded, original_model, for_reorder=False)
                 original_prototype = original_tasks
                 original_graph = dependency_graph(original_tasks)
             else:
@@ -411,7 +472,7 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
                   reordered_operations=sum(i != j for i, j in enumerate(order)),
                   notes=['Screening model; not measured full-token throughput.',
                          'Missing cost shapes use explicit analytical costs and a wider uncertainty band.',
-                         'Ordered/stateful/unknown-footprint operations remain cuts.',
+                         'Ordered/stateful/unknown-footprint operations remain cuts; sequencer PATCH/GUARD are not engine drains.',
                          'Bank contention is not re-simulated; CPU/UART tail uses explicit assumptions.',
                          'A group service different from the calibration reference is an unimplemented hardware scenario.',
                          'Only explicit graph dependencies and proven non-conflicting memory can be reordered.'])

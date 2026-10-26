@@ -1,0 +1,1153 @@
+{
+  "schema": "transformer_npu.schedule_screen.v1",
+  "context_tokens": 1024,
+  "clock_hz": 200000000,
+  "window": 8,
+  "issue_cycles": 4,
+  "group_service_cycles": 54,
+  "calibration_group_service_cycles": 54,
+  "bounds": {
+    "low": {
+      "estimated_cycles": 33672776,
+      "matrix_complex_overlap_cycles": 1080312,
+      "engine_service_cycles": {
+        "dma": 13174466,
+        "complex": 11648557,
+        "matrix": 18932127,
+        "control": 14948
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "engine_graph_cycles": 33483887,
+      "matrix_useful_mac_duty_estimate": 0.034566427744753665,
+      "estimated_token_per_s": 5.93951624303265,
+      "engine_active_fraction": {
+        "dma": 0.391249774001407,
+        "complex": 0.34593396754695843,
+        "matrix": 0.562238379158285,
+        "control": 0.0004439194440042603
+      },
+      "matrix_complex_overlap_fraction": 0.03208265335771544,
+      "useful_ddr_payload_fraction": 0.25820259072195295
+    },
+    "median": {
+      "estimated_cycles": 34496233,
+      "matrix_complex_overlap_cycles": 1163664,
+      "engine_service_cycles": {
+        "dma": 13814062,
+        "complex": 11990726,
+        "matrix": 19275864,
+        "control": 14948
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "engine_graph_cycles": 34307344,
+      "matrix_useful_mac_duty_estimate": 0.03395002164364721,
+      "estimated_token_per_s": 5.79773449466207,
+      "engine_active_fraction": {
+        "dma": 0.4004513188440025,
+        "complex": 0.3475952287312067,
+        "matrix": 0.5587817081360739,
+        "control": 0.00043332267613104306
+      },
+      "matrix_complex_overlap_fraction": 0.03373307456498221,
+      "useful_ddr_payload_fraction": 0.2520390559746045,
+      "service_breakdown": {
+        "matrix/MQR4_CONTINUE/accum": {
+          "tasks": 18840,
+          "cycles": 12206856
+        },
+        "dma/COPY_1D": {
+          "tasks": 15165,
+          "cycles": 10920661
+        },
+        "complex/ONLINE_SOFTMAX_PV": {
+          "tasks": 3024,
+          "cycles": 8815296
+        },
+        "matrix/DIRECT_GEMM": {
+          "tasks": 12568,
+          "cycles": 3433224
+        },
+        "matrix/MQR4_CONTINUE/final": {
+          "tasks": 18840,
+          "cycles": 2694120
+        },
+        "complex/REQUANTIZE": {
+          "tasks": 2572,
+          "cycles": 1507068
+        },
+        "dma/PACK": {
+          "tasks": 22272,
+          "cycles": 1470720
+        },
+        "dma/TRANSPOSE_2D": {
+          "tasks": 3120,
+          "cycles": 1367472
+        },
+        "matrix/MQR4_INLINE/reduce": {
+          "tasks": 168,
+          "cycles": 786360
+        },
+        "complex/FP32_MUL_SCALE": {
+          "tasks": 1104,
+          "cycles": 575040
+        },
+        "complex/F2I": {
+          "tasks": 1248,
+          "cycles": 204768
+        },
+        "complex/ARGMAX": {
+          "tasks": 651,
+          "cycles": 164956
+        },
+        "complex/ACT": {
+          "tasks": 456,
+          "cycles": 147216
+        },
+        "matrix/MQR4_GEMM/accum": {
+          "tasks": 168,
+          "cycles": 131280
+        },
+        "complex/MUL_RESCALE": {
+          "tasks": 456,
+          "cycles": 120840
+        },
+        "complex/ADD_RESCALE": {
+          "tasks": 192,
+          "cycles": 104640
+        },
+        "complex/FP32_REQUANTIZE": {
+          "tasks": 336,
+          "cycles": 95088
+        },
+        "complex/RMS_A8": {
+          "tasks": 49,
+          "cycles": 81046
+        },
+        "complex/DYNAMIC_A8": {
+          "tasks": 48,
+          "cycles": 68976
+        },
+        "complex/FP32_MAC": {
+          "tasks": 144,
+          "cycles": 58176
+        },
+        "complex/ROPE": {
+          "tasks": 384,
+          "cycles": 47616
+        },
+        "dma/SCATTER_ND": {
+          "tasks": 24,
+          "cycles": 41664
+        },
+        "matrix/MQR4_INLINE/final": {
+          "tasks": 168,
+          "cycles": 24024
+        },
+        "dma/FILL": {
+          "tasks": 48,
+          "cycles": 13248
+        },
+        "control/CONTEXT_PATCH": {
+          "tasks": 2928,
+          "cycles": 11712
+        },
+        "control/EVENT_REARM_RANGE": {
+          "tasks": 498,
+          "cycles": 1992
+        },
+        "control/CONTEXT_GUARD": {
+          "tasks": 192,
+          "cycles": 768
+        },
+        "dma/GATHER_ND": {
+          "tasks": 1,
+          "cycles": 297
+        },
+        "control/SET_KV_WINDOW": {
+          "tasks": 52,
+          "cycles": 208
+        },
+        "control/CONTEXT_LOOP_BEGIN": {
+          "tasks": 24,
+          "cycles": 96
+        },
+        "control/CONTEXT_LOOP_END": {
+          "tasks": 24,
+          "cycles": 96
+        },
+        "control/SET_WEIGHT_WINDOW": {
+          "tasks": 18,
+          "cycles": 72
+        },
+        "control/GLOBAL_FENCE": {
+          "tasks": 1,
+          "cycles": 4
+        }
+      }
+    },
+    "high": {
+      "estimated_cycles": 35893216,
+      "matrix_complex_overlap_cycles": 1296864,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 12540952,
+        "matrix": 19867790,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "engine_graph_cycles": 35704327,
+      "matrix_useful_mac_duty_estimate": 0.032938540220125136,
+      "estimated_token_per_s": 5.572083593735373,
+      "engine_active_fraction": {
+        "dma": 0.40820195660372144,
+        "complex": 0.34939616444511407,
+        "matrix": 0.5535249335138985,
+        "control": 0.0005205719097447272
+      },
+      "matrix_complex_overlap_fraction": 0.03613117308853016,
+      "useful_ddr_payload_fraction": 0.2422295622660282
+    }
+  },
+  "coverage": {
+    "measured_shape_tasks": 87911,
+    "analytical_tasks": 17872,
+    "unprofiled_shape_count": 27,
+    "unprofiled_top": [
+      [
+        "('direct', 1, 16, 896, 'int8', 'int4', 1, 1, 0, 1)",
+        9487
+      ],
+      [
+        "('control', 'CONTEXT_PATCH')",
+        2928
+      ],
+      [
+        "('complex', 136, 1, 256, 256, 'int32', 'int16', 0, 0, 0)",
+        1152
+      ],
+      [
+        "('complex', 146, 1, 256, 256, 'int32', 'int32', 0, 0, 0)",
+        1056
+      ],
+      [
+        "('complex', 141, 1, 256, 256, 'int8', 'int32', 1, 0, 0)",
+        585
+      ],
+      [
+        "('dma', 32, 'ddr', 'l1', 'int8', 'int8', 129024, 0, 0, 0, 0, 0, 0, 0, 0)",
+        520
+      ],
+      [
+        "('dma', 32, 'ddr', 'l1', 'int8', 'int8', 8064, 0, 0, 0, 0, 0, 0, 0, 0)",
+        520
+      ],
+      [
+        "('control', 'EVENT_REARM_RANGE')",
+        498
+      ],
+      [
+        "('complex', 136, 1, 128, 128, 'int32', 'int16', 0, 0, 0)",
+        384
+      ],
+      [
+        "('control', 'CONTEXT_GUARD')",
+        192
+      ],
+      [
+        "('complex', 139, 1, 256, 256, 'int32', 'int32', 0, 0, 0)",
+        72
+      ],
+      [
+        "('complex', 139, 1, 128, 128, 'int32', 'int32', 0, 0, 0)",
+        72
+      ],
+      [
+        "('dma', 32, 'ddr', 'l1', 'int8', 'int8', 896, 0, 0, 0, 0, 0, 0, 0, 0)",
+        65
+      ],
+      [
+        "('complex', 141, 1, 32, 32, 'int8', 'int32', 1, 0, 0)",
+        65
+      ],
+      [
+        "('control', 'SET_KV_WINDOW')",
+        52
+      ]
+    ]
+  },
+  "current_program_bounds": {
+    "low": {
+      "estimated_cycles": 34503848,
+      "matrix_complex_overlap_cycles": 942984,
+      "engine_service_cycles": {
+        "dma": 13174466,
+        "complex": 11648557,
+        "matrix": 18932127,
+        "control": 14948
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "engine_graph_cycles": 34314959,
+      "estimated_token_per_s": 5.796454934533679
+    },
+    "median": {
+      "estimated_cycles": 35471696,
+      "matrix_complex_overlap_cycles": 942120,
+      "engine_service_cycles": {
+        "dma": 13814062,
+        "complex": 11990726,
+        "matrix": 19275864,
+        "control": 14948
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "engine_graph_cycles": 35282807,
+      "estimated_token_per_s": 5.638298208239042
+    },
+    "high": {
+      "estimated_cycles": 37067003,
+      "matrix_complex_overlap_cycles": 941448,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 12540952,
+        "matrix": 19867790,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "engine_graph_cycles": 36878114,
+      "estimated_token_per_s": 5.395634494647436
+    }
+  },
+  "scheduling_cycle_saving": {
+    "low": 831072,
+    "median": 975463,
+    "high": 1173787
+  },
+  "ddr_traffic_lower_bound": {
+    "read_bytes": 278208448,
+    "write_bytes": 12288,
+    "estimated_cycles": 10867998,
+    "bytes_per_cycle": 32,
+    "efficiency": 0.8,
+    "excludes_instruction_and_descriptor_bytes": true
+  },
+  "arithmetic_roofline": {
+    "useful_macs": {
+      "w4a8": 493961216,
+      "w8a8": 0,
+      "w16a16": 22020096
+    },
+    "peak_macs_per_cycle": {
+      "w4a8": 1024,
+      "w8a8": 512,
+      "w16a16": 128
+    },
+    "arithmetic_only_cycles": 654416,
+    "scope": "128 physical PE configuration; excludes reduction, scale and data supply"
+  },
+  "parallelism_budget": {
+    "engine_serial_floor_cycles": 19275864,
+    "engine_only_token_per_s": 10.375669801364028,
+    "additional_cycles_to_remove": 14496233,
+    "complex_service_cycles": 11990726,
+    "matrix_service_cycles": 19275864,
+    "dma_service_cycles": 13814062,
+    "is_hardware_lower_bound": false
+  },
+  "inference_scope": "one decode token at the supplied actual history; prefill excluded",
+  "output_assumptions": {
+    "cpu_tail_cycles": 50000,
+    "text_bytes_per_token": 8.0,
+    "uart_baud": 115200,
+    "uart_tail_cycles": 138889,
+    "calibrated": false
+  },
+  "hardware_projection": false,
+  "event_contract_audit": {
+    "unencoded_cross_engine_edges": 0,
+    "examples": [],
+    "deployable_event_contract": true
+  },
+  "target_token_per_s": 10.0,
+  "target_cycle_budget": 20000000,
+  "graph_estimate_meets_target": false,
+  "measured_shape_coverage_complete": false,
+  "hardware_target_verified": false,
+  "semantic_acceptance": false,
+  "reordered_operations": 45378,
+  "notes": [
+    "Screening model; not measured full-token throughput.",
+    "Missing cost shapes use explicit analytical costs and a wider uncertainty band.",
+    "Ordered/stateful/unknown-footprint operations remain cuts; sequencer PATCH/GUARD are not engine drains.",
+    "Bank contention is not re-simulated; CPU/UART tail uses explicit assumptions.",
+    "A group service different from the calibration reference is an unimplemented hardware scenario.",
+    "Only explicit graph dependencies and proven non-conflicting memory can be reordered."
+  ],
+  "fixed_program_search": {
+    "baseline": {
+      "estimated_cycles": 23829839,
+      "matrix_complex_overlap_cycles": 822168,
+      "engine_service_cycles": {
+        "dma": 10960582,
+        "complex": 3404918,
+        "matrix": 18316248,
+        "control": 3524
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1
+    },
+    "optimized": {
+      "estimated_cycles": 23082112,
+      "matrix_complex_overlap_cycles": 985032,
+      "engine_service_cycles": {
+        "dma": 10960582,
+        "complex": 3404918,
+        "matrix": 18316248,
+        "control": 3524
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1
+    },
+    "trials": [
+      {
+        "priority": "critical",
+        "estimated_cycles": 23194497
+      },
+      {
+        "priority": "matrix",
+        "estimated_cycles": 23082112
+      },
+      {
+        "priority": "complex",
+        "estimated_cycles": 23088840
+      },
+      {
+        "priority": "dma",
+        "estimated_cycles": 23201385
+      }
+    ]
+  },
+  "input_document": "/home/yusen/opt/npu_attention_pipeline_20261026/release/chunk128/document.json",
+  "input_sha256": "36805f3b5bfbb2f6c692d2aec17938dceb53dd5a9ef45b1aa1e75af7c132d3ee",
+  "cost_logs": {},
+  "fallback_cost_logs": {},
+  "dma_segment_cost_logs": {},
+  "dma_transpose_cost_logs": {},
+  "unit_only_calibrated_shapes": [
+    [
+      "complex",
+      144,
+      1,
+      2,
+      2,
+      "int32",
+      "int32",
+      0,
+      0,
+      0
+    ],
+    [
+      "complex",
+      144,
+      1,
+      0,
+      0,
+      "int32",
+      "int32",
+      0,
+      0,
+      2
+    ],
+    [
+      "complex",
+      144,
+      1,
+      1,
+      1,
+      "int16",
+      "int32",
+      0,
+      0,
+      0
+    ],
+    [
+      "complex",
+      144,
+      1,
+      1,
+      1,
+      "int16",
+      "int32",
+      0,
+      0,
+      1
+    ],
+    [
+      "complex",
+      144,
+      1,
+      1,
+      1,
+      "int32",
+      "int32",
+      0,
+      0,
+      0
+    ],
+    [
+      "complex",
+      144,
+      1,
+      1,
+      1,
+      "int32",
+      "int32",
+      0,
+      0,
+      1
+    ],
+    [
+      "complex",
+      144,
+      1,
+      128,
+      128,
+      "int16",
+      "int32",
+      0,
+      0,
+      0
+    ],
+    [
+      "complex",
+      144,
+      1,
+      128,
+      128,
+      "int16",
+      "int32",
+      0,
+      0,
+      1
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      8192,
+      64,
+      128,
+      512,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      4096,
+      32,
+      128,
+      512,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      1024,
+      32,
+      32,
+      64,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      37,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      8192,
+      64,
+      128,
+      512,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      4096,
+      32,
+      128,
+      512,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      37,
+      "l1",
+      "l1",
+      "int32",
+      "int32",
+      128,
+      4,
+      32,
+      64,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      37,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      512,
+      64,
+      8,
+      16,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      37,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      512,
+      64,
+      8,
+      8,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      64,
+      4,
+      16,
+      32,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      37,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      64,
+      4,
+      16,
+      32,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      37,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      128,
+      64,
+      2,
+      8,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      64,
+      4,
+      16,
+      32,
+      0,
+      0,
+      0,
+      2,
+      0
+    ],
+    [
+      "dma",
+      37,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      64,
+      4,
+      16,
+      32,
+      0,
+      0,
+      0,
+      0,
+      2
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      8,
+      1,
+      8,
+      8,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      37,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      8,
+      1,
+      8,
+      8,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      2048,
+      256,
+      8,
+      16,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int8",
+      "int8",
+      2400,
+      300,
+      8,
+      16,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      32,
+      0,
+      0,
+      0,
+      4,
+      4,
+      8,
+      0,
+      0,
+      8,
+      2,
+      2
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      128,
+      0,
+      0,
+      0,
+      8,
+      8,
+      16,
+      0,
+      0,
+      16,
+      2,
+      2
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      1024,
+      0,
+      0,
+      0,
+      16,
+      32,
+      64,
+      0,
+      0,
+      32,
+      2,
+      2
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      1024,
+      0,
+      0,
+      0,
+      32,
+      16,
+      32,
+      0,
+      0,
+      64,
+      2,
+      2
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      16384,
+      0,
+      0,
+      0,
+      64,
+      128,
+      512,
+      0,
+      0,
+      256,
+      2,
+      2
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      480,
+      0,
+      0,
+      0,
+      12,
+      20,
+      64,
+      0,
+      0,
+      32,
+      2,
+      2
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      42,
+      0,
+      0,
+      0,
+      3,
+      7,
+      16,
+      0,
+      0,
+      8,
+      2,
+      2
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      32,
+      0,
+      0,
+      0,
+      4,
+      4,
+      8,
+      2,
+      0,
+      8,
+      2,
+      2
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      32,
+      0,
+      0,
+      0,
+      4,
+      4,
+      8,
+      0,
+      2,
+      8,
+      2,
+      2
+    ],
+    [
+      "dma",
+      36,
+      "l1",
+      "l1",
+      "int32",
+      "int32",
+      64,
+      8,
+      8,
+      128,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      "dma",
+      35,
+      "l1",
+      "l1",
+      "int16",
+      "int16",
+      1024,
+      0,
+      0,
+      0,
+      8,
+      64,
+      128,
+      0,
+      0,
+      16,
+      2,
+      2
+    ],
+    [
+      "direct",
+      7,
+      16,
+      64,
+      "int16",
+      "int16",
+      1,
+      0,
+      0,
+      1
+    ],
+    [
+      "complex",
+      132,
+      1,
+      16,
+      16,
+      "int32",
+      "int16",
+      0,
+      0,
+      0
+    ],
+    [
+      "complex",
+      132,
+      1,
+      32,
+      32,
+      "int32",
+      "int16",
+      0,
+      0,
+      0
+    ],
+    [
+      "complex",
+      132,
+      1,
+      64,
+      64,
+      "int32",
+      "int16",
+      0,
+      0,
+      0
+    ],
+    [
+      "complex",
+      132,
+      1,
+      128,
+      128,
+      "int32",
+      "int16",
+      0,
+      0,
+      0
+    ],
+    [
+      "complex",
+      132,
+      1,
+      256,
+      256,
+      "int32",
+      "int16",
+      0,
+      0,
+      0
+    ]
+  ],
+  "calibration_provenance": {
+    "clock_hz": 200000000,
+    "ddr_timing": true,
+    "matrix_physical_pes": 128,
+    "complex_online_pv_lanes": 8,
+    "npu_axi_bits": 256,
+    "system_axi_bits": 256,
+    "binary_sha256": "e6e061b4ee5c0f46628120905b14ba858ed793bc47c4a9386c77cb48a394dd67",
+    "simulation_threads": 2,
+    "manifest_sha256": "2715639ee4ef7aa7c656bdb6a30fa65ea9532b7f617d3dd96a2514d58d7be834",
+    "rtl_features": {
+      "dma_segment_pipeline": true,
+      "matrix_natural_width_decode": true,
+      "matrix_early_half": true,
+      "complex_registered_row_boundary": true,
+      "dma_transpose_pipeline": true
+    },
+    "group_service_reference_cycles": 54,
+    "hybrid_profile_note": "QK M7, INT32 PACK, padded transpose and scalar QRQ1 row service from completed unit data tests; remaining shapes prior SoC; native FMA fast input disabled"
+  },
+  "analysis_wall_seconds": 43.73732512304559
+}

@@ -3164,6 +3164,7 @@ def allocate_dependency_events(
             raise fail(f"operations[{index}].name", f"duplicate name {name!r}")
         names[name] = index
     needed: list[str] = []
+    needed_seen: set[str] = set()
     dependencies: dict[str, list[str]] = {}
     for index, operation in enumerate(operations):
         name = str(operation["name"])
@@ -3192,7 +3193,8 @@ def allocate_dependency_events(
                     "event rearm commands do not produce dependency events",
                 )
             values.append(dependency)
-            if dependency not in needed:
+            if dependency not in needed_seen:
+                needed_seen.add(dependency)
                 needed.append(dependency)
         if len(values) > 2:
             raise fail(

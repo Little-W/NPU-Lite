@@ -2205,6 +2205,66 @@ def _namespace_static_mqr4_fragment(
     return tensors, operations
 
 
+def _overlap_shared_a8_consumer(
+    operations: list[dict[str, Any]],
+    *,
+    previous_matrix_terminal: str,
+    same_bank_epilogue_terminal: str | None,
+    projection: str,
+) -> None:
+    """Start the next shared-A8 Linear before the previous bias epilogue retires.
+
+    Matrix work may reuse the A8 codes after the previous Linear's final Matrix
+    command. FINAL output and output scale use ping-pong banks, so only the
+    last epilogue that used the same bank fences the next FINAL. State, weight,
+    and ACCUM work can overlap the other bank's Complex epilogue.
+    """
+
+    if not operations:
+        raise Qwen25StaticFullTokenError(
+            f"{projection} shared-A8 consumer has no operations"
+        )
+    first = operations[0]
+    first["depends_on"] = [previous_matrix_terminal]
+    first_final = next(
+        (
+            operation
+            for operation in operations
+            if operation.get("engine") == "matrix"
+            and operation.get("fields", {}).get("matrix", {}).get("phase")
+            == "final"
+        ),
+        None,
+    )
+    if first_final is None:
+        raise Qwen25StaticFullTokenError(
+            f"{projection} shared-A8 consumer has no Matrix FINAL"
+        )
+    dependencies = [str(item) for item in first_final.get("depends_on", [])]
+    if (
+        same_bank_epilogue_terminal is not None
+        and same_bank_epilogue_terminal not in dependencies
+    ):
+        dependencies.append(same_bank_epilogue_terminal)
+    if len(dependencies) > 2:
+        raise Qwen25StaticFullTokenError(
+            f"{projection} Matrix FINAL exceeds the two-event wait limit"
+        )
+    first_final["depends_on"] = dependencies
+    if same_bank_epilogue_terminal is not None:
+        # REDUCE publishes the scale in the same ping-pong bank as FINAL.
+        # Its write must not overtake an older epilogue's scale read.
+        reduce = next((operation for operation in operations
+                       if operation.get("engine") == "matrix"
+                       and operation.get("fields", {}).get("matrix", {}).get("phase") == "reduce"), None)
+        if reduce is None:
+            raise Qwen25StaticFullTokenError(f"{projection} has no Matrix REDUCE")
+        waits = list(dict.fromkeys([*reduce.get("depends_on", []), same_bank_epilogue_terminal]))
+        if len(waits) > 2:
+            raise Qwen25StaticFullTokenError(f"{projection} Matrix REDUCE exceeds two events")
+        reduce["depends_on"] = waits
+
+
 def _replace_layer_linears_with_mqr4(
     tensors: dict[str, Any],
     operations: list[dict[str, Any]],
@@ -3238,7 +3298,18 @@ def _overlap_lm_head_segment_prefetch(
         operations.remove(profile)
         rearm_index = operations.index(rearm)
         operations[rearm_index + 1:rearm_index + 1] = [weight, profile]
-        for operation in argmax:
+        last_chain_event = argmax_join_event + len(argmax) - 1
+        if last_chain_event > npu_assembler.MAX_EVENT_ID:
+            raise Qwen25StaticFullTokenError("LM-head ARGMAX chain exceeds its event pool")
+        rearm_operations[segment+1]["signal_event"] = last_chain_event
+        for index, operation in enumerate(argmax):
+            if index:
+                operation["depends_on"] = list(dict.fromkeys([
+                    *operation.get("depends_on", []), str(argmax[index-1]["name"])]))
+                if len(operation["depends_on"]) > 2:
+                    raise Qwen25StaticFullTokenError("LM-head ARGMAX exceeds two event waits")
+            operation["signal_event"] = (argmax_join_event if index+1 == len(argmax)
+                                         else argmax_join_event+1+index)
             flags = dict(operation.get("flags", {}))
             flags.pop("ordered", None)
             if flags:
@@ -3385,6 +3456,18 @@ def _overlap_mqr4_gate_glue_with_up(
         # SiLU reads only the gate projection.  It is independent of the up
         # projection requant and can run during up's Matrix accumulation.
         silu_operation["depends_on"] = [str(gate_operation["name"])]
+    up_terminal = next((str(item["name"]) for item in reversed(operations)
+                        if str(item.get("name", "")).startswith(f"{scope}.mqr4.up_proj.")), None)
+    if up_terminal is None:
+        raise Qwen25StaticFullTokenError(f"layer{layer} has no UP output terminal")
+    for index, up_operation in enumerate(up_ops):
+        # Gate glue now starts before UP completes, so its old implicit
+        # UP-readiness proof is gone. Rebuild a real UP producer/join chain.
+        waits = list(dict.fromkeys([*up_operation.get("depends_on", []),
+            up_terminal if index == 0 else str(up_ops[index-1]["name"])]))
+        if len(waits) > 2:
+            raise Qwen25StaticFullTokenError(f"layer{layer} UP requant exceeds two events")
+        up_operation["depends_on"] = waits
     for up_operation, silu_operation, swiglu_operation in zip(
         up_ops, silu_ops, swiglu_ops, strict=True
     ):
@@ -3791,6 +3874,7 @@ def build_structural_document(
     reusable_context: bool = False,
     reusable_rope_table_offset: int = 0,
     reusable_attention_chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
+    batch_qk_heads: bool = False,
 ) -> dict[str, Any]:
     """Build the complete topology while keeping unvalidated scales fail-closed."""
 
@@ -3915,6 +3999,7 @@ def build_structural_document(
                 ),
             },
             reusable_attention_chunk_tokens=reusable_attention_chunk_tokens,
+            batch_qk_heads=batch_qk_heads,
         )
         if static_layouts is not None:
             _bind_qk_requant(
@@ -4379,6 +4464,7 @@ def build_structural_document(
             "axi_addr_bits": 40,
             "relocatable_gaddr": True,
             "compiler_managed_command_id_reuse": True,
+            "matrix_result_transport": "private_return",
         },
         "tensors": tensors,
         "operations": operations,
@@ -4388,6 +4474,7 @@ def build_structural_document(
             "model_layers": vertical.QWEN25_LAYERS,
             "composition_linear_count": len(composition["linears"]),
             "composition_segment_count": len(loaded),
+            "batched_attention_qk": batch_qk_heads,
             "repacked_weight_bytes": repacked_weight_bytes,
             "repacked_parameter_bytes": repacked_parameter_bytes,
             "whole_token_executable": False,
@@ -4495,6 +4582,7 @@ def produce(
     kv_capacity: int = DEFAULT_KV_CAPACITY,
     reusable_context: bool = False,
     reusable_attention_chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
+    batch_qk_heads: bool = False,
     tokenizer_path: Path | None = None,
 ) -> dict[str, Any]:
     if not 1 <= kv_capacity <= vertical.QWEN25_HARDWARE_CONTEXT_MAX_TOKENS:
@@ -4597,6 +4685,7 @@ def produce(
         reusable_context=reusable_context,
         reusable_rope_table_offset=int(final_layout.get("rope_table", 0)),
         reusable_attention_chunk_tokens=reusable_attention_chunk_tokens,
+        batch_qk_heads=batch_qk_heads,
     )
     compiled, command_image = npu_assembler.compile_document(document)
     if reusable_context:
@@ -4641,6 +4730,7 @@ def produce(
             reusable_context=reusable_context,
             reusable_rope_table_offset=int(final_layout.get("rope_table", 0)),
             reusable_attention_chunk_tokens=reusable_attention_chunk_tokens,
+            batch_qk_heads=batch_qk_heads,
         )
         compiled, command_image = npu_assembler.compile_document(document)
     if not reusable_context:
@@ -4992,6 +5082,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "smaller chunks reduce padded short-prefix work"
         ),
     )
+    parser.add_argument("--batch-qk-heads", action="store_true",
+                        help="batch GQA query heads and pipeline Matrix/DMA/Complex scores")
     parser.add_argument(
         "--tokenizer",
         type=Path,
@@ -5015,6 +5107,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 kv_capacity=kv_capacity,
                 reusable_context=args.reusable_context,
                 reusable_attention_chunk_tokens=args.attention_chunk_tokens,
+                batch_qk_heads=args.batch_qk_heads,
                 tokenizer_path=args.tokenizer,
             ),
             sort_keys=True,

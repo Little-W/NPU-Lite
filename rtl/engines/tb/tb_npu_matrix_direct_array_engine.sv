@@ -1484,6 +1484,14 @@ module tb_npu_matrix_direct_array_engine #(
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
+    // GQA 批量 QK 的真实宽阵列服务测量；每个形状仍逐元素校验。
+    if ($test$plusargs("only_attention_batch")) begin
+      run_case(NPU_DTYPE_INT16,1,16,64,0,1,1,"attention_m1");
+      run_case(NPU_DTYPE_INT16,2,16,64,0,1,0,"attention_m2");
+      run_case(NPU_DTYPE_INT16,4,16,64,0,1,0,"attention_m4");
+      run_case(NPU_DTYPE_INT16,7,16,64,0,1,0,"attention_m7");
+      $display("ATTENTION_BATCH_ALL_PASS");$finish;
+    end
     if ($test$plusargs("only_grouped_profile")) begin
       run_w4a8_grouped_requant_case(256, "grouped_k256");
       run_w4a8_grouped_requant_case(896, "qwen_k896");

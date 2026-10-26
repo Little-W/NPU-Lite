@@ -1,0 +1,264 @@
+{
+  "schema": "transformer_npu.stage_budget.v1",
+  "budget_only": true,
+  "context_tokens": 1024,
+  "clock_hz": 200000000,
+  "target_token_per_s": 10.0,
+  "target_cycles": 20000000,
+  "calibration_bound": "high",
+  "input_sha256": "b65de721c0c91cdb0e5c33c6ce4eb83f6948d582f4dcf10ede872212add3c405",
+  "cost_profile_sha256": "92170f53ac038763533aae25e5c6e2dd1297c2b704d4c58bb891b4625bed9b34",
+  "calibration_provenance": {
+    "clock_hz": 200000000,
+    "ddr_timing": true,
+    "matrix_physical_pes": 128,
+    "complex_online_pv_lanes": 8,
+    "npu_axi_bits": 256,
+    "system_axi_bits": 256,
+    "binary_sha256": "e6e061b4ee5c0f46628120905b14ba858ed793bc47c4a9386c77cb48a394dd67",
+    "simulation_threads": 2,
+    "manifest_sha256": "2715639ee4ef7aa7c656bdb6a30fa65ea9532b7f617d3dd96a2514d58d7be834",
+    "rtl_features": {
+      "dma_segment_pipeline": true,
+      "matrix_natural_width_decode": true,
+      "matrix_early_half": true,
+      "complex_registered_row_boundary": true,
+      "dma_transpose_pipeline": true
+    },
+    "group_service_reference_cycles": 54,
+    "hybrid_profile_note": "QK M7, INT32 PACK, padded transpose and scalar QRQ1 row service from completed unit data tests; remaining shapes prior SoC; native FMA fast input disabled"
+  },
+  "event_contract_audit": {
+    "unencoded_cross_engine_edges": 0,
+    "examples": [],
+    "deployable_event_contract": true
+  },
+  "ddr_traffic": {
+    "read_bytes": 278208448,
+    "write_bytes": 12288,
+    "estimated_cycles": 10867998,
+    "bytes_per_cycle": 32,
+    "efficiency": 0.8,
+    "excludes_instruction_and_descriptor_bytes": true
+  },
+  "assumed_output_tail_cycles": 188889,
+  "trials": [
+    {
+      "matrix_complex_overlap_cycles": 1296864,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 12540952,
+        "matrix": 19867790,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "graph_budget_cycles": 35704327,
+      "token_budget_cycles": 35893216,
+      "conditional_token_per_s": 5.572083593735373,
+      "budget_model_within_target": false,
+      "required_whole_task_fractions": {
+        "matrix": 1.0,
+        "online_pv": 1.0
+      },
+      "budget_only": true,
+      "hardware_projection": true,
+      "hardware_target_verified": false,
+      "semantic_acceptance": false,
+      "estimated_target_is_realized": false
+    },
+    {
+      "matrix_complex_overlap_cycles": 1095072,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 12540952,
+        "matrix": 15923536,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "graph_budget_cycles": 32262423,
+      "token_budget_cycles": 32451312,
+      "conditional_token_per_s": 6.163079015110391,
+      "budget_model_within_target": false,
+      "required_whole_task_fractions": {
+        "matrix": 0.8,
+        "online_pv": 1.0
+      },
+      "budget_only": true,
+      "hardware_projection": true,
+      "hardware_target_verified": false,
+      "semantic_acceptance": false,
+      "estimated_target_is_realized": false
+    },
+    {
+      "matrix_complex_overlap_cycles": 787872,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 12540952,
+        "matrix": 11933330,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "graph_budget_cycles": 28903129,
+      "token_budget_cycles": 29092018,
+      "conditional_token_per_s": 6.874737943583013,
+      "budget_model_within_target": false,
+      "required_whole_task_fractions": {
+        "matrix": 0.6,
+        "online_pv": 1.0
+      },
+      "budget_only": true,
+      "hardware_projection": true,
+      "hardware_target_verified": false,
+      "semantic_acceptance": false,
+      "estimated_target_is_realized": false
+    },
+    {
+      "matrix_complex_overlap_cycles": 640824,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 12540952,
+        "matrix": 9953659,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "graph_budget_cycles": 27440355,
+      "token_budget_cycles": 27629244,
+      "conditional_token_per_s": 7.2387069295128015,
+      "budget_model_within_target": false,
+      "required_whole_task_fractions": {
+        "matrix": 0.5,
+        "online_pv": 1.0
+      },
+      "budget_only": true,
+      "hardware_projection": true,
+      "hardware_target_verified": false,
+      "semantic_acceptance": false,
+      "estimated_target_is_realized": false
+    },
+    {
+      "matrix_complex_overlap_cycles": 787872,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 8114152,
+        "matrix": 11933330,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "graph_budget_cycles": 24476329,
+      "token_budget_cycles": 24665218,
+      "conditional_token_per_s": 8.108584323073893,
+      "budget_model_within_target": false,
+      "required_whole_task_fractions": {
+        "matrix": 0.6,
+        "online_pv": 0.5
+      },
+      "budget_only": true,
+      "hardware_projection": true,
+      "hardware_target_verified": false,
+      "semantic_acceptance": false,
+      "estimated_target_is_realized": false
+    },
+    {
+      "matrix_complex_overlap_cycles": 640824,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 8114152,
+        "matrix": 9953659,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "graph_budget_cycles": 23013555,
+      "token_budget_cycles": 23202444,
+      "conditional_token_per_s": 8.619781605765324,
+      "budget_model_within_target": false,
+      "required_whole_task_fractions": {
+        "matrix": 0.5,
+        "online_pv": 0.5
+      },
+      "budget_only": true,
+      "hardware_projection": true,
+      "hardware_target_verified": false,
+      "semantic_acceptance": false,
+      "estimated_target_is_realized": false
+    },
+    {
+      "matrix_complex_overlap_cycles": 640824,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 5901928,
+        "matrix": 9953659,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "graph_budget_cycles": 20804475,
+      "token_budget_cycles": 20993364,
+      "conditional_token_per_s": 9.526819998929186,
+      "budget_model_within_target": false,
+      "required_whole_task_fractions": {
+        "matrix": 0.5,
+        "online_pv": 0.25
+      },
+      "budget_only": true,
+      "hardware_projection": true,
+      "hardware_target_verified": false,
+      "semantic_acceptance": false,
+      "estimated_target_is_realized": false
+    },
+    {
+      "matrix_complex_overlap_cycles": 496728,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 5901928,
+        "matrix": 7985188,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "graph_budget_cycles": 20325516,
+      "token_budget_cycles": 20514405,
+      "conditional_token_per_s": 9.749246931607326,
+      "budget_model_within_target": false,
+      "required_whole_task_fractions": {
+        "matrix": 0.4,
+        "online_pv": 0.25
+      },
+      "budget_only": true,
+      "hardware_projection": true,
+      "hardware_target_verified": false,
+      "semantic_acceptance": false,
+      "estimated_target_is_realized": false
+    }
+  ],
+  "hardware_target_verified": false,
+  "semantic_acceptance": false,
+  "notes": [
+    "Inverse service budgets, not predicted gains from increasing PE/lane counts.",
+    "Whole Matrix/PV task budgets include memory, feedback, setup and completion.",
+    "Existing dependency graph, eight-slot admission and DDR traffic are preserved.",
+    "Missing shapes retain the existing analytical high-cost screening assumption.",
+    "New RTL must meet each shape deadline under arbitration before ordinary estimates can use it."
+  ]
+}

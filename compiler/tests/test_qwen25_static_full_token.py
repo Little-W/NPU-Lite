@@ -1311,7 +1311,9 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         )
         self.assertEqual(operations[0]["signal_event"], 7)
         self.assertEqual(operations[4]["signal_event"], 3)
-        self.assertEqual(operations[-1]["signal_event"], 3)
+        self.assertEqual(operations[-1]["signal_event"], 4)
+        self.assertEqual(operations[3]["signal_event"], 4)
+        self.assertEqual(operations[4]["depends_on"], ["full.argmax.c0"])
 
     def test_lm_head_input_does_not_overlap_awq_parameter_arena(self) -> None:
         input_start = full_token.LM_HEAD_ACTIVATION_L1

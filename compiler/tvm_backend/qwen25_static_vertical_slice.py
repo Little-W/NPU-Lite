@@ -31,7 +31,7 @@ from compiler.tvm_backend import qwen25_32k_context as context_contract
 FORMAT = "transformer_npu.qwen25_static_qkv_vertical_slice.v1"
 L1_BYTES = 1 << 20
 GADDR_WINDOW_BYTES = 1 << 24
-TOKEN_INDEX_L1 = 0x10000
+TOKEN_INDEX_L1 = L1_BYTES - 16
 EMBEDDING_L1 = 0x11000
 NORM_GAMMA_L1 = 0x12000
 NORM_PARAMS_L1 = 0x12380
@@ -697,6 +697,7 @@ def _append_reusable_attention(
     attention_scales: Mapping[str, float],
     chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
     fuse_strided_kv_transpose: bool = True,
+    batch_qk_heads: bool = False,
 ) -> None:
     """Replace the position-specialized attention body with a Q25FUL2 graph.
 
@@ -791,7 +792,14 @@ def _append_reusable_attention(
             "region_bytes": ATTENTION_Q_PANEL_BYTES,
         }
 
-    def command(name: str, engine: str, opcode: str, fields: dict[str, Any]) -> dict[str, Any]:
+    def command(
+        name: str,
+        engine: str,
+        opcode: str,
+        fields: dict[str, Any],
+        *,
+        ordered: bool = True,
+    ) -> dict[str, Any]:
         operation = {
             "name": name,
             "engine": engine,
@@ -799,12 +807,13 @@ def _append_reusable_attention(
             "fields": fields,
         }
         # The program sequencer consumes CONTEXT_GUARD/PATCH before the
-        # normal command frontend.  Their marker occupies the complete
+        # normal command frontend. Their marker occupies the complete
         # dtype/timeout/flags byte, so an ``ordered`` flag would turn marker
         # 0x01/0x02 into 0x11/0x12 and make RTL reject an otherwise valid
-        # reusable image.  Metadata is already serialized in the command
-        # stream; ordering remains enabled for ordinary engine operations.
-        if not (engine == "control" and opcode in (
+        # reusable image. Metadata is already serialized in the command
+        # stream. The only ordinary commands allowed to overlap are the
+        # next-KV prefetch and the current chunk's independent PV updates.
+        if ordered and not (engine == "control" and opcode in (
             "CONTEXT_GUARD", "CONTEXT_PATCH",
             "CONTEXT_LOOP_BEGIN", "CONTEXT_LOOP_END",
         )):
@@ -936,21 +945,48 @@ def _append_reusable_attention(
     # Q_ROPE is fixed for this token while the context loop walks KV chunks.
     # Materialize each query head's strided Direct-A panel once, then retain it
     # in its own 512-byte slot for every QK tile.
-    for qhead in range(QWEN25_QUERY_HEADS):
-        dynamic.append(
-            command(
-                f"full.layer0.reusable_attention.q{qhead}.a_panel",
-                "dma", "SPLIT", {"common": {
-                    "src0": {"addr": Q_ROPE_L1
-                             + qhead * QWEN25_HEAD_DIM * 2,
-                             "space": "l1", "dtype": "int16"},
-                    "dst": f"full_attention_q_panel_head{qhead}_l1",
-                }, "dma": {
-                    "segment_count": QWEN25_HEAD_DIM,
-                    "segment_bytes": 2, "segment_stride": 8,
-                }},
-            )
+    batched_qk = None
+    if batch_qk_heads:
+        from compiler.tvm_backend.npu_attention_qk_pipeline import (
+            build_qk_pipeline, interleave_qk_pipeline,
         )
+        query_preloads, qk_commands, qk_terminals = build_qk_pipeline(
+            prefix="full.layer0.reusable_attention.batched_qk",
+            query_base=Q_ROPE_L1, history_base=ATTENTION_KV_HISTORY_L1,
+            score_base=ONLINE_SCORES_L1, score_row_bytes=ONLINE_SCORE_ROW_BYTES,
+            quant_params={"addr": ATTENTION_PARAMS_L1, "space": "l1",
+                          "dtype": "int32", "region_bytes": 64},
+            query_heads=QWEN25_QUERY_HEADS, kv_heads=QWEN25_KV_HEADS,
+            head_dim=QWEN25_HEAD_DIM, chunk_tokens=chunk_tokens,
+            query_scratch=ATTENTION_Q_PANEL_BANKS_L1,
+            key_scratch=ATTENTION_PROBABILITY_PANEL_L1,
+            result_scratch=ATTENTION_Q_PANEL_BANKS_L1 + 4096,
+            compact_scratch=ATTENTION_MATRIX_C_L1,
+            query_stage_scratch=ATTENTION_Q_PANEL_BANKS_L1 + 6144,
+        )
+        # Score requant is the first 64-byte record, exactly as on scalar QK.
+        dynamic.extend(query_preloads)
+        batched_qk, _ = interleave_qk_pipeline(qk_commands)
+        batched_qk[-1]["flags"] = {"ordered": True}
+        # The real ordered fence subsumes the last score's local waits.
+        # Do not leave a dependency spanning the event-pool flush before it.
+        batched_qk[-1].pop("depends_on", None)
+    else:
+        for qhead in range(QWEN25_QUERY_HEADS):
+            dynamic.append(
+                command(
+                    f"full.layer0.reusable_attention.q{qhead}.a_panel",
+                    "dma", "SPLIT", {"common": {
+                        "src0": {"addr": Q_ROPE_L1
+                                 + qhead * QWEN25_HEAD_DIM * 2,
+                                 "space": "l1", "dtype": "int16"},
+                        "dst": f"full_attention_q_panel_head{qhead}_l1",
+                    }, "dma": {
+                        "segment_count": QWEN25_HEAD_DIM,
+                        "segment_bytes": 2, "segment_stride": 8,
+                    }},
+                )
+            )
     # A layer contains one physical attention body of ``chunk_tokens`` rows.
     # The program sequencer repeats this body ceil(valid_tokens/chunk_tokens)
     # times and exposes the current loop chunk to CONTEXT_PATCH.  Maximum
@@ -982,15 +1018,12 @@ def _append_reusable_attention(
             "kv_layer_offset": layer * capacity * 2 * KV_RECORD_BYTES
             + first * 2 * KV_RECORD_BYTES,
         }
-        body.append(
-            patch(
-                "src0_aref", 2 * KV_RECORD_BYTES,
-                position_source="loop_chunk",
-            )
-        )
-        body.append(
+        # Prime chunk zero before entering the loop. Later chunks are
+        # prefetched at the QK/PV boundary below, where this scratch buffer is
+        # dead for QK and PV consumes only ONLINE_SCORES/ONLINE_VALUES.
+        dynamic.append(
             command(
-                f"{prefix}.kv_history.copy", "dma", "COPY_1D",
+                f"{prefix}.kv_history.copy_initial", "dma", "COPY_1D",
                 {"common": {
                     "src0": ring_name,
                     "dst": {"addr": ATTENTION_KV_HISTORY_L1,
@@ -1027,98 +1060,144 @@ def _append_reusable_attention(
                         }},
                     )
                 )
-        for tile in range(0, chunk_tokens, 16):
-            tile_count = min(16, chunk_tokens - tile)
-            for kv_head in range(QWEN25_KV_HEADS):
-                panel_is_dense = tile_count == 16
-                fuse_dense_tile = panel_is_dense and fuse_strided_kv_transpose
-                if not fuse_dense_tile:
+        if batched_qk is not None:
+            body.extend(batched_qk)
+        else:
+            for tile in range(0, chunk_tokens, 16):
+                tile_count = min(16, chunk_tokens - tile)
+                for kv_head in range(QWEN25_KV_HEADS):
+                    panel_is_dense = tile_count == 16
+                    fuse_dense_tile = panel_is_dense and fuse_strided_kv_transpose
+                    if not fuse_dense_tile:
+                        body.append(
+                            command(
+                                f"{prefix}.qk.t{tile}.kv{kv_head}.stage",
+                                "dma", "PACK", {"common": {
+                                    "src0": {"addr": ATTENTION_KV_HISTORY_L1
+                                              + tile * 2 * KV_RECORD_BYTES
+                                              + kv_head * QWEN25_HEAD_DIM * 2,
+                                              "space": "l1", "dtype": "int16"},
+                                    "dst": "full_attention_online_kv_stage_l1",
+                                }, "dma": {
+                                    "segment_count": tile_count,
+                                    "segment_bytes": QWEN25_HEAD_DIM * 2,
+                                    "segment_stride": 2 * KV_RECORD_BYTES,
+                                }},
+                            )
+                        )
                     body.append(
                         command(
-                            f"{prefix}.qk.t{tile}.kv{kv_head}.stage",
-                            "dma", "PACK", {"common": {
-                                "src0": {"addr": ATTENTION_KV_HISTORY_L1
+                            f"{prefix}.qk.t{tile}.kv{kv_head}.transpose",
+                            "dma", "TRANSPOSE_2D", {"common": {
+                                "src0": ({"addr": ATTENTION_KV_HISTORY_L1
                                           + tile * 2 * KV_RECORD_BYTES
                                           + kv_head * QWEN25_HEAD_DIM * 2,
-                                          "space": "l1", "dtype": "int16"},
-                                "dst": "full_attention_online_kv_stage_l1",
+                                          "space": "l1", "dtype": "int16"}
+                                         if fuse_dense_tile else
+                                         "full_attention_online_kv_stage_l1"),
+                                # A full 16-token tile already transposes to the
+                                # Direct B-panel's 32-byte row stride.  Write it
+                                # there directly and omit the redundant SPLIT.
+                                "dst": ("full_attention_k_panel_l1" if panel_is_dense
+                                        else "full_attention_online_kv_transpose_l1"),
                             }, "dma": {
-                                "segment_count": tile_count,
-                                "segment_bytes": QWEN25_HEAD_DIM * 2,
-                                "segment_stride": 2 * KV_RECORD_BYTES,
+                                "shape": [tile_count, QWEN25_HEAD_DIM],
+                                **({"src_stride_bytes": 2 * KV_RECORD_BYTES}
+                                   if fuse_dense_tile else {}),
                             }},
                         )
                     )
-                body.append(
-                    command(
-                        f"{prefix}.qk.t{tile}.kv{kv_head}.transpose",
-                        "dma", "TRANSPOSE_2D", {"common": {
-                            "src0": ({"addr": ATTENTION_KV_HISTORY_L1
-                                      + tile * 2 * KV_RECORD_BYTES
-                                      + kv_head * QWEN25_HEAD_DIM * 2,
-                                      "space": "l1", "dtype": "int16"}
-                                     if fuse_dense_tile else
-                                     "full_attention_online_kv_stage_l1"),
-                            # A full 16-token tile already transposes to the
-                            # Direct B-panel's 32-byte row stride.  Write it
-                            # there directly and omit the redundant SPLIT.
-                            "dst": ("full_attention_k_panel_l1" if panel_is_dense
-                                    else "full_attention_online_kv_transpose_l1"),
-                        }, "dma": {
-                            "shape": [tile_count, QWEN25_HEAD_DIM],
-                            **({"src_stride_bytes": 2 * KV_RECORD_BYTES}
-                               if fuse_dense_tile else {}),
-                        }},
-                    )
-                )
-                if not panel_is_dense:
-                    body.append(
-                        command(
-                            f"{prefix}.qk.t{tile}.kv{kv_head}.b_panel",
-                            "dma", "SPLIT", {"common": {
-                                "src0": "full_attention_online_kv_transpose_l1",
-                                "dst": "full_attention_k_panel_l1",
-                            }, "dma": {
-                                "segment_count": QWEN25_HEAD_DIM,
-                                "segment_bytes": tile_count * 2,
-                                "segment_stride": 32,
-                            }},
-                        )
-                    )
-                for subhead in range(QWEN25_QUERY_HEADS // QWEN25_KV_HEADS):
-                    qhead = kv_head * (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS) + subhead
-                    body.extend(
-                        [
+                    if not panel_is_dense:
+                        body.append(
                             command(
-                                f"{prefix}.qk.t{tile}.q{qhead}.gemm",
-                                "matrix", "DIRECT_GEMM", {"common": {
-                                    "src0": f"full_attention_q_panel_head{qhead}_l1",
-                                    "src1": "full_attention_k_panel_l1",
-                                    "dst": "full_attention_matrix_c_l1",
-                                }, "matrix": {
-                                    "m": 1, "n": tile_count,
-                                    "k": QWEN25_HEAD_DIM,
-                                    "requant_shift": 0,
-                                    "accumulate_c": False,
-                                    "compact_a": True, "compact_c": True,
-                                    "final_output": True,
-                                    "overflow_mode": "saturate",
+                                f"{prefix}.qk.t{tile}.kv{kv_head}.b_panel",
+                                "dma", "SPLIT", {"common": {
+                                    "src0": "full_attention_online_kv_transpose_l1",
+                                    "dst": "full_attention_k_panel_l1",
+                                }, "dma": {
+                                    "segment_count": QWEN25_HEAD_DIM,
+                                    "segment_bytes": tile_count * 2,
+                                    "segment_stride": 32,
                                 }},
-                            ),
-                            command(
-                                f"{prefix}.qk.t{tile}.q{qhead}.score_requant",
-                                "complex", "REQUANTIZE", {"common": {
-                                    "src0": "full_attention_matrix_c_l1",
-                                    "dst": {"addr": ONLINE_SCORES_L1
-                                            + qhead * ONLINE_SCORE_ROW_BYTES
-                                            + tile * 2,
-                                            "space": "l1", "dtype": "int16",
-                                            "row_stride_bytes": ONLINE_SCORE_ROW_BYTES},
-                                    "quant_params": "full_attention_score_requant_l1",
-                                }, "complex": {"rows": 1, "length": tile_count}},
-                            ),
-                        ]
-                    )
+                            )
+                        )
+                    for subhead in range(QWEN25_QUERY_HEADS // QWEN25_KV_HEADS):
+                        qhead = kv_head * (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS) + subhead
+                        body.extend(
+                            [
+                                command(
+                                    f"{prefix}.qk.t{tile}.q{qhead}.gemm",
+                                    "matrix", "DIRECT_GEMM", {"common": {
+                                        "src0": f"full_attention_q_panel_head{qhead}_l1",
+                                        "src1": "full_attention_k_panel_l1",
+                                        "dst": "full_attention_matrix_c_l1",
+                                    }, "matrix": {
+                                        "m": 1, "n": tile_count,
+                                        "k": QWEN25_HEAD_DIM,
+                                        "requant_shift": 0,
+                                        "accumulate_c": False,
+                                        "compact_a": True, "compact_c": True,
+                                        "final_output": True,
+                                        "overflow_mode": "saturate",
+                                    }},
+                                ),
+                                command(
+                                    f"{prefix}.qk.t{tile}.q{qhead}.score_requant",
+                                    "complex", "REQUANTIZE", {"common": {
+                                        "src0": "full_attention_matrix_c_l1",
+                                        "dst": {"addr": ONLINE_SCORES_L1
+                                                + qhead * ONLINE_SCORE_ROW_BYTES
+                                                + tile * 2,
+                                                "space": "l1", "dtype": "int16",
+                                                "row_stride_bytes": ONLINE_SCORE_ROW_BYTES},
+                                        "quant_params": "full_attention_score_requant_l1",
+                                    }, "complex": {"rows": 1, "length": tile_count}},
+                                ),
+                            ]
+                        )
+        # All QK commands above are ordered, so reaching this point means the
+        # final score row is complete and ATTENTION_KV_HISTORY_L1 is no longer
+        # being read. Fetch the next ring chunk while Complex performs the
+        # current chunk's online Softmax/PV. The loop-relative patch adds one
+        # chunk to this iteration and wraps at the configured KV capacity.
+        # A one-chunk context has no next chunk; skip both metadata and DMA in
+        # that common short-prompt case rather than issuing a useless 64 KiB
+        # read. Longer contexts still overfetch at most the final ring chunk.
+        body.append(
+            command(
+                f"{prefix}.kv_history.prefetch_guard", "control",
+                "CONTEXT_GUARD", {"control": {
+                    "predicate": "valid_tokens_le",
+                    "compare_value": chunk_tokens,
+                    "skip_commands": 2,
+                }},
+            )
+        )
+        prefetch_patch = patch(
+            "src0_aref", 2 * KV_RECORD_BYTES, chunk_tokens,
+            position_source="loop_chunk",
+        )
+        # CONTEXT_PATCH must survive the full-token linker as a physical
+        # command.  The shared helper's placeholder name "unused" is treated
+        # as an elidable operation there; dropping it makes skip_commands=2
+        # skip the following PV valid-length patch as well as the DMA.
+        prefetch_patch["name"] = f"{prefix}.kv_history.prefetch_patch"
+        body.append(prefetch_patch)
+        body.append(
+            command(
+                f"{prefix}.kv_history.prefetch_next", "dma", "COPY_1D",
+                {"common": {
+                    "src0": ring_name,
+                    "dst": {"addr": ATTENTION_KV_HISTORY_L1,
+                            "space": "l1", "dtype": "int8",
+                            "region_bytes": chunk_tokens * 2 * KV_RECORD_BYTES},
+                }, "dma": {
+                    "shape": [chunk_tokens * 2 * KV_RECORD_BYTES],
+                    "count": chunk_tokens * 2 * KV_RECORD_BYTES,
+                }},
+                ordered=False,
+            )
+        )
         for qhead in range(QWEN25_QUERY_HEADS):
             kv_head = qhead // (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS)
             state = ONLINE_STATE_L1 + qhead * ONLINE_STATE_BYTES
@@ -1149,8 +1228,25 @@ def _append_reusable_attention(
                         "src0_scale": online_score_scale,
                         "src1_scale": online_value_scale,
                     }},
+                    ordered=False,
                 )
             )
+        if batched_qk is not None:
+            # 首头 score 已完整驻留 INT32/INT16 行缓冲后，PV 与第二个 KV 头的
+            # QK 没有数据相关性。将 patch+PV 原子对前移，不跨越其真实生产者；
+            # 后续 QK 只写独立 raw-score 行，不会被 PV 的 Complex 占用反压。
+            pv_index = next(i for i, op in enumerate(body)
+                            if op["name"] == f"{prefix}.q0.valid_length_patch")
+            pv_pair = body[pv_index:pv_index+2]
+            del body[pv_index:pv_index+2]
+            pv_pair[1]["depends_on"] = [qk_terminals[0]]
+            q0_ready = next(i for i, op in enumerate(body)
+                            if op["name"] == qk_terminals[0])
+            next_matrix = next(i for i, op in enumerate(body)
+                               if op["engine"] == "matrix" and ".kv1." in op["name"])
+            anchor = max(q0_ready, next_matrix) + 1
+            body[anchor:anchor] = pv_pair
+
         dynamic.extend(
             [
                 command(
@@ -1228,6 +1324,7 @@ def build_document(
     reusable_attention_scales: Mapping[str, float] | None = None,
     reusable_attention_chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
     fuse_strided_kv_transpose: bool = True,
+    batch_qk_heads: bool = False,
 ) -> dict[str, Any]:
     """Connect embedding through the complete position-zero layer-0 graph."""
 
@@ -2887,6 +2984,7 @@ def build_document(
             attention_scales=reusable_attention_scales or {},
             chunk_tokens=reusable_attention_chunk_tokens,
             fuse_strided_kv_transpose=fuse_strided_kv_transpose,
+            batch_qk_heads=batch_qk_heads,
         )
 
     for command_index, operation in enumerate(operations):

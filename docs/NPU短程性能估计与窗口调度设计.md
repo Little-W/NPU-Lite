@@ -91,6 +91,9 @@ descriptor 和 CPU 总线流量，不能代替完整 DDR 模型。
 按地址区间跟踪最后访问者；同一串行引擎的最新重叠访问可以传递约束更早访问，避免构造
 全量二次方冲突图。未知的存储范围、未解析的 DDR 写基址以及跨 slice 状态归约保守地作为
 筛选边界。Dynamic A8/RMS A8 的 M4TS 是读写状态，不能误判为只读参数。
+Group requant 按 ACCUM/REDUCE/FINAL 分别建模：REDUCE 才发布外部 output scale；FINAL
+只读取 packed shift，不再次改写外部 scale。集成硬件的私有部分和返回路径由
+`target.matrix_result_transport=private_return` 声明，未声明时保留兼容 C scratch 冲突。
 静态 QLT1 查表参数由参数镜像构建器声明 LUT 的真实读取范围，绑定指令字段的 SHA-256；
 字段修改后旧声明失效并报错。该元数据只用于编译期内存依赖证明，不增加指令字或 RTL 访存。
 
@@ -98,6 +101,10 @@ descriptor 和 CPU 总线流量，不能代替完整 DDR 模型。
 估计时按有效历史展开循环并执行 guard 的真实谓词，但不修改部署包为多 position 副本。
 第一块 PV 为 INIT，后续块为 UPDATE，尾块按实际 valid length 计费。控制元数据的周期仍是
 近似，分块越细时越需要补充 sequencer 微测试。
+重排原子与完成屏障必须区分：PATCH/GUARD 自身不排空引擎，运行时只保留其到物理后继的
+元数据顺序；LOOP END 的重放排空仍保留。ARGMAX 的内部切片状态只有在显式事件祖先已覆盖
+前一切片、或真实 ordered 边界已完成时，才允许与无依赖的 Matrix/DMA 重叠。缺少证明则继续
+保守截断，不能把 PARTIAL/FINAL 转成独立逐元素操作。
 
 重排搜索比较关键路径、Matrix、Complex、DMA 四种优先顺序，再用相同的八槽模型评分。
 `current_program_bounds` 保留相同实际历史下的原程序估计，`bounds` 是搜索候选估计；
@@ -105,6 +112,9 @@ descriptor 和 CPU 总线流量，不能代替完整 DDR 模型。
 没有改善则保留原序。**估计器推导的内存边不等于硬件已有事件等待**：导出候选 IR 前还要
 审计这些边是否已由显式事件/ordered 合同覆盖。覆盖不足时只保存分析报告，拒绝输出可部署
 候选。它不能靠拓扑排序悄悄补上硬件根本没有实现的等待，也不自动移除 ordered 标志。
+GQA 的局部 QK 图另外逐对证明包括同引擎在内的全部内存冲突，才允许解除该小区域中保守的
+同引擎 FIFO 边。批量 M 行、整行 score 缓冲及最多两个事件等待见
+[GQA 分块与跨引擎流水调度](NPU_GQA分块与跨引擎流水调度.md)。
 
 ## 5. 分块与并行的优化顺序
 
@@ -148,3 +158,21 @@ make npu-token-estimate \
 筛选保留的方案还必须通过真实数据微测试、编译事件合同、完整模型文本输出以及同约束
 setup/hold 和布线检查。实验结果与证据路径集中记录在 `docs/logs/`，本设计说明不作为
 逐次试验日志。
+
+## 7. 从目标反推服务预算
+
+`soc/tools/plan_npu_stage_budget.py` 读取已通过事件审计的固定程序和同一服务表，在八槽窗口、
+相同依赖、相同 DDR 字节与 CPU/UART 尾部下，反推 Matrix 与 online PV 的完整任务周期预算：
+
+```bash
+python3 soc/tools/plan_npu_stage_budget.py \
+  --document /远端路径/scheduled.json \
+  --cost-profile /远端路径/task_service_profile.json \
+  --context-tokens 1024 --target 10 --output /远端路径/stage_budget.json
+```
+
+运行位置仍为远端。`required_whole_task_fractions` 表示包括访存、反馈、准备和完成阶段的
+完整任务期限。例如 Matrix=0.5 要求全任务周期减半，不能解释成增加一倍 PE 就自动实现。
+该工具只作预算敏感度分析，不生成部署指令；`budget_only` 和 `hardware_projection` 固定为真，
+`estimated_target_is_realized`、硬件及语义验收始终为假。DDR 下界和输出尾部不跟随计算阶段
+缩小。新 RTL 达到相应形状的真实服务期限后，才允许重新采样并替换普通估计器的成本。

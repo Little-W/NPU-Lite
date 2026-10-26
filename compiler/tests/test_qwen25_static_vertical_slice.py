@@ -568,7 +568,7 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         self.assertEqual(loop["fields"]["control"]["chunk_log2"], 5)
         history_copy = next(
             item for item in operations
-            if item["name"].endswith(".kv_history.copy")
+            if item["name"].endswith(".kv_history.copy_initial")
         )
         self.assertEqual(history_copy["fields"]["dma"]["count"], 32 * 512)
         self.assertEqual(

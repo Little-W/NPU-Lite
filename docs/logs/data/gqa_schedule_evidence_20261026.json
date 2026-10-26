@@ -1,0 +1,158 @@
+{
+  "schema": "transformer_npu.gqa_schedule_evidence.v1",
+  "source_hashes": {
+    "compiler/tvm_backend/npu_attention_qk_pipeline.py": "89a0bbc7294cb0dba94fb8d113daeaab9258ffcf0354f6ce6246a78e44647ce6",
+    "compiler/tvm_backend/qwen25_static_full_token.py": "a51e5767a6c4c09ea5b890eff33b4162bf8534ef2fd4bef0f8364d440e83a222",
+    "compiler/tvm_backend/qwen25_static_vertical_slice.py": "bce24c8461fb07b3fd9bbfe799148c7e022eddb0fd265cc59a28c51552775700",
+    "compiler/tvm_backend/mqr4_bias_epilogue.py": "d7bc8875eb26a6ecd52e73e09dc8afe76e724e08978d7d5a092af181573ab029",
+    "compiler/tvm_backend/npu_schedule_screen.py": "c3bba97527842e86f09eeedaf0dab25afb15595daf48d41648903e4ed6b3cf98",
+    "compiler/traditional/npu_window_schedule.py": "8e1ef62ddefa7f3d3907eec9debba7acd5e39baf5db5cd6ed95e72d54a69498a",
+    "compiler/traditional/npu_assembler.py": "a9f3dd9971fb67140d71eecadf45c080ae44669fb830aa360c0c6d4b3732493e"
+  },
+  "assembly": {
+    "operations": 74199,
+    "command_bytes": 1187184,
+    "command_sha256": "87bf954131e547e4ecb74e84952dc8a6a35691e31a13fc1455a6fe7c182e806b",
+    "wall_seconds": 10.283623154973611
+  },
+  "working_tree_snapshot": true,
+  "full_semantic_acceptance": false,
+  "staged_test_summary": [
+    "Ran 137 tests in 25.732s",
+    "OK"
+  ],
+  "rtl_test_results": {
+    "matrix": {
+      "sha256": "2f3a2f8f1c43314014824e669dee44a7e6e02a1469fbd09ac046de1f40ee2b6e",
+      "metrics": [
+        "DIRECT_ARRAY_PASS attention_m1 M=1 N=16 K=64 cycles=309 logical_steps=8 physical_window=12 active_slots=1024 available_slots=1536 pe_time_x1000=25 pe_steady_x1000=666 pe_space_x1000=1000",
+        "DIRECT_ARRAY_PASS attention_m2 M=2 N=16 K=64 cycles=309 logical_steps=16 physical_window=20 active_slots=2048 available_slots=2560 pe_time_x1000=51 pe_steady_x1000=800 pe_space_x1000=1000",
+        "DIRECT_ARRAY_PASS attention_m4 M=4 N=16 K=64 cycles=325 logical_steps=32 physical_window=36 active_slots=4096 available_slots=4608 pe_time_x1000=98 pe_steady_x1000=888 pe_space_x1000=1000",
+        "DIRECT_ARRAY_PASS attention_m7 M=7 N=16 K=64 cycles=357 logical_steps=64 physical_window=68 active_slots=7168 available_slots=8704 pe_time_x1000=156 pe_steady_x1000=823 pe_space_x1000=875",
+        "ATTENTION_BATCH_ALL_PASS"
+      ]
+    },
+    "matrix_stall": {
+      "sha256": "6f8a68adad04b0c325fbad087ec1dcb7f218657062bfa8026d98e91f823755a4",
+      "metrics": [
+        "DIRECT_ARRAY_PASS attention_m1 M=1 N=16 K=64 cycles=309 logical_steps=8 physical_window=12 active_slots=1024 available_slots=1536 pe_time_x1000=25 pe_steady_x1000=666 pe_space_x1000=1000",
+        "DIRECT_ARRAY_PASS attention_m2 M=2 N=16 K=64 cycles=309 logical_steps=16 physical_window=20 active_slots=2048 available_slots=2560 pe_time_x1000=51 pe_steady_x1000=800 pe_space_x1000=1000",
+        "DIRECT_ARRAY_PASS attention_m4 M=4 N=16 K=64 cycles=325 logical_steps=32 physical_window=36 active_slots=4096 available_slots=4608 pe_time_x1000=98 pe_steady_x1000=888 pe_space_x1000=1000",
+        "DIRECT_ARRAY_PASS attention_m7 M=7 N=16 K=64 cycles=357 logical_steps=64 physical_window=68 active_slots=7168 available_slots=8704 pe_time_x1000=156 pe_steady_x1000=823 pe_space_x1000=875",
+        "ATTENTION_BATCH_ALL_PASS"
+      ]
+    },
+    "dma_transpose_0": {
+      "sha256": "aa924e5deda7340f355f507de15c25bd5de6f4ca43692844e31a407fef8b9507",
+      "metrics": [
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=8 columns=64 src_stride=128 dst_stride=16 src_phase=0 dst_phase=0 inner_stride=2 cycles=265 reads=128 writes=128 duplex=105",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=16 columns=64 src_stride=512 dst_stride=32 src_phase=0 dst_phase=0 inner_stride=0 cycles=441 reads=256 writes=256 duplex=217",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=0 dst_phase=0 inner_stride=2 cycles=96 reads=4 writes=4 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=8 columns=8 src_stride=16 dst_stride=16 src_phase=0 dst_phase=0 inner_stride=2 cycles=111 reads=16 writes=16 duplex=7",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=16 columns=32 src_stride=64 dst_stride=32 src_phase=0 dst_phase=0 inner_stride=2 cycles=265 reads=128 writes=128 duplex=105",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=32 columns=16 src_stride=32 dst_stride=64 src_phase=8 dst_phase=0 inner_stride=2 cycles=265 reads=128 writes=128 duplex=105",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=64 columns=128 src_stride=512 dst_stride=256 src_phase=0 dst_phase=8 inner_stride=2 cycles=2905 reads=2048 writes=2048 duplex=1785",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=12 columns=20 src_stride=64 dst_stride=32 src_phase=0 dst_phase=0 inner_stride=2 cycles=173 reads=60 writes=60 duplex=46",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=2031584 dst_phase=0 inner_stride=2 cycles=96 reads=4 writes=4 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=0 dst_phase=1769440 inner_stride=2 cycles=96 reads=4 writes=4 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=3 columns=7 src_stride=16 dst_stride=8 src_phase=0 dst_phase=0 inner_stride=2 cycles=469 reads=21 writes=21 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=2 dst_phase=0 inner_stride=2 cycles=374 reads=16 writes=16 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=0 dst_phase=2 inner_stride=2 cycles=374 reads=16 writes=16 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=16 columns=64 src_stride=512 dst_stride=32 src_phase=0 dst_phase=0 inner_stride=2 cycles=441 reads=256 writes=256 duplex=217",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=0 dst_phase=0 inner_stride=2 cycles=96 reads=4 writes=4 duplex=0"
+      ]
+    },
+    "dma_transpose_1": {
+      "sha256": "8eab58581f3d6249b60cec690c7aa11c43498f2ee43585001e54db263bbfbc94",
+      "metrics": [
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=8 columns=64 src_stride=128 dst_stride=16 src_phase=0 dst_phase=0 inner_stride=2 cycles=466 reads=128 writes=128 duplex=92",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=16 columns=64 src_stride=512 dst_stride=32 src_phase=0 dst_phase=0 inner_stride=0 cycles=837 reads=256 writes=256 duplex=195",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=0 dst_phase=0 inner_stride=2 cycles=96 reads=4 writes=4 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=8 columns=8 src_stride=16 dst_stride=16 src_phase=0 dst_phase=0 inner_stride=2 cycles=159 reads=16 writes=16 duplex=8",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=16 columns=32 src_stride=64 dst_stride=32 src_phase=0 dst_phase=0 inner_stride=2 cycles=466 reads=128 writes=128 duplex=92",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=32 columns=16 src_stride=32 dst_stride=64 src_phase=8 dst_phase=0 inner_stride=2 cycles=466 reads=128 writes=128 duplex=92",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=64 columns=128 src_stride=512 dst_stride=256 src_phase=0 dst_phase=8 inner_stride=2 cycles=5827 reads=2048 writes=2048 duplex=1599",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=12 columns=20 src_stride=64 dst_stride=32 src_phase=0 dst_phase=0 inner_stride=2 cycles=271 reads=60 writes=60 duplex=40",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=2031584 dst_phase=0 inner_stride=2 cycles=96 reads=4 writes=4 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=0 dst_phase=1769440 inner_stride=2 cycles=96 reads=4 writes=4 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=3 columns=7 src_stride=16 dst_stride=8 src_phase=0 dst_phase=0 inner_stride=2 cycles=529 reads=21 writes=21 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=2 dst_phase=0 inner_stride=2 cycles=419 reads=16 writes=16 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=0 dst_phase=2 inner_stride=2 cycles=419 reads=16 writes=16 duplex=0",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=16 columns=64 src_stride=512 dst_stride=32 src_phase=0 dst_phase=0 inner_stride=2 cycles=837 reads=256 writes=256 duplex=195",
+        "DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=1 rows=4 columns=4 src_stride=8 dst_stride=8 src_phase=0 dst_phase=0 inner_stride=2 cycles=96 reads=4 writes=4 duplex=0"
+      ]
+    },
+    "dma_segment_0": {
+      "sha256": "ee3ba6e31fbd06d5e52677f1cb23eebd58b42f86e2059f466c49939cc21aa22e",
+      "metrics": [
+        "DMA_SEGMENT_PROFILE split=0 dtype=2 memory_stall=0 segments=8 bytes=8 stride=128 src_phase=0 dst_phase=0 cycles=31 reads=8 writes=8 duplex=1",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=0 segments=64 bytes=128 stride=512 src_phase=0 dst_phase=0 cycles=1047 reads=1024 writes=1024 duplex=1017",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=0 segments=32 bytes=128 stride=512 src_phase=0 dst_phase=8 cycles=535 reads=512 writes=512 duplex=505",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=0 segments=32 bytes=32 stride=64 src_phase=8 dst_phase=0 cycles=151 reads=128 writes=128 duplex=121",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=0 segments=64 bytes=128 stride=512 src_phase=0 dst_phase=0 cycles=1047 reads=1024 writes=1024 duplex=1017",
+        "DMA_SEGMENT_PROFILE split=0 dtype=3 memory_stall=0 segments=64 bytes=128 stride=512 src_phase=0 dst_phase=0 cycles=1047 reads=1024 writes=1024 duplex=1017",
+        "DMA_SEGMENT_PROFILE split=0 dtype=3 memory_stall=0 segments=32 bytes=128 stride=512 src_phase=0 dst_phase=0 cycles=535 reads=512 writes=512 duplex=505",
+        "DMA_SEGMENT_PROFILE split=1 dtype=2 memory_stall=0 segments=4 bytes=32 stride=64 src_phase=0 dst_phase=0 cycles=39 reads=16 writes=16 duplex=9",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=0 segments=64 bytes=8 stride=16 src_phase=0 dst_phase=0 cycles=87 reads=64 writes=64 duplex=57",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=0 segments=64 bytes=8 stride=8 src_phase=0 dst_phase=8 cycles=87 reads=64 writes=64 duplex=57",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=0 segments=4 bytes=16 stride=32 src_phase=0 dst_phase=0 cycles=31 reads=8 writes=8 duplex=1",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=0 segments=4 bytes=16 stride=32 src_phase=0 dst_phase=0 cycles=31 reads=8 writes=8 duplex=1",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=0 segments=64 bytes=2 stride=8 src_phase=0 dst_phase=0 cycles=1540 reads=16 writes=128 duplex=0",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=0 segments=4 bytes=16 stride=32 src_phase=2 dst_phase=0 cycles=804 reads=12 writes=64 duplex=0",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=0 segments=4 bytes=16 stride=32 src_phase=0 dst_phase=2 cycles=772 reads=8 writes=64 duplex=0",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=0 segments=1 bytes=8 stride=8 src_phase=2031608 dst_phase=0 cycles=24 reads=1 writes=1 duplex=0",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=0 segments=1 bytes=8 stride=8 src_phase=0 dst_phase=1900536 cycles=24 reads=1 writes=1 duplex=0",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=0 segments=256 bytes=8 stride=16 src_phase=0 dst_phase=0 cycles=279 reads=256 writes=256 duplex=249",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=0 segments=300 bytes=8 stride=16 src_phase=0 dst_phase=0 cycles=6004 reads=300 writes=300 duplex=0",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=0 segments=4 bytes=16 stride=32 src_phase=0 dst_phase=0 cycles=31 reads=8 writes=8 duplex=1"
+      ]
+    },
+    "dma_segment_1": {
+      "sha256": "5bc4218049dc9a84a013dd4305f96cb891a74d25b12b7e9b3eaba16c5bb6992a",
+      "metrics": [
+        "DMA_SEGMENT_PROFILE split=0 dtype=2 memory_stall=1 segments=8 bytes=8 stride=128 src_phase=0 dst_phase=0 cycles=65 reads=8 writes=8 duplex=0",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=1 segments=64 bytes=128 stride=512 src_phase=0 dst_phase=0 cycles=2678 reads=1024 writes=1024 duplex=640",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=1 segments=32 bytes=128 stride=512 src_phase=0 dst_phase=8 cycles=1341 reads=512 writes=512 duplex=321",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=1 segments=32 bytes=32 stride=64 src_phase=8 dst_phase=0 cycles=363 reads=128 writes=128 duplex=79",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=1 segments=64 bytes=128 stride=512 src_phase=0 dst_phase=0 cycles=2678 reads=1024 writes=1024 duplex=640",
+        "DMA_SEGMENT_PROFILE split=0 dtype=3 memory_stall=1 segments=64 bytes=128 stride=512 src_phase=0 dst_phase=0 cycles=2678 reads=1024 writes=1024 duplex=640",
+        "DMA_SEGMENT_PROFILE split=0 dtype=3 memory_stall=1 segments=32 bytes=128 stride=512 src_phase=0 dst_phase=0 cycles=1341 reads=512 writes=512 duplex=321",
+        "DMA_SEGMENT_PROFILE split=1 dtype=2 memory_stall=1 segments=4 bytes=32 stride=64 src_phase=0 dst_phase=0 cycles=76 reads=16 writes=16 duplex=8",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=1 segments=64 bytes=8 stride=16 src_phase=0 dst_phase=0 cycles=186 reads=64 writes=64 duplex=40",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=1 segments=64 bytes=8 stride=8 src_phase=0 dst_phase=8 cycles=186 reads=64 writes=64 duplex=40",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=1 segments=4 bytes=16 stride=32 src_phase=0 dst_phase=0 cycles=65 reads=8 writes=8 duplex=0",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=1 segments=4 bytes=16 stride=32 src_phase=0 dst_phase=0 cycles=65 reads=8 writes=8 duplex=0",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=1 segments=64 bytes=2 stride=8 src_phase=0 dst_phase=0 cycles=1585 reads=16 writes=128 duplex=0",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=1 segments=4 bytes=16 stride=32 src_phase=2 dst_phase=0 cycles=837 reads=12 writes=64 duplex=0",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=1 segments=4 bytes=16 stride=32 src_phase=0 dst_phase=2 cycles=793 reads=8 writes=64 duplex=0",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=1 segments=1 bytes=8 stride=8 src_phase=2031608 dst_phase=0 cycles=58 reads=1 writes=1 duplex=0",
+        "DMA_SEGMENT_PROFILE split=1 dtype=1 memory_stall=1 segments=1 bytes=8 stride=8 src_phase=0 dst_phase=1900536 cycles=58 reads=1 writes=1 duplex=0",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=1 segments=256 bytes=8 stride=16 src_phase=0 dst_phase=0 cycles=674 reads=256 writes=256 duplex=159",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=1 segments=300 bytes=8 stride=16 src_phase=0 dst_phase=0 cycles=6601 reads=300 writes=300 duplex=0",
+        "DMA_SEGMENT_PROFILE split=0 dtype=1 memory_stall=1 segments=4 bytes=16 stride=32 src_phase=0 dst_phase=0 cycles=65 reads=8 writes=8 duplex=0"
+      ]
+    },
+    "complex_score": {
+      "sha256": "552c92e2b8fa82f4cbf44e5b7dcaf945bb1dbfbec16c218da81c9ecf183ef706",
+      "metrics": [
+        "COMPLEX_SCORE_REQUANT_PROFILE length=16 stall=0 cycles=46 sliced_cycles=46",
+        "COMPLEX_SCORE_REQUANT_PROFILE length=32 stall=0 cycles=66 sliced_cycles=92",
+        "COMPLEX_SCORE_REQUANT_PROFILE length=64 stall=0 cycles=106 sliced_cycles=184",
+        "COMPLEX_SCORE_REQUANT_PROFILE length=128 stall=0 cycles=186 sliced_cycles=368",
+        "COMPLEX_SCORE_REQUANT_PROFILE length=256 stall=0 cycles=346 sliced_cycles=736",
+        "COMPLEX_SCORE_REQUANT_ALL_PASS"
+      ]
+    },
+    "complex_score_stall": {
+      "sha256": "fdaa0a4a8b7b86a1aca1644ee5ae65120102a7da24120814b6b901dfc2807aa4",
+      "metrics": [
+        "COMPLEX_SCORE_REQUANT_PROFILE length=16 stall=1 cycles=49 sliced_cycles=49",
+        "COMPLEX_SCORE_REQUANT_PROFILE length=32 stall=1 cycles=70 sliced_cycles=97",
+        "COMPLEX_SCORE_REQUANT_PROFILE length=64 stall=1 cycles=114 sliced_cycles=196",
+        "COMPLEX_SCORE_REQUANT_PROFILE length=128 stall=1 cycles=201 sliced_cycles=389",
+        "COMPLEX_SCORE_REQUANT_PROFILE length=256 stall=1 cycles=374 sliced_cycles=779",
+        "COMPLEX_SCORE_REQUANT_ALL_PASS"
+      ]
+    }
+  }
+}

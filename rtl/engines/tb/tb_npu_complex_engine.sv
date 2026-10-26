@@ -544,6 +544,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter in
   endtask
 
 `ifdef COMPLEX_PIPELINED_TEST
+  `include "tb_npu_complex_score_requant_cases.svh"
   `include "tb_npu_complex_engine_stream_cases.svh"
   `include "tb_npu_complex_fp16_wide_sum_cases.svh"
   `include "tb_npu_complex_l1_upper_half_cases.svh"
@@ -564,6 +565,9 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter in
     reset_n = 1'b1;
 
 `ifdef COMPLEX_PIPELINED_TEST
+    if($test$plusargs("score_requant_only")) begin
+      check_score_requant_batches();$finish;
+    end
     if($test$plusargs("f2i_numeric_only")) begin
       check_f2i_numeric_edges(); $finish;
     end

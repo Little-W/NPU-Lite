@@ -48,6 +48,7 @@ task automatic segment_copy_case(input bit split,input integer segments,bytes,st
 endtask
 
 task automatic check_segment_copies;
+  segment_copy_case(0,8,8,128,0,0,NPU_DTYPE_INT32); // 成对列C提取一个Q头。
   segment_copy_case(0,64,128,512,0,0);
   segment_copy_case(0,32,128,512,0,8);
   segment_copy_case(0,32,32,64,8,0);

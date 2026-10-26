@@ -633,7 +633,11 @@ def add_mqr4_v2_batched_bias_epilogue(
                 },
             })
         mac_dependencies = [preload_name if bias_present else widen_name]
-        if not ones_preloaded:
+        if batch:
+            # A shared multiplicand/scale cannot be released by the last
+            # named MAC unless every earlier MAC is its explicit ancestor.
+            mac_dependencies.append(f"{name}_bias_epilogue_mac_batch_{batch - 1}")
+        elif not ones_preloaded:
             mac_dependencies.append(ones_load_name)
         rewritten.append({
             "name": mac_name,
@@ -660,7 +664,7 @@ def add_mqr4_v2_batched_bias_epilogue(
             "name": f"{name}_dma_output_batch_{batch}",
             "engine": "dma",
             "opcode": "COPY_1D",
-            "depends_on": [mac_name],
+            "depends_on": [mac_name] + ([f"{name}_dma_output_batch_{batch - 1}"] if batch else []),
             "fields": {
                 "common": {"src0": fp32_name, "dst": output_name},
                 "dma": {"shape": [columns], "count": columns},

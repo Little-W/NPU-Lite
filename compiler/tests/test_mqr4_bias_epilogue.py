@@ -208,7 +208,9 @@ class Mqr4BiasEpilogueTests(unittest.TestCase):
                     ]
                 )
 
-                matrix = [item for item in compiled if item.engine_opcode == 0x47]
+                # Continuation/inline commands share the opcode but have no descriptor.
+                matrix = [item for item in compiled
+                          if item.engine_opcode == 0x47 and item.descriptor]
                 self.assertTrue(matrix)
                 # The legacy bias address/size slots remain zero in every MQR4
                 # descriptor; the epilogue does not alter the Matrix ABI.
