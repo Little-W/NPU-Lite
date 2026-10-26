@@ -17,7 +17,7 @@ def build_qk_pipeline(*, prefix, query_base, history_base, score_base,
                       score_row_bytes, quant_params, query_heads, kv_heads,
                       head_dim, chunk_tokens, query_scratch, key_scratch,
                       result_scratch, compact_scratch, query_stage_scratch,
-                      heads_per_command=7):
+                      heads_per_command=8):
     """Return query preloads, a finite event DAG, and per-head terminals.
 
     Native Direct A stores K-major rows, padded to eight bytes. Its full C

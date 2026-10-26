@@ -25,6 +25,22 @@ def fixture(tokens=128, heads=7):
 
 
 class BatchedQkTests(unittest.TestCase):
+    def test_generic_gqa_uses_eight_row_batches_without_model_specific_padding(self):
+        preloads, commands, terminals = build_qk_pipeline(prefix='generic',
+            query_base=0x10000, history_base=0x80000, score_base=0x30000,
+            score_row_bytes=256,
+            quant_params=dict(addr=0x40000, space='l1', dtype='int32', region_bytes=64),
+            query_heads=32, kv_heads=2, head_dim=64, chunk_tokens=16,
+            query_scratch=0x20000, key_scratch=0x22000,
+            result_scratch=0x24000, compact_scratch=0x25000,
+            query_stage_scratch=0x28000)
+        matrices = [op for op in commands if op['engine'] == 'matrix']
+        self.assertEqual(len(matrices), 4)
+        self.assertEqual([op['fields']['matrix']['m'] for op in matrices], [8]*4)
+        self.assertEqual(set(terminals), set(range(32)))
+        interleave_qk_pipeline(commands)
+        compile_document(dict(schema_version=1, operations=preloads+commands))
+
     def test_argmax_state_chain_is_not_a_global_matrix_fence(self):
         common = dict(src0=dict(addr=0x10000, space='l1', dtype='int16', region_bytes=512),
                       dst=dict(addr=0x20000, space='l1', dtype='int32', region_bytes=4))
