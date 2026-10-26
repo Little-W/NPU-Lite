@@ -3523,6 +3523,7 @@ def _pipeline_mqr4_up_chunks(tensors, operations, *, layer):
         side_names=names(f'{scope}.ffn.silu.'),
         whole_terminal=producers[-1],
         parameter_producers=[f'{scope}.ffn.parameters'],
+        direct_result_bypass=True,  # 与本导出器 target.private_return 硬件合同一致。
         obsolete_requant_parents=names(f'{scope}.ffn.gate_requant.'))
 
 

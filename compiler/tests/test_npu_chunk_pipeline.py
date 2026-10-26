@@ -1,9 +1,12 @@
 """Producer/consumer events and memory lifetime checks for chunk pipelining."""
 from copy import deepcopy
+import random
+import struct
 import unittest
 
 from compiler.tvm_backend.npu_chunk_pipeline import pipeline_pointwise_chunks
 from compiler.traditional.npu_memory_contract import attach_static_activation_table
+from compiler.traditional import integer_requant as iq
 
 
 def ref(addr, dtype='int8'):
@@ -16,10 +19,10 @@ def fixture():
                     dst=ref(0x1000)), dma=dict(count=512)))]
     for i in range(3):
         side = dict(name=f'side{i}', engine='complex', opcode='ACT',
-            depends_on=['params'], fields=dict(common=dict(
+            depends_on=['params' if i == 0 else f'side{i-1}'], fields=dict(common=dict(
                 src0=ref(0x2000+i*256), dst=ref(0x3000+i*256),
                 quant_params=ref(0x1080, 'int32')), complex=dict(
-                    rows=1, length=256, function='silu_stream')))
+                    rows=1, length=256, function='silu' if i == 0 else 'silu_stream')))
         attach_static_activation_table(side, table_address=0x1100)
         ops.append(side)
     for i in range(3):
@@ -44,16 +47,67 @@ def fixture():
     return ops
 
 
-def apply(ops):
+def apply(ops, **kwargs):
     return pipeline_pointwise_chunks(ops, {},
         producer_names=[f'produce{i}' for i in range(3)],
         requant_names=[f'rq{i}' for i in range(3)],
         join_names=[f'join{i}' for i in range(3)],
         side_names=[f'side{i}' for i in range(3)], whole_terminal='produce2',
-        parameter_producers=['params'])
+        parameter_producers=['params'], **kwargs)
 
 
 class ChunkPipelineTests(unittest.TestCase):
+    def test_random_ready_execution_matches_integer_swiglu_golden(self):
+        rng = random.Random(2710)
+        up = [-32768, 32767, -1, 0, 1] + [rng.randrange(-32768, 32768) for _ in range(251)]
+        gate = bytes(rng.randrange(256) for _ in range(768))
+        rq = iq.prepare_qrequant_parameters(1/256, 1/32, 0, 'int8', input_dtype='int16')
+        mul = iq.prepare_qmul_parameters(1/64, 0, 1/32, 0, 1/64, 0, 'int8')
+        act = iq.prepare_qactivation_parameters(1/32, 0, 1/64, 0, 'int8',
+            record_magic=iq.QACT_LUT_PARAMS_MAGIC, lut_addr=0x1100)
+        params = bytearray(512)
+        params[:64], params[64:128], params[128:192] = rq.pack(), mul.pack(), act.pack()
+        table = iq.build_qactivation_silu_lut(act)
+        params[256:512] = table
+        def signed(v):
+            return v if v < 128 else v-256
+        expected = bytes(iq.reference_qmul(signed(table[g ^ 128]),
+                         iq.reference_qrequant(up[i % 256], rq), mul) & 255
+                         for i, g in enumerate(gate))
+        before = fixture()
+        after = deepcopy(before)
+        self.assertTrue(apply(after))
+        for randomized, program in ((False, before), (True, after)):
+            for seed in range(20):
+                memory = bytearray(0x10000)
+                memory[0x4000:0x4200] = struct.pack('<256h', *up)
+                memory[0x2000:0x2300] = gate
+                pending, done = deepcopy(program), set()
+                randomizer = random.Random(seed)
+                while pending:
+                    ready = [o for o in pending if set(o.get('depends_on', ())) <= done]
+                    self.assertTrue(ready)
+                    op = randomizer.choice(ready) if randomized else ready[0]
+                    if op['name'] == 'global_a8':
+                        self.assertTrue({f'join{i}' for i in range(3)} <= done)
+                    else:
+                        common = op['fields']['common']
+                        src, dst = common['src0']['addr'], common['dst']['addr']
+                        if op['engine'] == 'dma':
+                            memory[dst:dst+512] = params if op['name'] == 'params' else memory[src:src+512]
+                        elif op['opcode'] == 'REQUANTIZE':
+                            values = struct.unpack_from('<256h', memory, src)
+                            memory[dst:dst+256] = bytes(iq.reference_qrequant(v, rq) & 255 for v in values)
+                        elif op['opcode'] == 'ACT':
+                            memory[dst:dst+256] = bytes(memory[0x1100+(v ^ 128)] for v in memory[src:src+256])
+                        else:
+                            src1 = common['src1']['addr']
+                            memory[dst:dst+256] = bytes(iq.reference_qmul(signed(a), signed(b), mul) & 255
+                                for a, b in zip(memory[src:src+256], memory[src1:src1+256], strict=True))
+                    done.add(op['name'])
+                    pending.remove(op)
+                self.assertEqual(memory[0x7000:0x7300], expected)
+
     def test_partial_output_consumed_before_later_producers(self):
         ops = fixture()
         numeric = {o['name']: deepcopy(o.get('fields')) for o in ops}
@@ -114,6 +168,34 @@ class ChunkPipelineTests(unittest.TestCase):
         ops = fixture()
         next(o for o in ops if o['name'] == 'rq1')['depends_on'].append('external')
         self.assert_rejected_without_mutation(ops)
+
+    def test_stateful_reduction_is_not_mistaken_for_independent_memory(self):
+        ops = fixture()
+        reduction = dict(name='slice', engine='complex', opcode='FP32_SUM', fields=dict(
+            common=dict(src0=ref(0x9000, 'int32'), dst=ref(0xa000, 'int32')),
+            complex=dict(rows=1, length=256, slice_role='reduce0_partial')))
+        ops.insert(next(i for i, o in enumerate(ops) if o['name'] == 'produce1'), reduction)
+        self.assert_rejected_without_mutation(ops)
+
+    def test_private_result_bypass_must_be_an_explicit_target_contract(self):
+        for bypass in (False, True):
+            ops = fixture()
+            legacy_c_writer = dict(name='accum', engine='matrix', opcode='MQR4_GEMM',
+                fields=dict(common=dict(dst=dict(addr=0x7000, space='l1', dtype='int32',
+                                                region_bytes=1024)),
+                            matrix=dict(phase='accum', n=16, k=128)))
+            ops.insert(next(i for i, o in enumerate(ops) if o['name'] == 'produce1'), legacy_c_writer)
+            before = deepcopy(ops)
+            self.assertEqual(apply(ops, direct_result_bypass=bypass), bypass)
+            if not bypass:
+                self.assertEqual(ops, before)
+
+    def test_out_of_range_chunks_do_not_match_invalid_producer_regions(self):
+        for address in (-512, 2**21-256):
+            ops = fixture()
+            next(o for o in ops if o['name'] == 'produce0')['fields']['common']['dst']['addr'] = address
+            next(o for o in ops if o['name'] == 'rq0')['fields']['common']['src0']['addr'] = address
+            self.assert_rejected_without_mutation(ops)
 
     def test_side_source_must_not_be_overwritten_before_consumption(self):
         ops = fixture()

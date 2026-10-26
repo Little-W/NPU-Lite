@@ -21,13 +21,15 @@ def _dense(ref, count, tensors):
     if width is None or t.get('space') != 'l1' or 'addr' not in t:
         return None
     start = int(t['addr'])
+    if count < 1 or start < 0 or start + count * width > 2**21:
+        return None
     return ('l1', start, start + count * width)
 
 
 def pipeline_pointwise_chunks(operations, tensors, *, producer_names,
                               requant_names, join_names, side_names,
                               whole_terminal, parameter_producers,
-                              obsolete_requant_parents=()):
+                              obsolete_requant_parents=(), direct_result_bypass=False):
     """Move REQUANTIZE/MUL_RESCALE pairs directly behind dense COPY_1D writes.
 
     ``side_names`` are completed SiLU chunks. Their parameters are immutable
@@ -60,7 +62,8 @@ def pipeline_pointwise_chunks(operations, tensors, *, producer_names,
 
     def effect(name):
         if name not in effects:
-            effects[name] = memory_accesses(by_name[name], tensors, direct_result_bypass=True)
+            effects[name] = memory_accesses(by_name[name], tensors,
+                                           direct_result_bypass=direct_result_bypass)
         return effects[name]
 
     ancestors, todo = set(), [side_names[0]]
@@ -163,6 +166,10 @@ def pipeline_pointwise_chunks(operations, tensors, *, producer_names,
             if name in moved:
                 continue
             if other.get('flags', {}).get('ordered') or other['engine'] not in ('matrix', 'dma', 'complex'):
+                return False
+            if (other['engine'] == 'complex' and other.get('fields', {}).get('complex',
+                    {}).get('slice_role', 'single') != 'single'):
+                # 分片归约还持有私有状态；显式内存范围不能证明它可被跨越。
                 return False
             r, w, known = effect(name)
             if (not known or any(_overlap(a, b) for a in reads for b in w)

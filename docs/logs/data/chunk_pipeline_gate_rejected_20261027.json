@@ -1,0 +1,591 @@
+{
+  "schema": "transformer_npu.chunk_pipeline_evidence.v1",
+  "experiment_decision": "rejected_performance_regression_not_deployed",
+  "source_hashes": {
+    "compiler/tvm_backend/npu_chunk_pipeline.py": "4d1ba107f4a282e97a015da975d467eade9fadc4b7ca45c45bfc561a185ecc1d",
+    "compiler/tvm_backend/qwen25_static_full_token.py": "3d2610432368aa312728e462e7c2c4a71d97b17073195b9b33fe5b3093521df6",
+    "compiler/tvm_backend/qwen25_static_vertical_slice.py": "bce24c8461fb07b3fd9bbfe799148c7e022eddb0fd265cc59a28c51552775700",
+    "compiler/tvm_backend/mqr4_bias_epilogue.py": "d7bc8875eb26a6ecd52e73e09dc8afe76e724e08978d7d5a092af181573ab029",
+    "compiler/tvm_backend/npu_schedule_screen.py": "c3bba97527842e86f09eeedaf0dab25afb15595daf48d41648903e4ed6b3cf98",
+    "compiler/traditional/npu_assembler.py": "a9f3dd9971fb67140d71eecadf45c080ae44669fb830aa360c0c6d4b3732493e",
+    "compiler/traditional/npu_window_schedule.py": "8e1ef62ddefa7f3d3907eec9debba7acd5e39baf5db5cd6ed95e72d54a69498a"
+  },
+  "baseline_commit": "c5dd6b7",
+  "working_tree_snapshot": true,
+  "full_semantic_acceptance": false,
+  "hardware_or_service_cost_changed": false,
+  "results": [
+    {
+      "chunk": 32,
+      "actual_history": 30,
+      "unchanged_numerical_operations": 70822,
+      "source_operation_count": 71727,
+      "command_bytes_before": 1147248,
+      "original_command_assembly": {
+        "operations": 71727,
+        "command_bytes": 1147632,
+        "command_sha256": "df931359d4f2bb006b997124e8bdd0191bd1cf741423bf7b42253d6f2826855b",
+        "wall_seconds": 5.05462227598764
+      },
+      "scheduled_assembly": {
+        "operations": 71727,
+        "bytes": 1147632,
+        "sha256": "af28b069a14dc1544390c60d6f54c49a0c18ce25ac16be488bcccea872ebb432",
+        "wall_seconds": 4.5995378929656
+      },
+      "bounds": {
+        "low": {
+          "estimated_cycles": 21508318,
+          "matrix_complex_overlap_cycles": 1037185,
+          "engine_service_cycles": {
+            "dma": 9962498,
+            "complex": 2561869,
+            "matrix": 17869448,
+            "control": 3524
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 21319429,
+          "matrix_useful_mac_duty_estimate": 0.027295750825655052,
+          "estimated_token_per_s": 9.298728054885556,
+          "engine_active_fraction": {
+            "dma": 0.4631927982467062,
+            "complex": 0.11911061571620803,
+            "matrix": 0.830815687214593,
+            "control": 0.0001638435883270835
+          },
+          "matrix_complex_overlap_fraction": 0.04822250628803238,
+          "useful_ddr_payload_fraction": 0.3842382282054785
+        },
+        "median": {
+          "estimated_cycles": 22227000,
+          "matrix_complex_overlap_cycles": 1114669,
+          "engine_service_cycles": {
+            "dma": 10603174,
+            "complex": 2747222,
+            "matrix": 18213203,
+            "control": 3524
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 22038111,
+          "matrix_useful_mac_duty_estimate": 0.02678057231339265,
+          "estimated_token_per_s": 8.998065415935574,
+          "engine_active_fraction": {
+            "dma": 0.47704026634273633,
+            "complex": 0.1235984163404868,
+            "matrix": 0.8194179601385702,
+            "control": 0.0001585459126287848
+          },
+          "matrix_complex_overlap_fraction": 0.05014932289557745,
+          "useful_ddr_payload_fraction": 0.37181436991046923,
+          "service_breakdown": {
+            "matrix/MQR4_CONTINUE/accum": {
+              "tasks": 18840,
+              "cycles": 12206856
+            },
+            "dma/COPY_1D": {
+              "tasks": 14973,
+              "cycles": 10446397
+            },
+            "matrix/MQR4_CONTINUE/final": {
+              "tasks": 18840,
+              "cycles": 2694120
+            },
+            "matrix/DIRECT_GEMM": {
+              "tasks": 9592,
+              "cycles": 2370563
+            },
+            "matrix/MQR4_INLINE/reduce": {
+              "tasks": 168,
+              "cycles": 786360
+            },
+            "complex/ONLINE_SOFTMAX_PV": {
+              "tasks": 672,
+              "cycles": 762384
+            },
+            "complex/FP32_MUL_SCALE": {
+              "tasks": 1104,
+              "cycles": 575040
+            },
+            "complex/REQUANTIZE": {
+              "tasks": 1372,
+              "cycles": 316476
+            },
+            "complex/F2I": {
+              "tasks": 1248,
+              "cycles": 204768
+            },
+            "complex/ARGMAX": {
+              "tasks": 651,
+              "cycles": 164956
+            },
+            "complex/ACT": {
+              "tasks": 456,
+              "cycles": 147216
+            },
+            "matrix/MQR4_GEMM/accum": {
+              "tasks": 168,
+              "cycles": 131280
+            },
+            "complex/MUL_RESCALE": {
+              "tasks": 456,
+              "cycles": 120840
+            },
+            "complex/ADD_RESCALE": {
+              "tasks": 192,
+              "cycles": 104640
+            },
+            "complex/FP32_REQUANTIZE": {
+              "tasks": 336,
+              "cycles": 95088
+            },
+            "complex/RMS_A8": {
+              "tasks": 49,
+              "cycles": 81046
+            },
+            "complex/DYNAMIC_A8": {
+              "tasks": 48,
+              "cycles": 68976
+            },
+            "complex/FP32_MAC": {
+              "tasks": 144,
+              "cycles": 58176
+            },
+            "dma/TRANSPOSE_2D": {
+              "tasks": 144,
+              "cycles": 55056
+            },
+            "complex/ROPE": {
+              "tasks": 384,
+              "cycles": 47616
+            },
+            "dma/PACK": {
+              "tasks": 720,
+              "cycles": 46512
+            },
+            "dma/SCATTER_ND": {
+              "tasks": 24,
+              "cycles": 41664
+            },
+            "matrix/MQR4_INLINE/final": {
+              "tasks": 168,
+              "cycles": 24024
+            },
+            "dma/FILL": {
+              "tasks": 48,
+              "cycles": 13248
+            },
+            "control/CONTEXT_PATCH": {
+              "tasks": 384,
+              "cycles": 1536
+            },
+            "control/EVENT_REARM_RANGE": {
+              "tasks": 354,
+              "cycles": 1416
+            },
+            "dma/GATHER_ND": {
+              "tasks": 1,
+              "cycles": 297
+            },
+            "control/SET_KV_WINDOW": {
+              "tasks": 52,
+              "cycles": 208
+            },
+            "control/CONTEXT_LOOP_BEGIN": {
+              "tasks": 24,
+              "cycles": 96
+            },
+            "control/CONTEXT_GUARD": {
+              "tasks": 24,
+              "cycles": 96
+            },
+            "control/CONTEXT_LOOP_END": {
+              "tasks": 24,
+              "cycles": 96
+            },
+            "control/SET_WEIGHT_WINDOW": {
+              "tasks": 18,
+              "cycles": 72
+            },
+            "control/GLOBAL_FENCE": {
+              "tasks": 1,
+              "cycles": 4
+            }
+          }
+        },
+        "high": {
+          "estimated_cycles": 23436389,
+          "matrix_complex_overlap_cycles": 1235848,
+          "engine_service_cycles": {
+            "dma": 11443457,
+            "complex": 3062632,
+            "matrix": 18805161,
+            "control": 4405
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 23247500,
+          "matrix_useful_mac_duty_estimate": 0.025937560438860374,
+          "estimated_token_per_s": 8.533737855264308,
+          "engine_active_fraction": {
+            "dma": 0.4882773109799466,
+            "complex": 0.13067849317571917,
+            "matrix": 0.8023915715002,
+            "control": 0.00018795557626219637
+          },
+          "matrix_complex_overlap_fraction": 0.05273201430476342,
+          "useful_ddr_payload_fraction": 0.35262761682271104
+        }
+      },
+      "current_program_bounds": {
+        "low": {
+          "estimated_cycles": 22310702,
+          "matrix_complex_overlap_cycles": 602857,
+          "engine_service_cycles": {
+            "dma": 9962498,
+            "complex": 2561869,
+            "matrix": 17869448,
+            "control": 3524
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 22121813,
+          "estimated_token_per_s": 8.96430780169983
+        },
+        "median": {
+          "estimated_cycles": 23124263,
+          "matrix_complex_overlap_cycles": 601717,
+          "engine_service_cycles": {
+            "dma": 10603174,
+            "complex": 2747222,
+            "matrix": 18213203,
+            "control": 3524
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 22935374,
+          "estimated_token_per_s": 8.648924292203388
+        },
+        "high": {
+          "estimated_cycles": 24488608,
+          "matrix_complex_overlap_cycles": 600112,
+          "engine_service_cycles": {
+            "dma": 11443457,
+            "complex": 3062632,
+            "matrix": 18805161,
+            "control": 4405
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 24299719,
+          "estimated_token_per_s": 8.1670628236607
+        }
+      },
+      "event_contract_audit": {
+        "unencoded_cross_engine_edges": 0,
+        "examples": [],
+        "deployable_event_contract": true
+      },
+      "input_sha256": "4f350faf70d9fdf6273a4f012360e1495a29d0a566492ff7aeb70122bda9b8c0"
+    },
+    {
+      "chunk": 128,
+      "actual_history": 1024,
+      "unchanged_numerical_operations": 73318,
+      "source_operation_count": 74223,
+      "command_bytes_before": 1187184,
+      "original_command_assembly": {
+        "operations": 74223,
+        "command_bytes": 1187568,
+        "command_sha256": "b78c6d25192f5c50f9bb8dc5ba4bba5861d2f31f8e5c5a4631ad725e1e9cc7e8",
+        "wall_seconds": 5.2104758059140295
+      },
+      "scheduled_assembly": {
+        "operations": 74223,
+        "bytes": 1187568,
+        "sha256": "f83e8eb26a842f827eb225ed180ca54ba7366d14200fcd77a4d64530ff0e60e1",
+        "wall_seconds": 5.321184207918122
+      },
+      "bounds": {
+        "low": {
+          "estimated_cycles": 33675952,
+          "matrix_complex_overlap_cycles": 1229809,
+          "engine_service_cycles": {
+            "dma": 13174466,
+            "complex": 11648557,
+            "matrix": 18932127,
+            "control": 15044
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 33487063,
+          "matrix_useful_mac_duty_estimate": 0.034566427744753665,
+          "estimated_token_per_s": 5.938956083557787,
+          "engine_active_fraction": {
+            "dma": 0.39121287499162605,
+            "complex": 0.3459013422990982,
+            "matrix": 0.5621853541066931,
+            "control": 0.0004467282766052167
+          },
+          "matrix_complex_overlap_fraction": 0.036518908210820586,
+          "useful_ddr_payload_fraction": 0.25817823947486324
+        },
+        "median": {
+          "estimated_cycles": 34509912,
+          "matrix_complex_overlap_cycles": 1306837,
+          "engine_service_cycles": {
+            "dma": 13814062,
+            "complex": 11990726,
+            "matrix": 19275864,
+            "control": 15044
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 34321023,
+          "matrix_useful_mac_duty_estimate": 0.03395002164364721,
+          "estimated_token_per_s": 5.795436395201471,
+          "engine_active_fraction": {
+            "dma": 0.4002925884018481,
+            "complex": 0.3474574493264428,
+            "matrix": 0.5585602188727691,
+            "control": 0.0004359327256470547
+          },
+          "matrix_complex_overlap_fraction": 0.03786845356197953,
+          "useful_ddr_payload_fraction": 0.2519391530178344,
+          "service_breakdown": {
+            "matrix/MQR4_CONTINUE/accum": {
+              "tasks": 18840,
+              "cycles": 12206856
+            },
+            "dma/COPY_1D": {
+              "tasks": 15165,
+              "cycles": 10920661
+            },
+            "complex/ONLINE_SOFTMAX_PV": {
+              "tasks": 3024,
+              "cycles": 8815296
+            },
+            "matrix/DIRECT_GEMM": {
+              "tasks": 12568,
+              "cycles": 3433224
+            },
+            "matrix/MQR4_CONTINUE/final": {
+              "tasks": 18840,
+              "cycles": 2694120
+            },
+            "complex/REQUANTIZE": {
+              "tasks": 2572,
+              "cycles": 1507068
+            },
+            "dma/PACK": {
+              "tasks": 22272,
+              "cycles": 1470720
+            },
+            "dma/TRANSPOSE_2D": {
+              "tasks": 3120,
+              "cycles": 1367472
+            },
+            "matrix/MQR4_INLINE/reduce": {
+              "tasks": 168,
+              "cycles": 786360
+            },
+            "complex/FP32_MUL_SCALE": {
+              "tasks": 1104,
+              "cycles": 575040
+            },
+            "complex/F2I": {
+              "tasks": 1248,
+              "cycles": 204768
+            },
+            "complex/ARGMAX": {
+              "tasks": 651,
+              "cycles": 164956
+            },
+            "complex/ACT": {
+              "tasks": 456,
+              "cycles": 147216
+            },
+            "matrix/MQR4_GEMM/accum": {
+              "tasks": 168,
+              "cycles": 131280
+            },
+            "complex/MUL_RESCALE": {
+              "tasks": 456,
+              "cycles": 120840
+            },
+            "complex/ADD_RESCALE": {
+              "tasks": 192,
+              "cycles": 104640
+            },
+            "complex/FP32_REQUANTIZE": {
+              "tasks": 336,
+              "cycles": 95088
+            },
+            "complex/RMS_A8": {
+              "tasks": 49,
+              "cycles": 81046
+            },
+            "complex/DYNAMIC_A8": {
+              "tasks": 48,
+              "cycles": 68976
+            },
+            "complex/FP32_MAC": {
+              "tasks": 144,
+              "cycles": 58176
+            },
+            "complex/ROPE": {
+              "tasks": 384,
+              "cycles": 47616
+            },
+            "dma/SCATTER_ND": {
+              "tasks": 24,
+              "cycles": 41664
+            },
+            "matrix/MQR4_INLINE/final": {
+              "tasks": 168,
+              "cycles": 24024
+            },
+            "dma/FILL": {
+              "tasks": 48,
+              "cycles": 13248
+            },
+            "control/CONTEXT_PATCH": {
+              "tasks": 2928,
+              "cycles": 11712
+            },
+            "control/EVENT_REARM_RANGE": {
+              "tasks": 522,
+              "cycles": 2088
+            },
+            "control/CONTEXT_GUARD": {
+              "tasks": 192,
+              "cycles": 768
+            },
+            "dma/GATHER_ND": {
+              "tasks": 1,
+              "cycles": 297
+            },
+            "control/SET_KV_WINDOW": {
+              "tasks": 52,
+              "cycles": 208
+            },
+            "control/CONTEXT_LOOP_BEGIN": {
+              "tasks": 24,
+              "cycles": 96
+            },
+            "control/CONTEXT_LOOP_END": {
+              "tasks": 24,
+              "cycles": 96
+            },
+            "control/SET_WEIGHT_WINDOW": {
+              "tasks": 18,
+              "cycles": 72
+            },
+            "control/GLOBAL_FENCE": {
+              "tasks": 1,
+              "cycles": 4
+            }
+          }
+        },
+        "high": {
+          "estimated_cycles": 35922025,
+          "matrix_complex_overlap_cycles": 1429744,
+          "engine_service_cycles": {
+            "dma": 14651681,
+            "complex": 12540952,
+            "matrix": 19867790,
+            "control": 18805
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 35733136,
+          "matrix_useful_mac_duty_estimate": 0.032938540220125136,
+          "estimated_token_per_s": 5.567614854674813,
+          "engine_active_fraction": {
+            "dma": 0.4078745839077836,
+            "complex": 0.34911595323481903,
+            "matrix": 0.5530810136677985,
+            "control": 0.0005234949867107993
+          },
+          "matrix_complex_overlap_fraction": 0.03980131966391093,
+          "useful_ddr_payload_fraction": 0.24203529728627493
+        }
+      },
+      "current_program_bounds": {
+        "low": {
+          "estimated_cycles": 34695784,
+          "matrix_complex_overlap_cycles": 731401,
+          "engine_service_cycles": {
+            "dma": 13174466,
+            "complex": 11648557,
+            "matrix": 18932127,
+            "control": 15044
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 34506895,
+          "estimated_token_per_s": 5.764389125779663
+        },
+        "median": {
+          "estimated_cycles": 35663911,
+          "matrix_complex_overlap_cycles": 730261,
+          "engine_service_cycles": {
+            "dma": 13814062,
+            "complex": 11990726,
+            "matrix": 19275864,
+            "control": 15044
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 35475022,
+          "estimated_token_per_s": 5.607909912067692
+        },
+        "high": {
+          "estimated_cycles": 37259924,
+          "matrix_complex_overlap_cycles": 728656,
+          "engine_service_cycles": {
+            "dma": 14651681,
+            "complex": 12540952,
+            "matrix": 19867790,
+            "control": 18805
+          },
+          "is_measurement": false,
+          "window": 8,
+          "issue_cycles": 4,
+          "dispatch_cycles": 1,
+          "engine_graph_cycles": 37071035,
+          "estimated_token_per_s": 5.367697475711437
+        }
+      },
+      "event_contract_audit": {
+        "unencoded_cross_engine_edges": 0,
+        "examples": [],
+        "deployable_event_contract": true
+      },
+      "input_sha256": "cdd92ec957e4664de4e7db28f76594d2ca443b9dd3cbfd1199ccbe784d04e9c1"
+    }
+  ]
+}
