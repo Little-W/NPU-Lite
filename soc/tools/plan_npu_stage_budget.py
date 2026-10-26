@@ -46,7 +46,7 @@ def main():
     tail = 50_000+ceil(8*10*clock/115200)
     trials = []
     for matrix, pv in ((1., 1.), (.8, 1.), (.6, 1.), (.5, 1.),
-                       (.6, .5), (.5, .5), (.5, .25), (.4, .25)):
+                       (.6, .5), (.5, .5), (.5, .25), (.4, .25), (.4, .125)):
         trials.append(evaluate_stage_budget(tasks, expanded['operations'],
             matrix_fraction=matrix, pv_fraction=pv, graph=graph, window=args.window,
             clock_hz=clock, target_token_per_s=args.target,

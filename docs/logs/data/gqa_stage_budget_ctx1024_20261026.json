@@ -250,6 +250,32 @@
       "hardware_target_verified": false,
       "semantic_acceptance": false,
       "estimated_target_is_realized": false
+    },
+    {
+      "matrix_complex_overlap_cycles": 496728,
+      "engine_service_cycles": {
+        "dma": 14651681,
+        "complex": 4794472,
+        "matrix": 7985188,
+        "control": 18685
+      },
+      "is_measurement": false,
+      "window": 8,
+      "issue_cycles": 4,
+      "dispatch_cycles": 1,
+      "graph_budget_cycles": 19422444,
+      "token_budget_cycles": 19611333,
+      "conditional_token_per_s": 10.198184896457574,
+      "budget_model_within_target": true,
+      "required_whole_task_fractions": {
+        "matrix": 0.4,
+        "online_pv": 0.125
+      },
+      "budget_only": true,
+      "hardware_projection": true,
+      "hardware_target_verified": false,
+      "semantic_acceptance": false,
+      "estimated_target_is_realized": false
     }
   ],
   "hardware_target_verified": false,
