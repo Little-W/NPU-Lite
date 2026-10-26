@@ -370,7 +370,7 @@ module npu_matrix_group_requant_controller #(
     end
   endgenerate
 
-  npu_matrix_group_requant_parallel_accum u_accum_pipeline (
+  npu_matrix_group_requant_parallel_accum #(.LANES(ACCUM_LANES)) u_accum_pipeline (
     .clk_i(clk_i), .reset_n(reset_n), .start_i(control_q.state_q == ACC_PREP),
     .columns_i(desc_tile_cols), .first_group_i(control_q.group_q == 0),
     .partial_i(control_q.partial_q),
@@ -1068,7 +1068,7 @@ module npu_matrix_group_requant_controller #(
     end
   end
 
-  // 列按 lane=column%4 固定归属，避免四路任意索引写回形成大交叉开关。
+  // 列按 lane=column%ACCUM_LANES 固定归属，避免任意索引写回形成大交叉开关。
   wire wide_memory_write = control_q.state_q == FIN_WIDE0 && final_wide_rsp_fire &&
       !control_q.final_wide_error_q && l1_rsp_status_i == 0 &&
       !final_wide_high_invalid && (desc_compact_wide || !control_q.final_wide_rsp_q[0]);

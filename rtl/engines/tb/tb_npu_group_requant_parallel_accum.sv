@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-module tb_npu_group_requant_parallel_accum;
+module tb_npu_group_requant_parallel_accum #(parameter int unsigned LANES=4);
   logic clk=0;
   always #2.5 clk=~clk;
   logic reset_n=0,start=0,first_group=1,stall=0;
@@ -15,10 +15,10 @@ module tb_npu_group_requant_parallel_accum;
   logic signed [63:0] mul_value;
   logic [30:0] mul_multiplier;
   logic signed [94:0] mul_result;
-  logic [3:0] commit;
-  logic [0:3][3:0] commit_column;
-  logic signed [0:3][63:0] commit_value;
-  logic [0:3][7:0] commit_shift;
+  logic [LANES-1:0] commit;
+  logic [0:LANES-1][3:0] commit_column;
+  logic signed [0:LANES-1][63:0] commit_value;
+  logic [0:LANES-1][7:0] commit_shift;
   logic released,done,error_flag;
   integer cycle=0;
   always @(posedge clk) cycle<=cycle+1;
@@ -27,7 +27,7 @@ module tb_npu_group_requant_parallel_accum;
     .clk_i(clk),.reset_n,.start_i(mul_start),.narrow_i(1'b1),.value_i(mul_value),
     .multiplier_i(mul_multiplier),.ready_o(real_ready),.result_valid_o(mul_valid),
     .result_o(mul_result),.overflow_o(mul_error));
-  npu_matrix_group_requant_parallel_accum dut (
+  npu_matrix_group_requant_parallel_accum #(.LANES(LANES)) dut (
     .clk_i(clk),.reset_n,.start_i(start),.columns_i(columns),.first_group_i(first_group),
     .partial_i(partials),.activation_sum_i(activation_sum),.weight_zero_i(zeros),
     .weight_multiplier_i(multipliers),.weight_shift_i(shifts),.common_shift_i(common_shifts),
@@ -92,7 +92,7 @@ module tb_npu_group_requant_parallel_accum;
       @(negedge clk);start=0;
       while(!(new_finished&&old_finished) && cycle-at<200) begin
         // 在上升沿前采样提交，匹配父控制器的写入时刻。
-        for(integer lane=0;lane<4;lane++) if(commit[lane]) begin
+        for(integer lane=0;lane<LANES;lane++) if(commit[lane]) begin
           c=int'(commit_column[lane]);
           if(c>=count || seen[c]) $fatal(1,"duplicate/invalid column %0d",c);
           if(commit_value[lane]!==expected[c] || int'(commit_shift[lane])!=expected_shift[c])
@@ -119,6 +119,7 @@ module tb_npu_group_requant_parallel_accum;
   endtask
   task automatic run_error(input integer column,input bit bad_multiplier);
     integer at;
+    bit parallel_finished,reference_finished;
     @(negedge clk);columns=16;first_group=0;stall=1;
     for(integer c=0;c<16;c++) begin
       partials[c]=17;zeros[c]=0;multipliers[c]=31'h40000000;
@@ -126,23 +127,29 @@ module tb_npu_group_requant_parallel_accum;
     end
     if(bad_multiplier) multipliers[column]=31'h40000001;
     else shifts[column]=60;
-    start=1;at=cycle;
+    start=1;at=cycle;parallel_finished=0;reference_finished=0;
     @(negedge clk);start=0;
-    while(!done && cycle-at<200) begin
-      for(integer lane=0;lane<4;lane++)
+    // 同一start也启动慢速reference；两边均排空后才能改写下一任务的输入。
+    // 增加lane后并行端更早完成，不能把reference尚在运行误判为恢复失败。
+    while(!(parallel_finished && reference_finished) && cycle-at<200) begin
+      if(done)parallel_finished=1;
+      if(ref_done)reference_finished=1;
+      for(integer lane=0;lane<LANES;lane++)
         if(commit[lane] && int'(commit_column[lane])==column)
           $fatal(1,"invalid column committed");
       @(negedge clk);
     end
-    if(!done || !error_flag) $fatal(1,"error drain timed out column=%0d",column);
+    if(!parallel_finished || !reference_finished || !error_flag)
+      $fatal(1,"error drain timed out column=%0d",column);
     repeat(4) @(negedge clk);
   endtask
   initial begin
     repeat(3) @(negedge clk);reset_n=1;
     for(integer count=1;count<=16;count++) run_case(count,3,count%2==1);
     run_case(16,38,0);run_case(16,38,1);
-    for(integer lane=0;lane<4;lane++) begin run_error(lane,0);run_error(lane,1); end
+    for(integer lane=0;lane<LANES;lane++) begin run_error(lane,0);run_error(lane,1); end
     run_case(7,2,1);
+    $display("ACCUM_LANE_CONFIGURATION lanes=%0d",LANES);
     $display("PASS parallel ACCUM: %0d groups, tails 1..16, K=4864/38 groups, signed affine, stalls, all-lane errors; cycles=%0d scalar=%0d",group_cases,total_new,total_old);
     $finish;
   end
