@@ -122,3 +122,46 @@ M=1、每权重只使用一次时，256-bit 外存每拍只供给 64 个 W4 权�
 单 head 多份部分和再合并，则已改变FP32舍入次序，须同步CPU/CModel并通过精度门禁，不能
 悄悄替换。对应证据为远端 `pv8_wait_profile.log`、`pv16_test.log`、`pv16_supervisor.log`，
 原型脚本保存在同目录 `incoming/run_pv16_prototype.sh`，不列入生产 RTL 源表。
+
+## 2026-10-26 续测：真实 bank 转置流水与重新采样
+
+实现提交 `5428910` 将 L1 INT16 转置改成两项 tile FIFO 的读写重叠流水；完整数值与错误
+验证见 [DMA L1 转置流水验证](DMA_L1转置流水验证_20261026.md)。本轮没有增加物理 Matrix
+PE 或改变指令及量化数值合同。
+
+新的 SoC 短程探针使用 128 物理 PE、8PV lane、256-bit AXI、2 MiB L1、200MHz、DDR 时序、
+零预置 KV 与真实 ChatML“你好”，运行两线程，主动在 3M 周期限制退出。所有已采样任务状态
+为成功；本探针不输出完整回答，不作为首 token/语义验收。构建前后源文件 SHA 一致，
+manifest 与二进制 hash 保存在远端 `quick_estimate_20261026/soc_transpose_build.manifest.json`。
+
+规范化成本键升级为 v5：转置增加目标行步长、源/目标内维步长，避免同逻辑尺寸但不同 bank
+冲突的任务错误复用成本。省略的内维步长与显式 dtype 步长规范化为同一合同。未覆盖形状
+仅由完成逐字节检查的真实 bank 测试补充；故意限速样本不进入普通服务表。远端18项估计器
+测试通过。默认 Make 前端改用 `data/npu_task_service_vu13p_transpose_20261026.json`。
+
+| 实际历史 / 固定程序分块 | 前轮当前程序估计 | 本轮当前程序估计 | 本轮重排候选估计 |
+| --- | ---: | ---: | ---: |
+| 30 / chunk32 | 8.132669 token/s | **8.254872 token/s**（24,228,116周期） | 8.399379 token/s |
+| 1024 / chunk128 | 3.914312 token/s | **5.069140 token/s**（39,454,428周期） | 5.123266 token/s |
+
+这是给定有效历史的一次 decode 图估计，**不是完整对话实测**；32K 仍是容量。两种重排候选
+的跨引擎 event 合同审计仍失败，均未导出部署，不把候选数字冒充当前已运行程序。
+当前程序的工程低速端分别为 7.808246、4.904670 token/s，不构成统计置信区间。
+每次分析耗时约44～45s，避免为每个调度候选跑完整长对话。
+
+1024 历史的估计服务总量：DMA 13,632,670、Matrix 21,561,104、Complex 12,067,526周期。
+DMA 前轮为25,272,430，下降主要来自3072条转置的4230→441；DDR数据字节数并未同等下降。
+200MHz、10token/s 的单 token 总预算只有20M周期，**Matrix 单引擎服务本身已经超过预算**，
+所以再增加窗口重排也不可能单独达标；另一方面，图上耗时39.45M也远高于三引擎服务下限，
+说明依赖与调度的串行部分仍需改善。
+
+四→八路分组缩放的真实任务仅229→227、904→896，暂不正式翻倍；详见
+[分组缩放并行度实验](分组缩放并行度实验_20261026.md)。后续优先解决Matrix组间装载/profile
+与计算的重叠，以及独立attention头的PV交错供给，而不是用更高峰值MAC替代服务周期分析。
+本轮成本表尚不包含提交 `d0a744d` 新增的RMS_A8操作数寄存级（行级约多两拍），不能宣称
+该表完整标定了此后所有RTL改动。
+
+机器数据为 `data/npu_transpose_iteration_20261026.json`；远端完整报告在
+`/tmp/npu_dma_transpose_20261026/latest_chunk32_ctx30.json`、`latest_chunk128_ctx1024.json`。
+SoC采样日志：`/media/proj_tmp/Transformer_NPU/.work/logs/quick_estimate_20261026/` 下
+`soc_transpose_nihao_20261026.sim.log`，保留 `.stdout/.stderr/.exit` 与冻结构建 manifest。

@@ -15,7 +15,7 @@ from compiler.traditional.npu_assembler import (
 )
 
 ENGINE = {'dma': 1, 'matrix': 2, 'vector': 3, 'complex': 4}
-FEATURE_KEY_VERSION = 4
+FEATURE_KEY_VERSION = 5
 DTYPE_BY_CODE = {v: k for k, v in DTYPE_CODES.items()}
 
 
@@ -70,10 +70,19 @@ def features(operation, tensors):
             if isinstance(row_stride, list):
                 row_stride = row_stride[0]
             row_stride = int(row_stride) or ceil(cols*DTYPE_BITS[sd]/8)
-        return ('dma', OPCODES[engine][opcode], src.get('space', 'l1'),
+        key = ('dma', OPCODES[engine][opcode], src.get('space', 'l1'),
                 dst.get('space', 'l1'), sd, dd, count_bytes, segments, segment_bytes,
                 int(f.get('segment_stride', 0)), rows, cols, row_stride,
                 int(src.get('addr', 0)) & 7, int(dst.get('addr', 0)) & 7)
+        if opcode == 'TRANSPOSE_2D':
+            # Include both physical strides: equal logical shapes can have
+            # different bank conflicts. Zero inner stride means dtype default.
+            size = DTYPE_BITS[sd]//8
+            ss, ds = f.get('src_stride_bytes', 0), f.get('dst_stride_bytes', 0)
+            dst_stride = (ds[0] if isinstance(ds, list) else ds) or rows*size
+            key += (int(dst_stride), int(ss[1] or size) if isinstance(ss, list) and len(ss)>1 else size,
+                    int(ds[1] or size) if isinstance(ds, list) and len(ds)>1 else size)
+        return key
     return ('control', opcode)
 
 
@@ -119,10 +128,14 @@ def observed_features(engine, opcode, raw_shape):
         if opcode == 0x23:
             rows, cols = dims
             row_stride = u(0x60)
-        return ('dma', opcode, 'l1' if b[0x41] == 0 else 'ddr',
+        key = ('dma', opcode, 'l1' if b[0x41] == 0 else 'ddr',
                 'l1' if b[0x42] == 0 else 'ddr', sd, dd, count_bytes,
                 segments, segment_bytes, segment_stride, rows, cols, row_stride,
                 b[8] & 7, b[32] & 7)
+        if opcode == 0x23:
+            size = DTYPE_BITS[sd]//8
+            key += (u(0x78) or rows*size, u(0x64) or size, u(0x7c) or size)
+        return key
     return None
 
 
@@ -169,6 +182,30 @@ def parse_dma_segment_trace(text):
         cycles = int(f['cycles'])
         if cycles <= 0:
             raise ValueError('nonpositive DMA segment service')
+        records[key].append(cycles)
+    return records
+
+
+def parse_dma_transpose_trace(text):
+    """Completed real-bank transpose costs; forced stalls are stress tests."""
+    if 'DMA_TRANSPOSE_BANKED_ALL_PASS' not in text:
+        raise ValueError('DMA transpose cost log did not complete its data checks')
+    records = defaultdict(list)
+    for line in text.splitlines():
+        if not line.startswith('DMA_TRANSPOSE_PROFILE '):
+            continue
+        f = dict(re.findall(r'(\w+)=(\S+)', line))
+        if int(f.get('memory_stall', 1)) or int(f['dtype']) != 3:
+            continue
+        rows, cols = int(f['rows']), int(f['columns'])
+        inner = int(f['inner_stride']) or 2
+        key = ('dma', 0x23, 'l1', 'l1', 'int16', 'int16', rows*cols*2,
+               0, 0, 0, rows, cols, int(f['src_stride']),
+               int(f['src_phase']) & 7, int(f['dst_phase']) & 7,
+               int(f['dst_stride']), inner, inner)
+        cycles = int(f['cycles'])
+        if cycles <= 0:
+            raise ValueError('nonpositive DMA transpose service')
         records[key].append(cycles)
     return records
 

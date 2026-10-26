@@ -10,7 +10,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from compiler.traditional.npu_task_cost import parse_cost_trace, parse_dma_segment_trace, FEATURE_KEY_VERSION
+from compiler.traditional.npu_task_cost import parse_cost_trace, parse_dma_segment_trace, parse_dma_transpose_trace, FEATURE_KEY_VERSION
 from compiler.tvm_backend.npu_schedule_screen import screen_document
 
 
@@ -23,6 +23,8 @@ def main():
                    help='isolated RTL costs for shapes absent in the SoC calibration')
     p.add_argument('--dma-segment-cost-log', type=Path, action='append', default=[],
                    help='completed real-bank PACK/SPLIT microbench, missing SoC shapes only')
+    p.add_argument('--dma-transpose-cost-log', type=Path, action='append', default=[],
+                   help='completed real-bank transpose microbench, missing SoC shapes only')
     p.add_argument('--cost-profile', type=Path)
     p.add_argument('--write-cost-profile', type=Path)
     p.add_argument('--calibration-manifest', type=Path)
@@ -79,6 +81,11 @@ def main():
             if key not in observations:
                 observations[key] = values
                 fallback_shapes.append(key)
+    for log in a.dma_transpose_cost_log:
+        for key, values in parse_dma_transpose_trace(log.read_text(errors='replace')).items():
+            if key not in observations:
+                observations[key] = values
+                fallback_shapes.append(key)
     if a.calibration_manifest:
         manifest = json.loads(a.calibration_manifest.read_text())
         if not manifest.get('source_files_stable_through_build'):
@@ -89,7 +96,8 @@ def main():
         provenance['manifest_sha256'] = hashlib.sha256(a.calibration_manifest.read_bytes()).hexdigest()
         provenance['rtl_features'] = {k: manifest[k] for k in (
             'dma_segment_pipeline', 'matrix_natural_width_decode',
-            'matrix_early_half', 'complex_registered_row_boundary') if k in manifest}
+            'matrix_early_half', 'complex_registered_row_boundary',
+            'dma_transpose_pipeline') if k in manifest}
         provenance['group_service_reference_cycles'] = 54 if manifest.get('matrix_early_half') else 55
     if provenance and (provenance.get('matrix_physical_pes') != 128 or
             provenance.get('complex_online_pv_lanes') != 8 or
@@ -110,6 +118,7 @@ def main():
     report['cost_logs'] = {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in a.cost_log}
     report['fallback_cost_logs'] = {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in a.fallback_cost_log}
     report['dma_segment_cost_logs'] = {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in a.dma_segment_cost_log}
+    report['dma_transpose_cost_logs'] = {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in a.dma_transpose_cost_log}
     report['unit_only_calibrated_shapes'] = fallback_shapes
     report['calibration_provenance'] = provenance
     report['analysis_wall_seconds'] = time.perf_counter()-analysis_start

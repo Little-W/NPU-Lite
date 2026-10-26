@@ -8,7 +8,7 @@ from compiler.traditional.npu_window_schedule import (
 from compiler.tvm_backend.npu_schedule_screen import (
     expand_context, screen_document, build_tasks, memory_accesses, event_contract_audit,
 )
-from compiler.traditional.npu_task_cost import features, CostModel, parse_cost_trace, parse_dma_segment_trace
+from compiler.traditional.npu_task_cost import features, CostModel, parse_cost_trace, parse_dma_segment_trace, parse_dma_transpose_trace
 from compiler.traditional.npu_memory_contract import attach_static_activation_table
 
 
@@ -263,6 +263,24 @@ class WindowScheduleTests(unittest.TestCase):
         fresh=simulate_window([tasks[i] for i in order])
         self.assertEqual(result['optimized']['estimated_cycles'],fresh['estimated_cycles'])
         self.assertEqual(result['optimized']['intervals'],fresh['intervals'])
+
+    def test_transpose_benchmark_matches_both_descriptor_strides(self):
+        op=dict(engine='dma',opcode='TRANSPOSE_2D',fields={
+            'common':{'src0':{'space':'l1','dtype':'int16'},'dst':{'space':'l1','dtype':'int16'}},
+            'dma':{'shape':[16,64],'src_stride_bytes':[512,2],'dst_stride_bytes':[32,2]}})
+        key=features(op,{})
+        raw=bytearray(256)
+        for offset,value in ((0x38,3|3<<6),(0x40,2),(0x48,16),(0x4c,64),(0x60,512),(0x78,32)):
+            raw[offset:offset+4]=value.to_bytes(4,'little')
+        trace=f'SOC_TASK_COST key_version=2 engine=1 opcode=35 shape={raw[::-1].hex()} cycles=441 status=0'
+        self.assertIn(key,parse_cost_trace(trace))
+        bench='DMA_TRANSPOSE_PROFILE dtype=3 memory_stall=0 rows=16 columns=64 src_stride=512 dst_stride=32 src_phase=0 dst_phase=0 inner_stride=0 cycles=441\nDMA_TRANSPOSE_BANKED_ALL_PASS'
+        self.assertEqual(parse_dma_transpose_trace(bench)[key],[441])
+        other=deepcopy(op);other['fields']['dma']['dst_stride_bytes'][0]=64
+        self.assertNotEqual(key,features(other,{}))
+        self.assertFalse(parse_dma_transpose_trace(bench.replace('memory_stall=0','memory_stall=1')))
+        with self.assertRaises(ValueError):
+            parse_dma_transpose_trace(bench.replace('DMA_TRANSPOSE_BANKED_ALL_PASS',''))
 
 
 if __name__ == '__main__':

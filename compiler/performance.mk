@@ -2,7 +2,7 @@
 NPU_ESTIMATE_HOST ?= ua437-tcp-relay
 NPU_ESTIMATE_REMOTE_ROOT ?= /media/proj_tmp/Transformer_NPU
 NPU_ESTIMATE_DOCUMENT ?=
-NPU_ESTIMATE_PROFILE ?= docs/logs/data/npu_task_service_vu13p_pipeline_20261026.json
+NPU_ESTIMATE_PROFILE ?= docs/logs/data/npu_task_service_vu13p_transpose_20261026.json
 NPU_ESTIMATE_CONTEXT ?= 1024
 NPU_ESTIMATE_OUTPUT ?= .work/npu_token_estimate.json
 NPU_ESTIMATE_ARGS ?=

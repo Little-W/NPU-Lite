@@ -35,15 +35,18 @@ testbench 处理，不能把错误完成当作性能样本。
 
 `SOC_TASK_COST key_version=2` 额外保留 Direct header 的零/非零 user tag 区别。
 旧 v1 样本缺少这个判别，解析器拒绝用其校准 Direct，防止混淆原生窄入口与宽 tile 入口。
-规范化成本键版本为 `feature_key_version=4`，另区分 DMA 源/目标的八字节对齐偏移。
+规范化成本键版本为 `feature_key_version=5`，另区分 DMA 源/目标的八字节对齐偏移。
 PACK 的 64×128 字节与 128×64 字节即使
-总字节数相同也不是同形状；TRANSPOSE 也必须区分行步长。旧成本表需要从原始 trace 重建，
+总字节数相同也不是同形状；TRANSPOSE 也必须区分源/目标行步长及内维步长，省略的内维步长
+按 dtype 规范化，不能把不同 bank 行为套用同一个成本。旧成本表需要从原始 trace 重建，
 不能直接按新解释读取旧元组。
 Online PV 的 `0xac` 是压缩在线元数据，其中 INT16 的有效行数为低七位加一；这里不能
 按普通 Complex 的 slice role 解析。循环后续迭代也必须按 UPDATE 成本计费。
 
 规范化成本表保存原始成功周期列表、二进制 SHA-256、源文件稳定性 manifest 的 SHA-256
-和硬件配置。优先使用 SoC 样本。独立 RTL 测试仅补充未覆盖的 PV 形状，并保留其来源；
+和硬件配置。优先使用 SoC 样本。独立 RTL 测试仅补充未覆盖的 PV、已完成全数据检查的真实
+bank PACK/SPLIT/TRANSPOSE 形状，并保留其来源；故意施加外部停顿的单元测试只用于功能压力，
+不填入普通服务表。
 不能用无竞争的单元测试覆盖 SoC 已经测得的等待周期。
 
 ## 3. 周期和流量模型
