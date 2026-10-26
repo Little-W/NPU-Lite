@@ -42,3 +42,37 @@ group-requant 功能回归通过。
 旧 Complex 布线 DCP、逐路径报告在 `/tmp/npu_complex_physical_20261026/ooc/`。
 新 Matrix/Complex 并行物理核验在 `/tmp/npu_pipeline_ooc_20261026/` 下
 `matrix.log`、`complex.log` 和各自结果目录。旧 OOC 与完整 SoC 仿真未被终止。
+
+## 续测：新的核内瓶颈与 RMS_A8 操作数流水
+
+上一轮新的完整 Complex 物理实现已完成：全局 WNS 仍为 −1.006 ns、TNS −61.211 ns、
+148 个失败端点、hold +0.010 ns。全局最差路径为 OOC 壳的输出寄存器到输出端口。
+在相同 core_clk 的寄存器/存储端点内，最差 setup 已由 −0.513 ns 改善至 **−0.183 ns**，
+hold +0.010 ns。不能把核内改善表述为全 OOC 通过。
+
+新的内部瓶颈是 OOC 父模块 `input_q[51]` 经 L1 数据网、来源选择器到 RMS_A8 的四路 INT16
+乘法 DSP，数据路径 4.909 ns，其中 route 3.336 ns；该数据网扇出 147。新增一层 source/gamma
+操作数寄存与 tag，隔离选择和乘法，保留两级弹性 II=1，扩展缓存握手和错误排空条件。
+没有改变算术公式、归约顺序或量化位模式。
+
+8-lane 全 Complex 回归通过，包含 RMS_A8 的逐元素代码、M4TS scale/ready 发布顺序、
+7 元素尾部、896 元素行、状态/配置快照、全部 PV/SUM/SiLU/转换及错误测试。
+
+| RMS_A8 样本 | 原周期 | 新周期 |
+| --- | ---: | ---: |
+| 7 元素尾部，样本 1/2 | 883 / 887 | 885 / 889 |
+| 896 元素，样本 1/2 | 1549 / 1619 | 1551 / 1618 |
+
+后一个样本因固定外部反压相位而减少一拍，不能解释为算术加速；新增操作数级的主要收益是
+切断物理长路径，当前尚没有新版布线后通过的结论。数值不变不需要更改 CPU/CModel 合同。
+
+初次重跑 Matrix 和 Complex 时，Vivado 均明确报 `NDup write error: Disk quota exceeded`，
+不是功能/时序违例。只清理了本轮已完成构建的 `.o/.a/.gch`，保留二进制和报告。由于 `/tmp`
+启用了用户 quota，后续将两路 OOC 的工作目录和 TMPDIR 改到远端 `/home` 分区：
+
+- `/home/yusen/opt/npu_ooc_20261026/complex.log`：RMS_A8 新操作数流水。
+- `/home/yusen/opt/npu_ooc_20261026/matrix.log`：最新 decode/group buffer 的 128-PE Matrix。
+
+仍使用原 200 MHz、0.2 ns uncertainty、1 ns I/O 预算、同域寄存父模块和 SLR0 约束，无新增
+功能路径例外。远端完整功能证据在 `/tmp/npu_rms_operand_20261026/test.log`，脚本输出
+`RMS_OPERAND_REGRESSION_PASS`；旧 OOC 与所有完整 SoC 仿真未终止。

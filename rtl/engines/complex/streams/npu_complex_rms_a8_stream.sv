@@ -203,14 +203,21 @@ module npu_complex_rms_a8_stream #(
   wire pass2_multiply = state_q == ST_PASS2;
   logic multiply_valid_q;
   multiply_tag_t multiply_tag_q;
+  logic operand_valid_q;
+  multiply_tag_t operand_tag_q;
+  logic [63:0] operand_source_q,operand_gamma_q;
   logic signed [31:0] multiply_product_q [0:3];
   wire multiply_ready = !multiply_valid_q || !multiply_tag_q.cache || p2_codes_ready;
+  wire operand_ready = !operand_valid_q || multiply_ready;
   wire multiply_input_valid = pass2_multiply ? cache_read_valid_q :
       (state_q == ST_PASS1 && l1_response_fire && tag_m_valid && l1_rsp_status_i == 0);
-  // 四条乘法 lane 的输出共用现有 Pass 2 载荷寄存，不再增加独立操作数寄存组。
-  // product→abs/max 与 product→scale 分属后级，RAM 路径不会再穿过绝对值进位链。
+  // L1响应/缓存选择先寄存，再进入四路共享乘法；隔离高扇出L1输入到DSP的长布线。
+  // 两级均为弹性流水，正常II=1，背压时操作数、结果及tag同时保持。
   always_ff @(posedge clk_i) begin
-    if (multiply_ready && multiply_input_valid)
+    if (operand_ready && multiply_input_valid)begin
+      operand_source_q<=multiply_source;operand_gamma_q<=multiply_gamma;
+    end
+    if (multiply_ready && operand_valid_q)
       for (integer lane = 0; lane < 4; lane++)
         multiply_product_q[lane] <= shared_product[lane];
   end
@@ -218,15 +225,23 @@ module npu_complex_rms_a8_stream #(
     if (!reset_n) begin
       multiply_valid_q <= 1'b0;
       multiply_tag_q <= '0;
+      operand_valid_q <= 1'b0;operand_tag_q <= '0;
     end else if (task_start) begin
       multiply_valid_q <= 1'b0;
-    end else if (multiply_ready) begin
-      multiply_valid_q <= multiply_input_valid;
-      if (multiply_input_valid) begin
-        multiply_tag_q.cache <= pass2_multiply;
-        multiply_tag_q.gamma <= tag_is_gamma;
-        multiply_tag_q.group_index <= pass2_multiply ? cache_read_group_q : tag_index;
-        multiply_tag_q.lanes <= pass2_multiply ? cache_read_lanes_q : response_valid_lanes;
+      operand_valid_q <= 1'b0;
+    end else begin
+      if(multiply_ready)begin
+        multiply_valid_q<=operand_valid_q;
+        if(operand_valid_q)multiply_tag_q<=operand_tag_q;
+      end
+      if(operand_ready)begin
+        operand_valid_q<=multiply_input_valid;
+        if(multiply_input_valid)begin
+          operand_tag_q.cache<=pass2_multiply;
+          operand_tag_q.gamma<=tag_is_gamma;
+          operand_tag_q.group_index<=pass2_multiply ? cache_read_group_q : tag_index;
+          operand_tag_q.lanes<=pass2_multiply ? cache_read_lanes_q : response_valid_lanes;
+        end
       end
     end
   end
@@ -242,8 +257,8 @@ module npu_complex_rms_a8_stream #(
   assign multiply_gamma = pass2_multiply ? gamma_cache_read_q : l1_rsp_rdata_i;
   wire signed [31:0] shared_product [0:3];
   for (genvar lane = 0; lane < 4; lane++) begin : g_shared_product
-    assign shared_product[lane] = $signed(multiply_source[lane*16 +: 16]) *
-                                  $signed(multiply_gamma[lane*16 +: 16]);
+    assign shared_product[lane] = $signed(operand_source_q[lane*16 +: 16]) *
+                                  $signed(operand_gamma_q[lane*16 +: 16]);
   end
 
   integer pair_lane;
@@ -318,7 +333,7 @@ module npu_complex_rms_a8_stream #(
   // 同拍消费当前 RAM 响应并发起下一次同步读，消除隔拍读取气泡。
   wire cache_read_req = state_q == ST_PASS2 && !error_q &&
       pass2_cache_issue_q < group_count_q &&
-      (!cache_read_valid_q || multiply_ready) && multiply_ready;
+      (!cache_read_valid_q || operand_ready) && operand_ready;
   logic signed [56:0] scale_product_next [0:3];
   logic [7:0] scale_product_shift_next;
   logic signed [56:0] quotient_magnitude [0:3];
@@ -820,7 +835,7 @@ module npu_complex_rms_a8_stream #(
             end
           end
           if (error_q && !tag_m_valid && !p0_reduce_valid_q &&
-              !p1_reduce_valid_q && !multiply_valid_q)
+              !p1_reduce_valid_q && !multiply_valid_q && !operand_valid_q)
             state_q <= ST_DONE;
         end
         ST_MATH_REQ: if (math_req_valid && math_req_ready) state_q <= ST_MATH_RSP;
@@ -974,7 +989,7 @@ module npu_complex_rms_a8_stream #(
           end
 
           // 当前缓存响应可同拍替换已消费的共享乘法输出级。
-          if (cache_read_valid_q && multiply_ready)
+          if (cache_read_valid_q && operand_ready)
             cache_read_valid_q <= 1'b0;
           if (cache_read_req) begin
             cache_read_valid_q <= 1'b1;
@@ -996,11 +1011,11 @@ module npu_complex_rms_a8_stream #(
           end
 
           if (error_q && !tag_m_valid && !out_m_valid &&
-              !cache_read_valid_q && !p2_product_valid_q && !scale_product_valid_q &&
+              !cache_read_valid_q && !operand_valid_q && !p2_product_valid_q && !scale_product_valid_q &&
               !quotient_valid_q && !code_valid_q) state_q <= ST_DONE;
           else if (!error_q && pass2_cache_issue_q == group_count_q &&
               pass2_write_rsp_q == output_beat_count &&
-              !tag_m_valid && !out_m_valid && !p2_product_valid_q &&
+              !tag_m_valid && !out_m_valid && !operand_valid_q && !p2_product_valid_q &&
               !scale_product_valid_q && !quotient_valid_q && !code_valid_q &&
               !cache_read_valid_q &&
               output_bytes_q == 0) begin
