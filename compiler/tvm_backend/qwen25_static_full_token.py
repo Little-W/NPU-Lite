@@ -27,6 +27,7 @@ from safetensors import safe_open
 
 from compiler.traditional import integer_requant, npu_assembler
 from compiler.traditional.npu_memory_contract import attach_static_activation_table
+from compiler.tvm_backend.npu_chunk_pipeline import pipeline_pointwise_chunks
 from compiler.tvm_backend.awq_w4a8_lowering import (
     MQR4_V3_ENTRY_BYTES,
     build_mqr4_v2_tiled_document,
@@ -2403,6 +2404,7 @@ def _replace_layer_linears_with_mqr4(
     _overlap_mqr4_down_state_with_swiglu(result, layer)
     _overlap_mqr4_down_weight_prefetch(tensors, result, layer)
     _overlap_mqr4_gate_glue_with_up(result, layer=layer)
+    _pipeline_mqr4_up_chunks(tensors, result, layer=layer)
     _bind_fused_norm_parameter_dependencies(result, layer=layer)
     referenced_tensors: set[str] = set()
     for operation in result:
@@ -3503,6 +3505,25 @@ def _overlap_mqr4_gate_glue_with_up(
         interleaved.extend(pairs_by_anchor.get(str(operation.get("name", "")), ()))
     operations[:] = interleaved
     return True
+
+
+def _pipeline_mqr4_up_chunks(tensors, operations, *, layer):
+    """按实际 UP 输出块消费，保留 SiLU 双输入等待和整行 A8 边界。"""
+    scope = f"full.layer{layer}"
+    def names(prefix):
+        return [str(op['name']) for op in operations
+                if str(op.get('name', '')).startswith(prefix)]
+    producers = names(f'{scope}.mqr4.up_proj.up_proj_dma_output_batch_')
+    if not producers:
+        return False
+    return pipeline_pointwise_chunks(operations, tensors,
+        producer_names=producers,
+        requant_names=names(f'{scope}.ffn.up_requant.'),
+        join_names=names(f'{scope}.ffn.swiglu.'),
+        side_names=names(f'{scope}.ffn.silu.'),
+        whole_terminal=producers[-1],
+        parameter_producers=[f'{scope}.ffn.parameters'],
+        obsolete_requant_parents=names(f'{scope}.ffn.gate_requant.'))
 
 
 def _partition_reusable_event_pools(

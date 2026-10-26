@@ -1,5 +1,7 @@
 # NPU GQA 分块与跨引擎流水调度
 
+本文也规定逐元素生产者/消费者的分块衔接；实现与数值门禁见第 8 节。
+
 ## 1. 范围与数值前提
 
 本设计把共享同一 KV 头的多个 Q 头组织为 Direct GEMM 的 M 行，在现有统一 PE 阵列上计算，
@@ -178,3 +180,67 @@ head 等待 RAW 反馈时处理另一个 head。每个 head 内保持原 score�
 
 具体实验配置、周期、失败候选和源码证据见
 [实验日志](logs/GQA批量QK与窗口流水调度实验_20261026.md)。
+
+## 8. Matrix 输出块与 Complex 的生产者/消费者流水
+
+### 8.1 可提前消费的块
+
+逐元素计算不需要等待整条向量。对于已经使用同一全局输出 scale 的 UP 输出块
+\(U_i\)，在其输出 DMA 完成后就可执行原来的 QRQ1 重量化，并与已完成的 SiLU 块
+\(S_i\) 相乘：
+
+\[
+V_i=\operatorname{RQ}_{up}(U_i),\qquad
+Z_i=\operatorname{MulRescale}(S_i,V_i).
+\]
+
+这里不提前输出尚未完成跨 group 归约的部分和，不改变任何 scale、clipping、RNE 或饱和。
+分组宽累加的全局 REDUCE 先完成，Matrix FINAL 随后分块输出。编译器复用现有
+`COPY_1D / REQUANTIZE / MUL_RESCALE`，无需新 descriptor、CPU 张量计算或新的硬件 opcode。
+
+`npu_chunk_pipeline.py` 按实际 L1 字节范围识别生产块，不按名称后缀猜测完成范围。
+第一个 RQ 等待本块 DMA 和对应 SiLU；后续 RQ 等待本块 DMA 和前一个乘法块。每个乘法块
+等待本块 RQ 和对应 SiLU，因此最终乘法事件支配所有块，又不超过每指令两个等待事件：
+
+\[
+R_0\leftarrow(D_0,S_0),\quad
+R_i\leftarrow(D_i,Z_{i-1}),\quad
+Z_i\leftarrow(R_i,S_i).
+\]
+
+命令物理放在对应输出 DMA 后，确保有限任务窗口能看到后续 Matrix 与当前 Complex。
+同一 bank 写回只有在最后读者完成后才能复用。未知间接访存、跨块反馈、参数改写、全局
+屏障、地址范围不一致或额外外部等待均拒绝重排。参数加载必须是首块就绪事件的真实祖先；
+最终统一 A8 命令仍等待所有 SwiGLU 块，不能删除这条依赖。
+
+### 8.2 真正需要全局信息的函数
+
+对 per-token dynamic A8，令 \(a_i=\max_{x\in Z_i}|x|\)，则
+
+\[
+a=\max_i a_i,\quad s_A=\max(\alpha a/127,2^{-24}),\quad
+q_x=\operatorname{clip}(\operatorname{RNE}(x/s_A)).
+\]
+
+局部 absmax 可以边生产边统计并暂存，但最后一个块完成之前不能确定统一 \(s_A\)。
+分片统计加最终统一量化需保持两遍语义，不能以独立的块 scale 取代 per-token scale。
+当前 DYNAMIC_A8 指令尚没有可直接部署的跨指令 PARTIAL/FINAL 统计合同；增加该能力需要
+同时修改 ISA、状态记录、RTL、CModel 与 CPU golden，不能仅把估计周期缩短。
+
+RMSNorm 可先分片累积精确的平方和，最后一次计算公共归一化系数，再逐片应用；Softmax
+可用已有 online PV 保存 \(m,l,u\)，按既定顺序更新，在 FINAL 才输出 \(u/l\)。这两类归约
+的可并行部分与公共系数就绪边界必须分开描述。FP32 分片归约若改变加法结合顺序，不保证
+逐位等价，需要独立数值验收。MLP 的 gate/up 输出可逐块处理，但 down 的统一动态 A8
+输入尚需等待全局范围；Attention 的不同头和上下文块则可按现有 online 合同流水。
+
+### 8.3 吞吐的约束
+
+对理想独立块，稳定吞吐接近三个阶段服务时间的最大值，而不是三者之和：
+
+\[
+T_{tile}\ge\max(T_{DMA},T_{Matrix},T_{Complex}).
+\]
+
+这只是下界。全局归约、同一引擎争用、有限窗口、bank 冲突和反馈延迟会增加总时间；不能
+仅由 DDR 峰值足够或 Matrix/Complex 峰值接近，推导 token 速度已经达标。应保留每阶段完整
+服务周期，分别检查可重叠区和必需的串行依赖，再决定是否增加 PE。
