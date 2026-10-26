@@ -182,6 +182,39 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
   logic l1_copy_read_rsp_ready;
   logic l1_copy_write_rsp_ready;
 
+  // 通用L1转置与复制共用父调度状态及独立写端口；选择在开始拍锁存。
+  logic transpose_eligible_q,transpose_selected_q;
+  wire transpose_eligible,transpose_done,transpose_read_ready,transpose_write_ready;
+  wire [7:0] transpose_status;
+  wire [47:0] transpose_fault;
+  wire [63:0] transpose_progress;
+  npu_dma_l1_transpose_cmd_t transpose_cmd;
+  npu_dma_l1_read_req_t transpose_read_req,linear_read_req;
+  npu_dma_l1_write_req_t transpose_write_req,linear_write_req;
+  wire linear_done,linear_read_ready,linear_write_ready;
+  wire [7:0] linear_status;
+  wire [47:0] linear_fault;
+  wire [63:0] linear_progress;
+  assign l1_copy_read_req=transpose_selected_q ? transpose_read_req : linear_read_req;
+  assign l1_copy_write_req=transpose_selected_q ? transpose_write_req : linear_write_req;
+  assign l1_copy_pipeline_done=transpose_selected_q ? transpose_done : linear_done;
+  assign l1_copy_status=transpose_selected_q ? transpose_status : linear_status;
+  assign l1_copy_fault_addr=transpose_selected_q ? transpose_fault : linear_fault;
+  assign l1_copy_progress=transpose_selected_q ? transpose_progress : linear_progress;
+  assign l1_copy_read_rsp_ready=transpose_selected_q ? transpose_read_ready : linear_read_ready;
+  assign l1_copy_write_rsp_ready=transpose_selected_q ? transpose_write_ready : linear_write_ready;
+  npu_dma_l1_transpose_admission u_transpose_admission(
+    .clk_i,.reset_n,.capture_i(state_q==ST_CHECK),.opcode_i(opcode_q),.descriptor_i(desc_q),
+    .eligible_o(transpose_eligible),.command_o(transpose_cmd));
+  npu_dma_l1_transpose_pipeline u_transpose_pipeline(
+    .clk_i,.reset_n,.start_i(state_q==ST_FAST_SELECT && transpose_eligible_q),.cmd_i(transpose_cmd),
+    .done_o(transpose_done),.status_o(transpose_status),.fault_addr_o(transpose_fault),
+    .progress_o(transpose_progress),.read_req_o(transpose_read_req),
+    .read_req_ready_i(l1_req_ready_i && transpose_selected_q),
+    .read_rsp_i(l1_copy_read_rsp),.read_rsp_ready_o(transpose_read_ready),
+    .write_req_o(transpose_write_req),.write_req_ready_i(l1_copy_write_req_ready_i && transpose_selected_q),
+    .write_rsp_i(l1_copy_write_rsp),.write_rsp_ready_o(transpose_write_ready));
+
   wire [7:0] desc_version = desc_q[7:0];
   wire [7:0] desc_type = desc_q[15:8];
   wire [15:0] desc_bytes = desc_q[31:16];
@@ -364,20 +397,20 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
   npu_dma_l1_copy_pipeline u_l1_copy_pipeline (
     .clk_i,
     .reset_n,
-    .start_i(state_q == ST_FAST_SELECT && l1_copy_pipeline_eligible_q),
+    .start_i(state_q == ST_FAST_SELECT && l1_copy_pipeline_eligible_q && !transpose_eligible_q),
     .cmd_i(l1_copy_cmd),
-    .done_o(l1_copy_pipeline_done),
-    .status_o(l1_copy_status),
-    .fault_addr_o(l1_copy_fault_addr),
-    .progress_o(l1_copy_progress),
-    .read_req_o(l1_copy_read_req),
+    .done_o(linear_done),
+    .status_o(linear_status),
+    .fault_addr_o(linear_fault),
+    .progress_o(linear_progress),
+    .read_req_o(linear_read_req),
     .read_req_ready_i(l1_req_ready_i),
-    .read_rsp_i(l1_copy_read_rsp),
-    .read_rsp_ready_o(l1_copy_read_rsp_ready),
-    .write_req_o(l1_copy_write_req),
+    .read_rsp_i({l1_copy_read_rsp.valid && !transpose_selected_q,l1_copy_read_rsp.data,l1_copy_read_rsp.status}),
+    .read_rsp_ready_o(linear_read_ready),
+    .write_req_o(linear_write_req),
     .write_req_ready_i(l1_copy_write_req_ready_i),
-    .write_rsp_i(l1_copy_write_rsp),
-    .write_rsp_ready_o(l1_copy_write_rsp_ready)
+    .write_rsp_i({l1_copy_write_rsp.valid && !transpose_selected_q,l1_copy_write_rsp.status}),
+    .write_rsp_ready_o(linear_write_ready)
   );
 
   wire read_rsp_valid =
@@ -608,6 +641,7 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
       state_q <= ST_IDLE;
       l1_copy_mode_q <= 1'b0;
       l1_convert_selected_q<=0;
+      transpose_selected_q<=0;
     end else begin
       case (state_q)
         ST_IDLE: begin
@@ -615,6 +649,7 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
           fault_addr_q <= 48'd0;
           l1_copy_mode_q <= 1'b0;
           l1_convert_selected_q<=0;
+      transpose_selected_q<=0;
           if (task_valid_i) begin
             desc_q <= desc_i;
             opcode_q <= opcode_i;
@@ -743,6 +778,8 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
             fail_task(NPU_STATUS_ADDR_FAULT, dp_current_src_addr_i[47:0]);
           else if (dp_source_cache_hit_i)
             state_q <= ST_CONVERT;
+          else if (transpose_eligible)
+            state_q <= ST_FAST_LIMITS;
           else if (dp_transpose_tile_mode_i)
             state_q <= ST_READ_REQ;
           else if (dp_fast_candidate_i || (ENABLE_L1_CONVERT_PIPELINE && l1_convert_candidate))
@@ -752,7 +789,8 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
         end
 
         ST_FAST_LIMITS: begin
-          l1_copy_pipeline_eligible_q <= l1_copy_pipeline_eligible;
+          l1_copy_pipeline_eligible_q <= l1_copy_pipeline_eligible || transpose_eligible;
+          transpose_eligible_q<=transpose_eligible;
           l1_convert_eligible_q<=ENABLE_L1_CONVERT_PIPELINE && l1_convert_eligible;
           state_q <= ST_FAST_SELECT;
         end
@@ -761,6 +799,7 @@ module npu_dma_controller #(parameter bit ENABLE_L1_CONVERT_PIPELINE=1'b1) (
           if (l1_copy_pipeline_eligible_q || l1_convert_eligible_q) begin
             l1_copy_mode_q <= 1'b1;
             l1_convert_selected_q<=l1_convert_eligible_q;
+            transpose_selected_q<=transpose_eligible_q;
             state_q <= l1_convert_eligible_q ? ST_L1_CONVERT_RUN : ST_L1_COPY_RUN;
           end else if (dp_src_space_i == 1 && dp_dst_space_i == 0) begin
             state_q <= ST_FAST_PREFETCH_LIMITS;

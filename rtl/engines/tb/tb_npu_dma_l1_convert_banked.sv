@@ -29,6 +29,9 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1,paramete
   logic mif_req;
   integer cycles=0,reads=0,writes=0,duplex=0;
   logic measuring=0;
+  integer fault_read_index=-1,fault_write_index=-1,read_responses=0,write_responses=0;
+  wire [2:0] read_status=(fault_read_index>=0 && read_responses==fault_read_index) ? 3'd2 : rsp_status[5:3];
+  wire [2:0] write_status=(fault_write_index>=0 && write_responses==fault_write_index) ? 3'd2 : rsp_status[8:6];
   integer io_phase_q=0;
   wire allow_read=!MEMORY_STALL || io_phase_q%11>=3;
   wire allow_write=!MEMORY_STALL || io_phase_q%97>=48;
@@ -57,10 +60,10 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1,paramete
     .done_valid_o(done_valid),.done_ready_i(1'b1),.done_status_o(status),.done_fault_addr_o(fault),
     .done_progress_o(progress),.l1_req_valid_o(dma_valid),.l1_req_ready_i(dma_ready),
     .l1_req_write_o(dma_write),.l1_req_addr_o(dma_addr),.l1_req_wdata_o(dma_data),.l1_req_wstrb_o(dma_strb),
-    .l1_rsp_valid_i(rsp_valid[1]),.l1_rsp_ready_o(dma_rsp_ready),.l1_rsp_rdata_i(rsp_data[127:64]),.l1_rsp_status_i(rsp_status[5:3]),
+    .l1_rsp_valid_i(rsp_valid[1]),.l1_rsp_ready_o(dma_rsp_ready),.l1_rsp_rdata_i(rsp_data[127:64]),.l1_rsp_status_i(read_status),
     .l1_copy_write_req_valid_o(copy_valid),.l1_copy_write_req_ready_i(copy_ready),
     .l1_copy_write_req_addr_o(copy_addr),.l1_copy_write_req_data_o(copy_data),.l1_copy_write_req_strb_o(copy_strb),
-    .l1_copy_write_rsp_valid_i(rsp_valid[2]),.l1_copy_write_rsp_ready_o(copy_rsp_ready),.l1_copy_write_rsp_status_i(rsp_status[8:6]),
+    .l1_copy_write_rsp_valid_i(rsp_valid[2]),.l1_copy_write_rsp_ready_o(copy_rsp_ready),.l1_copy_write_rsp_status_i(write_status),
     .mif_req_valid_o(mif_req),.mif_req_ready_i(1'b1),.mif_req_write_o(),.mif_req_addr_o(),
     .mif_req_wdata_o(),.mif_req_wstrb_o(),.mif_req_burst_len_o(),.mif_rsp_valid_i(1'b0),
     .mif_rsp_ready_o(),.mif_rsp_rdata_i(64'd0),.mif_rsp_status_i(3'd0),
@@ -75,6 +78,11 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1,paramete
     if(task_valid && task_ready)io_phase_q<=0;
     else io_phase_q<=io_phase_q+1;
     if(task_valid && task_ready)begin reads=0;writes=0;duplex=0;end
+    if(task_valid && task_ready)begin read_responses<=0;write_responses<=0;end
+    else begin
+      if(rsp_valid[1] && dma_rsp_ready)read_responses<=read_responses+1;
+      if(rsp_valid[2] && copy_rsp_ready)write_responses<=write_responses+1;
+    end
     if(measuring)begin
       if(req_valid[1] && req_ready[1] && !req_write[1])reads++;
       if((req_valid[1] && req_ready[1] && req_write[1]) || (req_valid[2] && req_ready[2]))writes++;
@@ -91,6 +99,7 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1,paramete
     result=rsp_data[63:0];@(negedge clk);
   endtask
   `include "tb_npu_dma_l1_segment_cases.svh"
+  `include "tb_npu_dma_l1_transpose_cases.svh"
   task automatic run_case(input bit widen,input integer n,dst_phase,credits);
     logic [63:0] word_data,readback,digest;
     integer src_bytes,dst_bytes,src_addr,dst_addr,sample,golden,start;
@@ -140,6 +149,9 @@ module tb_npu_dma_l1_convert_banked #(parameter bit ENABLE_CONVERT=1'b1,paramete
   endtask
   initial begin
     desc=0;repeat(6)@(negedge clk);reset_n=1;repeat(4)@(negedge clk);
+    if($test$plusargs("transposes"))begin
+      check_transposes();$finish;
+    end
     if($test$plusargs("segments"))begin
       check_segment_copies();$finish;
     end

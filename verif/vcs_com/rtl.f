@@ -125,6 +125,9 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_copy_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_segment_cursor.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_segment_copy_admission.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_transpose_admission.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_transpose_cursor.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_transpose_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_convert_admission.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/datapath/npu_dma_l1_convert_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/control/npu_dma_controller.sv

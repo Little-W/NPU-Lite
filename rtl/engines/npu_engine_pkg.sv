@@ -104,6 +104,14 @@ package npu_engine_pkg;
     logic [4:0] outstanding_limit;
   } npu_dma_l1_copy_cmd_t;
 
+  // L1转置仅传递已验证的4×4 INT16 tile几何，不携带模型专用参数。
+  typedef struct packed {
+    logic [20:0] src_base, dst_base;
+    logic [20:0] src_row_stride, dst_row_stride;
+    logic [10:0] tile_columns;
+    logic [18:0] beat_count;
+  } npu_dma_l1_transpose_cmd_t;
+
   typedef struct packed {
     logic        valid;
     logic [20:0] addr;

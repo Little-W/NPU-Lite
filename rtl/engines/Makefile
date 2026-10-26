@@ -34,6 +34,9 @@ DMA_SRCS := \
 	dma/datapath/npu_dma_l1_copy_pipeline.sv \
 	dma/datapath/npu_dma_l1_segment_cursor.sv \
 	dma/datapath/npu_dma_l1_segment_copy_admission.sv \
+	dma/datapath/npu_dma_l1_transpose_admission.sv \
+	dma/datapath/npu_dma_l1_transpose_cursor.sv \
+	dma/datapath/npu_dma_l1_transpose_pipeline.sv \
 	dma/datapath/npu_dma_l1_convert_admission.sv \
 	dma/datapath/npu_dma_l1_convert_pipeline.sv \
 	dma/control/npu_dma_controller.sv \
@@ -1097,6 +1100,10 @@ dma-l1-convert-banked:
 .PHONY: dma-l1-segments-banked
 dma-l1-segments-banked: DMA_BANKED_PLUSARGS=+segments
 dma-l1-segments-banked: dma-l1-convert-banked
+
+.PHONY: dma-l1-transpose-banked
+dma-l1-transpose-banked: DMA_BANKED_PLUSARGS=+transposes
+dma-l1-transpose-banked: dma-l1-convert-banked
 
 .PHONY: matrix-tile-decode
 matrix-tile-decode:
