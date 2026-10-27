@@ -4,6 +4,7 @@ module npu_complex_engine #(
   // let the FPGA deployment profile prove this legacy route unreachable at
   // elaboration so its stream datapaths can be removed by synthesis.
   parameter bit ENABLE_FP32_REQUANT_STREAM=1'b1,
+  parameter bit REUSE_SCALE_RECIPROCAL=1'b1,
   parameter int ONLINE_LANES=4,
   parameter bit ENABLE_GENERIC_SUM_STREAMS = 1'b1,
   parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1,
@@ -869,7 +870,7 @@ module npu_complex_engine #(
     .l1_rsp_status_i(l1_fabric_rsp.online_l1_rsp_status)
   );
 
-  npu_complex_scaled_quant_streams u_dynamic_a8_stream (
+  npu_complex_scaled_quant_streams #(.REUSE_SCALE_RECIPROCAL(REUSE_SCALE_RECIPROCAL)) u_dynamic_a8_stream (
     .fp32_requant_i(task_router_rsp.opcode_route_q==NPU_COMPLEX_FP32_REQUANTIZE),
     .compact_a_i(task_router_rsp.desc_route_q[16'h38*8+17]),
     .dst_dtype_i(task_router_rsp.launch_dst_dtype_q),

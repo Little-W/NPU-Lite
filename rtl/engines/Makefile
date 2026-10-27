@@ -1124,11 +1124,12 @@ dma-l1-convert-admission:
 
 .PHONY: matrix-group-requant-final-rne-stream
 
+COMPLEX_REQUANT_SCALE_REUSE ?= 1
 .PHONY: complex-fp32-requant-stream
 complex-fp32-requant-stream:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 32 \
-		--top-module tb_npu_complex_fp32_requant_equivalence \
+		--top-module tb_npu_complex_fp32_requant_equivalence -GSCALE_REUSE=$(COMPLEX_REQUANT_SCALE_REUSE) \
 		--Mdir $(OBJ_ROOT)/complex-fp32-requant-equivalence $(COMPLEX_SRCS) \
 		tb/npu_quant_fault_memory_model.sv tb/tb_npu_complex_fp32_requant_equivalence.sv
 	$(OBJ_ROOT)/complex-fp32-requant-equivalence/Vtb_npu_complex_fp32_requant_equivalence

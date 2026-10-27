@@ -56,7 +56,9 @@ module npu_complex_pv_value_store #(
   always_ff @(posedge clk_i or negedge reset_n)
     if(!reset_n)pending_q<=0;
     else pending_q<=!clear_i && intake;
-  always_ff @(posedge clk_i)if(intake)begin
+  // pending_q是唯一提交有效位，载荷可逐拍捕获而不依赖全局ready链。
+  // 下一沿的RAM写仍只消费intake对应的数据，不复位或提前发布无效载荷。
+  always_ff @(posedge clk_i)begin
     valid_q<=bank_valid;lane_q<=bank_lane;raw_q<=bank_raw;
   end
   for(genvar bank=0;bank<LANES;bank=bank+1)begin:g_bank

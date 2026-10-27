@@ -24,8 +24,17 @@ module npu_complex_pv_value_frontend #(
   output logic [LANES-1:0][31:0] read_data_o,output logic write_pending_o
 );
   localparam int OFFSET_BITS=$clog2(DATA_W/8);
-  wire chunk_mode=stream_enable_i && continuous_i && int16_i &&
-      source_base_i[OFFSET_BITS-1:0]==0 && row_count_i>1;
+  // 布局只在任务边界变化。clear之后留一拍捕获新descriptor的寄存输出，
+  // 快照有效之前不接收start，避免length→mode→reader ready→store enable长链。
+  logic mode_valid_q,chunk_mode;
+  always_ff @(posedge clk_i or negedge reset_n)
+    if(!reset_n)begin mode_valid_q<=0;chunk_mode<=0;end
+    else if(clear_i)begin mode_valid_q<=0;chunk_mode<=0;end
+    else if(!mode_valid_q)begin
+      chunk_mode<=stream_enable_i && continuous_i && int16_i &&
+          source_base_i[OFFSET_BITS-1:0]==0 && row_count_i>1;
+      mode_valid_q<=1;
+    end
   logic started_q,active_q;
   logic [7:0] completed_rows_q;
   wire chunk_start_ready,chunk_req,chunk_rsp_ready,chunk_beat,chunk_done;
@@ -45,14 +54,14 @@ module npu_complex_pv_value_frontend #(
   wire row_allowed=current_row || next_row;
   wire draining=chunk_status!=0 || rsp_status_i!=0;
   wire chunk_beat_ready=draining || (row_allowed && store_ready);
-  wire chunk_start=chunk_mode && start_valid_i && !started_q;
+  wire chunk_start=mode_valid_q && chunk_mode && start_valid_i && !started_q;
   wire chunk_retire=chunk_beat && chunk_beat_ready;
   // 最后一个beat接受当拍即可预读下一行的slot0；slot0早已提交，
   // 当前beat只写slot15，后续计算走到它之前转换/写RAM已完成。
   wire row_finishing=chunk_retire && !draining && chunk_index[6:OFFSET_BITS]==(128/(DATA_W/8)-1) &&
       incoming_row==requested_row_i;
   assign busy_o=chunk_mode && active_q;
-  assign start_ready_o=chunk_mode ? (started_q || chunk_start_ready) : row_start_ready;
+  assign start_ready_o=mode_valid_q && (chunk_mode ? (started_q || chunk_start_ready) : row_start_ready);
   assign row_done_o=chunk_mode ?
       ((started_q && chunk_status==0 && completed_rows_q>requested_row_i) || row_finishing ||
        (chunk_done && chunk_status!=0)) : row_done;
@@ -74,7 +83,7 @@ module npu_complex_pv_value_frontend #(
     .done_valid_o(chunk_done),.done_ready_i(1'b1),.done_status_o(chunk_status),
     .done_fault_addr_o(chunk_fault));
   npu_complex_l1_row_reader #(.DATA_BYTES(DATA_W/8)) u_row (
-    .clk_i,.reset_n,.start_valid_i(stream_enable_i && !chunk_mode && start_valid_i),
+    .clk_i,.reset_n,.start_valid_i(mode_valid_q && stream_enable_i && !chunk_mode && start_valid_i),
     .start_ready_o(row_start_ready),
     .base_i(source_base_i+(int16_i ? {6'd0,requested_row_i,7'd0} : {5'd0,requested_row_i,8'd0})),
     .byte_count_i(int16_i ? 9'd128 : 9'd256),

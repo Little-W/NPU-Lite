@@ -1,4 +1,6 @@
-module npu_complex_scaled_quant_streams (
+module npu_complex_scaled_quant_streams #(
+  parameter bit REUSE_SCALE_RECIPROCAL=1'b1
+) (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -154,7 +156,7 @@ module npu_complex_scaled_quant_streams (
     .math_rsp_valid_i(math_rsp_valid_i && !fp32_requant_i),
     .math_rsp_ready_o(a8.math_rsp_ready_o),
     .math_result_i(math_result_i));
-  npu_complex_fp32_requant_stream u_requant(
+  npu_complex_fp32_requant_stream #(.REUSE_SCALE_RECIPROCAL(REUSE_SCALE_RECIPROCAL)) u_requant(
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(task_valid_i && fp32_requant_i),

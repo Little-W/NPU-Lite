@@ -1,6 +1,8 @@
 // FP32→整数重量化：复用原共享RECIP、两条FMA与标准转换流水，不新增浮点乘法器。
 // 输入响应连续进入FMA，结果经RNE/零点/激活范围检查后驻留同步RAM，全部成功才写回。
-module npu_complex_fp32_requant_stream (
+module npu_complex_fp32_requant_stream #(
+  parameter bit REUSE_SCALE_RECIPROCAL=1'b1
+) (
   input logic clk_i,reset_n,task_valid_i,desc_valid_i,
   output logic task_ready_o,
   input logic [20:0] src_base_i,qparams_base_i,dst_base_i,
@@ -40,6 +42,11 @@ module npu_complex_fp32_requant_stream (
   logic [63:0] progress_q;
   logic dst16_q,compact_q,error_q,held_q;
   logic [31:0] param_q[0:15],inverse_q;
+  // inverse_q本身保存最近一次已完成的RECIP结果；只增加scale标签与有效位。
+  // 以完整FP32位模式匹配，不缓存地址或qparams，不跳过每条指令的参数校验。
+  logic [31:0] inverse_scale_q;
+  logic inverse_valid_q;
+  wire inverse_reuse=REUSE_SCALE_RECIPROCAL && inverse_valid_q && inverse_scale_q==param_q[1];
   logic [3:0] param_req_q,param_rsp_q;
   logic [7:0] read_req_q,read_rsp_q,pair_issue_q,pair_retired_q,pairs_q;
   // pair_issue/retired统计已接受输入与已完成转换，不以最后一笔访存代替算术排空。
@@ -182,6 +189,7 @@ module npu_complex_fp32_requant_stream (
   always_ff @(posedge clk_i or negedge reset_n)begin
     if(!reset_n)begin
       state_q<=IDLE;status_q<=0;fault_q<=0;progress_q<=0;error_q<=0;held_q<=0;
+      inverse_scale_q<=0;inverse_valid_q<=0;
       src_q<=0;params_q<=0;dst_q<=0;dst16_q<=0;compact_q<=0;inverse_q<=0;pairs_q<=0;write_beats_q<=0;
       param_req_q<=0;param_rsp_q<=0;read_req_q<=0;read_rsp_q<=0;
       pair_issue_q<=0;pair_retired_q<=0;write_req_q<=0;write_rsp_q<=0;
@@ -221,11 +229,13 @@ module npu_complex_fp32_requant_stream (
           end
         end
         CHECK:begin
-          if(parameters_ok)state_q<=RECIP_REQ;
+          if(parameters_ok)state_q<=inverse_reuse ? RUN : RECIP_REQ;
           else begin status_q<=NPU_STATUS_BAD_DESC;fault_q<={27'd0,params_q};state_q<=DONE;end
         end
         RECIP_REQ:if(math_req_ready_i)state_q<=RECIP_RSP;
-        RECIP_RSP:if(math_rsp_valid_i)begin inverse_q<=math_result_i;state_q<=RUN;end
+        RECIP_RSP:if(math_rsp_valid_i)begin
+          inverse_q<=math_result_i;inverse_scale_q<=param_q[1];inverse_valid_q<=1;state_q<=RUN;
+        end
         RUN,DRAIN:begin
           if(request_fire)read_req_q<=read_req_q+1'b1;
           if(response_fire)begin
