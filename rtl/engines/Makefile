@@ -1096,7 +1096,7 @@ dma-l1-convert-banked:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) $(DMA_TEST_ARGS) -Itb --top-module tb_npu_dma_l1_convert_banked \
 		--Mdir $(OBJ_ROOT)/dma-l1-convert-banked ../npu_rtl_pkg.sv $(PKG) $(DMA_SRCS) \
-		../memory/npu_l1buf.sv tb/tb_npu_dma_l1_convert_banked.sv
+		../memory/npu_l1_bank_arbiter.sv ../memory/npu_l1buf.sv tb/tb_npu_dma_l1_convert_banked.sv
 	$(OBJ_ROOT)/dma-l1-convert-banked/Vtb_npu_dma_l1_convert_banked $(DMA_BANKED_PLUSARGS)
 
 .PHONY: dma-l1-segments-banked

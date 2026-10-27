@@ -9,6 +9,8 @@
 每个客户端使用独立的 ready/valid 请求与响应接口。请求先进入两项 FIFO；每个 bank
 分别对读、写请求做轮转仲裁。不同行的读写可以同拍发射，同一物理行的读写冲突必须
 串行化。轮转掩码保存下一次可优先服务的客户端区间，最低有效候选产生 one-hot grant。
+`npu_l1_bank_arbiter.sv` 并行计算普通及宽读/面板预约兼容候选；同址请求等待时，
+不同行请求仍可提交，不能被一个不可提交的轮转胜者挡住。
 
 响应额度在请求入队握手时预留，在响应被客户端消费时释放。每个客户端最多有八项
 未消费事务，**两项请求 FIFO 包含在这八项额度中**。已经排队的请求无需再次申请响应
@@ -65,6 +67,8 @@ Matrix 原生口宽度不能超过物理 bank 总宽度，较宽的兼容配置�
   包含读写重叠、长突发、错误和 L1 响应背压。
 - `make -C rtl/memory l1-bandwidth-test BUILD_JOBS=32`：64-bank 原生宽读持续吞吐、
   窄读竞争、反压、并发写入与同址写冲突；应在远端执行。
+- `make -C rtl/memory l1-panel-write-progress-test BUILD_JOBS=32`：16/64-bank 连续面板或
+  宽读预约、同址/不同行多写者或多读者并发及预约结束后的恢复。
 - `make -C rtl/memory l1-native-order-test BUILD_JOBS=32`：混合 mask、回绕、错误和信用耗尽。
 - `make -C rtl/memory l1-panel-wide-test BUILD_JOBS=32`：4/8/16/32/64-bank 兼容面板。
 - `make -C cmodel test`：参考延迟、能力配置和功能模型集成检查。

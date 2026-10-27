@@ -36,6 +36,7 @@
 
 /home/etc/FPGA/Transformer_NPU/rtl/memory/npu_axi_mif_master.sv
 /home/etc/FPGA/Transformer_NPU/rtl/memory/npu_l1_bank_read_port.sv
+/home/etc/FPGA/Transformer_NPU/rtl/memory/npu_l1_bank_arbiter.sv
 /home/etc/FPGA/Transformer_NPU/rtl/memory/npu_l1buf.sv
 
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_math_seq_pkg.sv

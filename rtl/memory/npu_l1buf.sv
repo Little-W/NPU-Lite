@@ -137,12 +137,12 @@ module npu_l1buf #(
   logic [CLIENTS-1:0] rsp_pop;
   logic [2:0] rsp_read_slot [CLIENTS];
 
-  logic [CLIENTS-1:0] rr_read_mask_q [BANKS], rr_write_mask_q [BANKS];
-  logic [BANKS-1:0] conflict_write_q, normal_alias_conflict;
   logic [BANKS-1:0] normal_bank_read, normal_bank_write;
   logic [CLIENT_W-1:0] normal_read_client [BANKS], normal_write_client [BANKS];
   logic [CLIENTS-1:0] normal_read_grant [BANKS], normal_write_grant [BANKS];
   logic [CLIENTS-1:0] request_same_row [CLIENTS];
+  wire [CLIENTS*ROW_W-1:0] request_rows_bus;
+  wire [CLIENTS*CLIENTS-1:0] request_same_row_bus;
   logic [BANKS-1:0] bank_read_enable, bank_write_enable;
   logic [ROW_W-1:0] bank_read_row [BANKS], bank_write_row [BANKS];
   logic [63:0] bank_wdata [BANKS];
@@ -245,6 +245,7 @@ module npu_l1buf #(
   logic [BANKS-1:0] panel_main_bank_enable_q;
   logic [BANKS-1:0] panel_b_bank_enable_q;
   logic [ROW_W-1:0] panel_bank_row [BANKS];
+  wire [2*HALF_CHUNKS*ROW_W-1:0] panel_arb_rows [BANKS];
   logic [63:0] panel_bank_wdata [BANKS];
   logic [63:0] panel_rotated_write_data [BANKS];
   logic [63:0] panel_rotated_read_data [BANKS];
@@ -376,6 +377,8 @@ module npu_l1buf #(
     assign req_ready_o[client] = request_count_q[client] != 2'd2 &&
         (!reserved_count_q[client][3] || rsp_pop[client]);
     assign request_push[client] = req_valid_i[client] && req_ready_o[client];
+    assign request_rows_bus[client*ROW_W+:ROW_W]=request_row[client];
+    assign request_same_row_bus[client*CLIENTS+:CLIENTS]=request_same_row[client];
     for (genvar other = 0; other < CLIENTS; other++) begin : g_row_compare
       assign request_same_row[client][other] = request_row[client] == request_row[other];
     end
@@ -499,12 +502,13 @@ module npu_l1buf #(
   end
 
   always_comb begin
-    panel_input_a_start = {3'b0, panel_req_a_base_i} +
+    // 21-bit基址加15-bit group×128的最大值小于2^23，统一为23-bit无符号运算。
+    panel_input_a_start = {2'b0, panel_req_a_base_i} +
         (panel_req_compact_a_i ? 23'd0 : (23'(panel_req_group_i) << 7));
-    panel_input_b_start = {3'b0, panel_req_b_base_i} +
+    panel_input_b_start = {2'b0, panel_req_b_base_i} +
         (23'(panel_req_group_i) <<
           (panel_input_int4 ? 7 : (panel_input_narrow ? 6 : 5)));
-    panel_input_c_start = {3'b0, panel_req_c_base_i} + (23'(panel_req_pair_i) << 7);
+    panel_input_c_start = {2'b0, panel_req_c_base_i} + (23'(panel_req_pair_i) << 7);
     panel_input_status = NPU_L1_OK;
     if (panel_req_write_i || panel_req_dtype_i == NPU_DTYPE_INT32) begin
       if (panel_input_c_start + 23'd128 > 23'(L1_BYTES))
@@ -587,6 +591,8 @@ module npu_l1buf #(
     end
     logic [ROW_W-1:0] main_rows_q [HALF_CHUNKS], b_rows_q [HALF_CHUNKS];
     for (genvar chunk = 0; chunk < HALF_CHUNKS; chunk++) begin : g_chunk_row
+      assign panel_arb_rows[bank][chunk*ROW_W+:ROW_W]=main_rows_q[chunk];
+      assign panel_arb_rows[bank][(HALF_CHUNKS+chunk)*ROW_W+:ROW_W]=b_rows_q[chunk];
       always_ff @(posedge clk_i) begin
         if (panel_stage_ready && panel_req_valid_i) begin
           main_rows_q[chunk] <= ROW_W'(input_first_start >> (3 + BANK_W))
@@ -707,81 +713,26 @@ module npu_l1buf #(
   assign panel_stage_ready = !panel_stage_valid_q || (panel_request_execute && panel_last);
   assign panel_req_ready_o = panel_stage_ready;
 
-  always_comb begin
-    normal_bank_read = '0;
-    normal_bank_write = '0;
-      normal_alias_conflict = '0;
-    for (int bank = 0; bank < BANKS; bank++) begin
-      normal_read_client[bank] = '0;
-      normal_write_client[bank] = '0;
-      normal_read_grant[bank] = '0;
-      normal_write_grant[bank] = '0;
-      begin
-        logic [CLIENTS-1:0] read_eligible, write_eligible, read_tail, write_tail;
-        logic [CLIENTS-1:0] read_candidates, write_candidates;
-        for (int client = 0; client < CLIENTS; client++) begin
-          read_eligible[client] = request_valid_q[client] && !request_write_q[client]
-              && request_credit[client] && request_status[client] == NPU_L1_OK
-              && request_bank_hit[client][bank]
-              && !panel_capture_read_stall
-              && !(panel_request_execute && panel_bank_enable[bank] &&
-                   (BANKS == 4 || !panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
-          write_eligible[client] = request_valid_q[client] && request_write_q[client]
-              && request_credit[client] && request_status[client] == NPU_L1_OK
-              && request_bank_hit[client][bank]
-              && !(panel_request_execute && panel_bank_enable[bank] &&
-                   (BANKS == 4 || panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
-          read_tail[client] = read_eligible[client] && rr_read_mask_q[bank][client];
-          write_tail[client] = write_eligible[client] && rr_write_mask_q[bank][client];
-        end
-        read_candidates = |read_tail ? read_tail : read_eligible;
-        write_candidates = |write_tail ? write_tail : write_eligible;
-        normal_bank_read[bank] = |read_candidates;
-        normal_bank_write[bank] = |write_candidates;
-        // 最低有效候选成为 one-hot grant；编码为并行按位 OR，避免优先多路器链。
-        for (int client = 0; client < CLIENTS; client++) begin
-          // 固定掩码前缀归约代替补码加法，避免综合为逐位进位链。
-          normal_read_grant[bank][client] = read_candidates[client] &&
-              !(|(read_candidates & ((CLIENTS'(1) << client)-1'b1)));
-          normal_write_grant[bank][client] = write_candidates[client] &&
-              !(|(write_candidates & ((CLIENTS'(1) << client)-1'b1)));
-        end
-        for (int client = 0; client < CLIENTS; client++) begin
-          normal_read_client[bank] |= CLIENT_W'(client) & {CLIENT_W{normal_read_grant[bank][client]}};
-          normal_write_client[bank] |= CLIENT_W'(client) & {CLIENT_W{normal_write_grant[bank][client]}};
-        end
-      end
-      // Different rows may use R and W together. Alternate conflicting
-      // read/write grants so a continuously active writer cannot starve a reader.
-      begin : alias_reduce
-        logic [CLIENTS-1:0] reader_conflicts;
-        for (int reader = 0; reader < CLIENTS; reader++)
-          reader_conflicts[reader] = normal_read_grant[bank][reader] &&
-              (|(normal_write_grant[bank] & request_same_row[reader]));
-        normal_alias_conflict[bank] = |reader_conflicts;
-      end
-      // 普通口先独立选胜者；原生宽读的mask/row不进入轮转编码与同址判定链。
-      if (normal_alias_conflict[bank] && !native_grant[bank]) begin
-        if (conflict_write_q[bank]) begin
-          normal_bank_read[bank] = 1'b0;
-          normal_read_grant[bank] = '0;
-        end else begin
-          normal_bank_write[bank] = 1'b0;
-          normal_write_grant[bank] = '0;
-        end
-      end
-      // 宽口在最终提交边界覆盖读胜者；不同行的普通写仍可与它并行。
-      // 同址写本拍不提交，保留原请求等待下一次公平让拍，不重新选择另一写者。
-      if(native_grant[bank])begin
-        normal_bank_read[bank]=0;normal_read_grant[bank]='0;
-        if(|(normal_write_grant[bank] & native_client_same_row))begin
-          normal_bank_write[bank]=0;normal_write_grant[bank]='0;
-        end
-      end
-    end
-  end
-
   for (genvar bank = 0; bank < BANKS; bank++) begin : g_bank
+    wire [CLIENTS-1:0] read_eligible,write_eligible;
+    for(genvar client=0;client<CLIENTS;client++)begin:g_eligible
+      wire eligible=request_valid_q[client] && request_credit[client] &&
+        request_status[client]==NPU_L1_OK && request_bank_hit[client][bank];
+      assign read_eligible[client]=eligible && !request_write_q[client] && !panel_capture_read_stall;
+      assign write_eligible[client]=eligible && request_write_q[client];
+    end
+    // 预约兼容选择与普通选择并行，阶段/mask仅控制最终提交多路器。
+    npu_l1_bank_arbiter #(.CLIENTS(CLIENTS),.ROW_W(ROW_W),
+      .PANEL_CHUNKS(2*HALF_CHUNKS),.PANEL_BLOCKS_BOTH(BANKS==4)) u_arbiter(
+      .clk_i,.reset_n,.read_eligible_i(read_eligible),.write_eligible_i(write_eligible),
+      .rows_i(request_rows_bus),.same_row_i(request_same_row_bus),
+      .panel_active_i(panel_request_execute && panel_bank_enable[bank]),
+      .panel_write_i(panel_stage_write_q),.panel_chunk_i(panel_chunk_q),
+      .panel_rows_i(panel_arb_rows[bank]),.native_active_i(native_grant[bank]),
+      .native_same_row_i(native_client_same_row),
+      .read_o(normal_bank_read[bank]),.write_o(normal_bank_write[bank]),
+      .read_grant_o(normal_read_grant[bank]),.write_grant_o(normal_write_grant[bank]),
+      .read_client_o(normal_read_client[bank]),.write_client_o(normal_write_client[bank]));
     wire panel_read = panel_request_execute && panel_bank_enable[bank] && !panel_stage_write_q;
     wire panel_write = panel_request_execute && panel_bank_enable[bank] && panel_stage_write_q;
     assign bank_read_enable[bank] = panel_read || native_grant[bank] || normal_bank_read[bank];
@@ -820,24 +771,6 @@ module npu_l1buf #(
       .rdata_o(bank_rdata[bank]), .write_enable_i(bank_write_enable_q[bank]),
       .write_row_i(bank_command_q[bank].write_row), .wdata_i(bank_command_q[bank].wdata), .wstrb_i(bank_command_q[bank].wstrb)
     );
-    always_ff @(posedge clk_i or negedge reset_n) begin
-      if (!reset_n) begin
-        rr_read_mask_q[bank] <= '1;
-        rr_write_mask_q[bank] <= '1;
-        conflict_write_q[bank] <= 1'b0;
-      end else begin
-        for (int client=0; client<CLIENTS; client++) begin
-          // one-hot grant 直接生成下一轮允许的编号区间，不再编码后比较。
-          if (normal_bank_read[bank])
-            rr_read_mask_q[bank][client] <= normal_read_grant[bank][CLIENTS-1] ||
-                (|(normal_read_grant[bank] & ((CLIENTS'(1)<<client)-1'b1)));
-          if (normal_bank_write[bank])
-            rr_write_mask_q[bank][client] <= normal_write_grant[bank][CLIENTS-1] ||
-                (|(normal_write_grant[bank] & ((CLIENTS'(1)<<client)-1'b1)));
-        end
-        if (normal_alias_conflict[bank] && !native_grant[bank]) conflict_write_q[bank] <= !conflict_write_q[bank];
-      end
-    end
   end
 
   always_comb begin

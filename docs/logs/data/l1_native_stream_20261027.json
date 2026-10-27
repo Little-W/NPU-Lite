@@ -1,6 +1,6 @@
 {
   "schema": "transformer_npu.l1_native_read_evidence.v1",
-  "collected_at": "2026-10-27T19:12:13.545589",
+  "collected_at": "2026-10-27T21:19:50.058671",
   "host": "ua437-tcp-relay",
   "geometry": {
     "l1_bytes": 2097152,
@@ -584,10 +584,415 @@
       "log": "/home/yusen/opt/npu_l1_native_20261027/postgrant_group.log",
       "log_sha256": "080fcce408d2e3865b4749be04e21ecdc454c76209c7fee3083ec2cc9d6245ad"
     },
+    "postpanel_memory": {
+      "exit_code": 0,
+      "log": "/home/yusen/opt/npu_l1_native_20261027/postpanel_memory.log",
+      "log_sha256": "32a49367a0c26e7e59bf04ef22e7082ea99743bdd67005bd5552d3587c7af782"
+    },
+    "postpanel_group": {
+      "exit_code": 0,
+      "log": "/home/yusen/opt/npu_l1_native_20261027/postpanel_group.log",
+      "log_sha256": "5b355f456435f4d544d7a6eee336a6f8f34b1c12c96fbb89b314638e4056b2a2"
+    },
+    "panel_hol_candidate": {
+      "exit_code": 2,
+      "log": "/home/yusen/opt/npu_l1_native_20261027/panel_hol_candidate.log",
+      "log_sha256": "440f2df408d2e9ebd3077d5e767121e69e8a605ea8300f4aed2b632552cdeffa"
+    },
+    "compatible_memory": {
+      "exit_code": 0,
+      "log": "/home/yusen/opt/npu_l1_native_20261027/compatible_memory.log",
+      "log_sha256": "ee6bd58b87ec21356e42651e227a7c11ed1c476f6a354e18b054147eb01d24c5"
+    },
+    "compatible_group": {
+      "exit_code": 0,
+      "log": "/home/yusen/opt/npu_l1_native_20261027/compatible_group.log",
+      "log_sha256": "ae52c1bdf392053653e59b350820f63d61881060dea52d46db9c5f7458867b7b"
+    },
+    "compatible_progress_final": {
+      "exit_code": 0,
+      "log": "/home/yusen/opt/npu_l1_native_20261027/compatible_progress_final.log",
+      "log_sha256": "7137bbb32db7fa5630b84b631e605760e41216d98cbefbaa1346bb1c81462d9c"
+    },
+    "compatible_soc_lint": {
+      "exit_code": 0,
+      "log": "/home/yusen/opt/npu_l1_native_20261027/compatible_soc_lint.log",
+      "log_sha256": "dec4e977b5f88db1c5591cf9f5b047acebd5c4ce7a060f53f3e16c6072ef7585"
+    },
     "cmodel_l1_64": {
       "pass_marker": true,
       "note": "geometry/function test; not the native wide RTL cycle contract"
     }
+  },
+  "compatible_bandwidth": [
+    {
+      "native": 1,
+      "width": 4096,
+      "banks": 64,
+      "narrow": 0,
+      "stall": 0,
+      "alias": 0,
+      "beats": 256,
+      "output_cycles": 256,
+      "bytes_per_cycle_x1000": 512000,
+      "writes": 256,
+      "narrow_reads": 0
+    },
+    {
+      "native": 1,
+      "width": 4096,
+      "banks": 64,
+      "narrow": 1,
+      "stall": 0,
+      "alias": 0,
+      "beats": 256,
+      "output_cycles": 292,
+      "bytes_per_cycle_x1000": 448876,
+      "writes": 292,
+      "narrow_reads": 36
+    },
+    {
+      "native": 1,
+      "width": 4096,
+      "banks": 64,
+      "narrow": 1,
+      "stall": 1,
+      "alias": 0,
+      "beats": 256,
+      "output_cycles": 289,
+      "bytes_per_cycle_x1000": 453536,
+      "writes": 319,
+      "narrow_reads": 63
+    },
+    {
+      "native": 1,
+      "width": 4096,
+      "banks": 64,
+      "narrow": 1,
+      "stall": 0,
+      "alias": 1,
+      "beats": 256,
+      "output_cycles": 292,
+      "bytes_per_cycle_x1000": 448876,
+      "writes": 276,
+      "narrow_reads": 36
+    }
+  ],
+  "compatible_group": [
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 0,
+      "columns": 16,
+      "stall": 0,
+      "fault": -1,
+      "cycles": 20,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 1,
+      "columns": 16,
+      "stall": 1,
+      "fault": -1,
+      "cycles": 23,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 2,
+      "columns": 1,
+      "stall": 0,
+      "fault": -1,
+      "cycles": 20,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 0,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 3,
+      "columns": 7,
+      "stall": 1,
+      "fault": -1,
+      "cycles": 23,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 0,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 4,
+      "columns": 15,
+      "stall": 1,
+      "fault": -1,
+      "cycles": 23,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 0,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 5,
+      "columns": 16,
+      "stall": 1,
+      "fault": 0,
+      "cycles": 14,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 0,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 6,
+      "columns": 16,
+      "stall": 0,
+      "fault": -1,
+      "cycles": 20,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 7,
+      "columns": 16,
+      "stall": 1,
+      "fault": 1,
+      "cycles": 14,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 0,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 8,
+      "columns": 16,
+      "stall": 1,
+      "fault": -1,
+      "cycles": 23,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 9,
+      "columns": 16,
+      "stall": 1,
+      "fault": 2,
+      "cycles": 14,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 0,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 10,
+      "columns": 16,
+      "stall": 0,
+      "fault": -1,
+      "cycles": 20,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 11,
+      "columns": 16,
+      "stall": 0,
+      "fault": -1,
+      "cycles": 20,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 12,
+      "columns": 16,
+      "stall": 1,
+      "fault": -1,
+      "cycles": 23,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 13,
+      "columns": 1,
+      "stall": 0,
+      "fault": -1,
+      "cycles": 20,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 0,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 14,
+      "columns": 16,
+      "stall": 1,
+      "fault": -1,
+      "cycles": 23,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 15,
+      "columns": 16,
+      "stall": 0,
+      "fault": -1,
+      "cycles": 20,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    },
+    {
+      "width": 4096,
+      "banks": 64,
+      "g": 16,
+      "columns": 16,
+      "stall": 1,
+      "fault": -1,
+      "cycles": 23,
+      "read_beats": 3,
+      "lanes": 64,
+      "full_steps": 2,
+      "max_pending": 3,
+      "recycled_credits": 0
+    }
+  ],
+  "compatible_progress": [
+    {
+      "banks": 16,
+      "native": 0,
+      "ordinary_read": 0,
+      "cycles": 384,
+      "alias_ops": 0,
+      "independent_ops": 378,
+      "panels": 189,
+      "native_reads": 0
+    },
+    {
+      "banks": 64,
+      "native": 0,
+      "ordinary_read": 0,
+      "cycles": 384,
+      "alias_ops": 0,
+      "independent_ops": 378,
+      "panels": 189,
+      "native_reads": 0
+    },
+    {
+      "banks": 16,
+      "native": 1,
+      "ordinary_read": 0,
+      "cycles": 384,
+      "alias_ops": 47,
+      "independent_ops": 331,
+      "panels": 0,
+      "native_reads": 331
+    },
+    {
+      "banks": 64,
+      "native": 1,
+      "ordinary_read": 0,
+      "cycles": 384,
+      "alias_ops": 47,
+      "independent_ops": 331,
+      "panels": 0,
+      "native_reads": 331
+    },
+    {
+      "banks": 16,
+      "native": 0,
+      "ordinary_read": 1,
+      "cycles": 384,
+      "alias_ops": 0,
+      "independent_ops": 378,
+      "panels": 379,
+      "native_reads": 0
+    },
+    {
+      "banks": 64,
+      "native": 0,
+      "ordinary_read": 1,
+      "cycles": 384,
+      "alias_ops": 0,
+      "independent_ops": 378,
+      "panels": 379,
+      "native_reads": 0
+    }
+  ],
+  "rejected_progress": [
+    {
+      "banks": 16,
+      "cycles": 384,
+      "alias_writes": 0,
+      "independent_writes": 0,
+      "panels": 189
+    }
+  ],
+  "candidate_status": {
+    "ooc_postgrant_fixed": "Not throughput-accepted: post-grant cancellation may block feasible other writers.",
+    "ooc_postpanel": "Rejected: 0 independent writes during 384-cycle continuous panel read.",
+    "ooc_compatible": "Functional regressions passed; synthesis and physical cost pending."
   },
   "ooc": {
     "ooc_corrected": {
@@ -613,13 +1018,14 @@
         "hold_failing_endpoints": 77855,
         "note": "synthesis estimates, not routed sign-off"
       },
-      "implementation_summary": null
+      "implementation_summary": null,
+      "cancelled": "{\n  \"pid\": 839594,\n  \"time\": 1793100199.14352,\n  \"reason\": \"Obsolete expensive first-pass / unshared-row L1 physical candidate superseded by postgrant_fixed; preserve synthesis reports and checkpoints. Current shared, postgrant and Complex OOCs continue; no SoC simulator stopped.\",\n  \"command\": \"/opt/Xilinx/Vivado/2024.2/bin/unwrapped/lnx64.o/vivado -mode batch -nojournal -nolog -source soc/vivado/run_l1_bandwidth_ooc.tcl -tclargs /home/yusen/opt/npu_l1_native_20261027/ooc_corrected impl \"\n}"
     },
     "ooc_shared": {
       "directory": "/home/yusen/opt/npu_l1_native_20261027/ooc_shared",
       "source_manifest": "part=xcvu13p-fhgb2104-2-i clock=5.000000 banks=64 L1=2097152 Matrix=4096 DMA=256 PV=128 mode=impl\n85a9504b3595cef1a4c2521b137be6a8729884f08074b2164c53c17643ffe690  /media/proj_tmp/Transformer_NPU/rtl/npu_rtl_pkg.sv\n10eeaeb006e800a1b2ecfa909fa743c486800eaf603454568513f347a9abe1a5  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv\n740c6c0ea342d1d3da9553ab1786fe4ced85e6c506c7ae532e05631d708b7048  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_fifo.sv\ndf78c08e9cf199f9d5eebc2f3ec4bf48831316d4512d429112f2467d80a4451e  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1_bank_read_port.sv\nf724725f1e9a1fa278c7314da846c6271a8286455df289b4c830248bf0df6459  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1buf.sv\nde7b14fa035e56253ee4bc9a4eaec4fcf3cbd973d9d895f9776f9e6603c742c4  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_wide_port.sv\naab9fe622eef44dd4ea91273344ac916e508cff9d6bf2590a379f73f80bea470  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_client_fabric.sv\n",
       "synthesized": true,
-      "routed": false,
+      "routed": true,
       "synth_resources": {
         "luts": 139413,
         "logic_luts": 138570,
@@ -638,14 +1044,68 @@
         "hold_failing_endpoints": 77590,
         "note": "synthesis estimates, not routed sign-off"
       },
-      "implementation_summary": null
+      "implementation_summary": null,
+      "cancelled": null
     },
     "ooc_postgrant_fixed": {
       "directory": "/home/yusen/opt/npu_l1_native_20261027/ooc_postgrant_fixed",
       "source_manifest": "part=xcvu13p-fhgb2104-2-i clock=5.000000 banks=64 L1=2097152 Matrix=4096 DMA=256 PV=128 mode=impl\n85a9504b3595cef1a4c2521b137be6a8729884f08074b2164c53c17643ffe690  /media/proj_tmp/Transformer_NPU/rtl/npu_rtl_pkg.sv\n10eeaeb006e800a1b2ecfa909fa743c486800eaf603454568513f347a9abe1a5  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv\n740c6c0ea342d1d3da9553ab1786fe4ced85e6c506c7ae532e05631d708b7048  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_fifo.sv\n6f84a885cbfcd5a642a8e488a41c5302f780919dccbbf3b4aadf6da3ffbfec91  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1_bank_read_port.sv\n5c8db34d73847f31d66189cf6339d667a7bc5039f533d272822f43c5f747dd4e  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1buf.sv\nde7b14fa035e56253ee4bc9a4eaec4fcf3cbd973d9d895f9776f9e6603c742c4  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_wide_port.sv\naab9fe622eef44dd4ea91273344ac916e508cff9d6bf2590a379f73f80bea470  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_client_fabric.sv\n",
+      "synthesized": true,
+      "routed": false,
+      "synth_resources": {
+        "luts": 133110,
+        "logic_luts": 132267,
+        "lutrams": 0,
+        "srls": 843,
+        "ffs": 103436,
+        "ramb36": 512,
+        "ramb18": 0
+      },
+      "synth_timing": {
+        "setup_worst_ns": -2.204,
+        "setup_tns_ns": -240.065,
+        "setup_failing_endpoints": 314,
+        "hold_worst_ns": -0.123,
+        "hold_tns_ns": -5643.285,
+        "hold_failing_endpoints": 84833,
+        "note": "synthesis estimates, not routed sign-off"
+      },
+      "implementation_summary": null,
+      "cancelled": null
+    },
+    "ooc_postpanel": {
+      "directory": "/home/yusen/opt/npu_l1_native_20261027/ooc_postpanel",
+      "source_manifest": "part=xcvu13p-fhgb2104-2-i clock=5.000000 banks=64 L1=2097152 Matrix=4096 DMA=256 PV=128 mode=impl\n85a9504b3595cef1a4c2521b137be6a8729884f08074b2164c53c17643ffe690  /media/proj_tmp/Transformer_NPU/rtl/npu_rtl_pkg.sv\n10eeaeb006e800a1b2ecfa909fa743c486800eaf603454568513f347a9abe1a5  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv\n740c6c0ea342d1d3da9553ab1786fe4ced85e6c506c7ae532e05631d708b7048  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_fifo.sv\n6f84a885cbfcd5a642a8e488a41c5302f780919dccbbf3b4aadf6da3ffbfec91  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1_bank_read_port.sv\ne08ff43c7e7a135bd78889d2c8b6b6550de198abe93d2641f00e75373a05e29b  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1buf.sv\nde7b14fa035e56253ee4bc9a4eaec4fcf3cbd973d9d895f9776f9e6603c742c4  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_wide_port.sv\naab9fe622eef44dd4ea91273344ac916e508cff9d6bf2590a379f73f80bea470  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_client_fabric.sv\n",
+      "synthesized": true,
+      "routed": false,
+      "synth_resources": {
+        "luts": 127274,
+        "logic_luts": 126434,
+        "lutrams": 0,
+        "srls": 840,
+        "ffs": 103425,
+        "ramb36": 512,
+        "ramb18": 0
+      },
+      "synth_timing": {
+        "setup_worst_ns": -2.642,
+        "setup_tns_ns": -2351.713,
+        "setup_failing_endpoints": 2987,
+        "hold_worst_ns": -0.123,
+        "hold_tns_ns": -5690.03,
+        "hold_failing_endpoints": 85439,
+        "note": "synthesis estimates, not routed sign-off"
+      },
+      "implementation_summary": null,
+      "cancelled": null
+    },
+    "ooc_compatible": {
+      "directory": "/home/yusen/opt/npu_l1_native_20261027/ooc_compatible",
+      "source_manifest": "part=xcvu13p-fhgb2104-2-i clock=5.000000 banks=64 L1=2097152 Matrix=4096 DMA=256 PV=128 mode=impl\n85a9504b3595cef1a4c2521b137be6a8729884f08074b2164c53c17643ffe690  /media/proj_tmp/Transformer_NPU/rtl/npu_rtl_pkg.sv\n10eeaeb006e800a1b2ecfa909fa743c486800eaf603454568513f347a9abe1a5  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv\n740c6c0ea342d1d3da9553ab1786fe4ced85e6c506c7ae532e05631d708b7048  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_fifo.sv\n6f84a885cbfcd5a642a8e488a41c5302f780919dccbbf3b4aadf6da3ffbfec91  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1_bank_read_port.sv\nb9429b60e815d347408eadc75fd56b455b289c6a674393afa13e4df774cce13f  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1_bank_arbiter.sv\n1bbbe61335ee5d029afb06a8a60f8892b401c3e352c70eb08332e65f03a5cbda  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1buf.sv\nde7b14fa035e56253ee4bc9a4eaec4fcf3cbd973d9d895f9776f9e6603c742c4  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_wide_port.sv\naab9fe622eef44dd4ea91273344ac916e508cff9d6bf2590a379f73f80bea470  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_client_fabric.sv\n",
       "synthesized": false,
       "routed": false,
-      "implementation_summary": null
+      "implementation_summary": null,
+      "cancelled": null
     }
   },
   "baseline": {

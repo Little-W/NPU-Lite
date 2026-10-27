@@ -11,7 +11,7 @@ file mkdir $out
 create_project -in_memory -part $part
 set_param general.maxThreads 2
 set sources [list $root/rtl/npu_rtl_pkg.sv $root/rtl/common/npu_sync_sdp_ram.sv $root/rtl/common/npu_sync_fifo.sv \
-  $root/rtl/memory/npu_l1_bank_read_port.sv $root/rtl/memory/npu_l1buf.sv $root/rtl/top/interconnect/npu_l1_wide_port.sv \
+  $root/rtl/memory/npu_l1_bank_read_port.sv $root/rtl/memory/npu_l1_bank_arbiter.sv $root/rtl/memory/npu_l1buf.sv $root/rtl/top/interconnect/npu_l1_wide_port.sv \
   $root/rtl/top/interconnect/npu_l1_client_fabric.sv]
 set manifest [open [file join $out sources.txt] w]
 puts $manifest "part=$part clock=[dict get $cfg period_ns] banks=64 L1=2097152 Matrix=4096 DMA=256 PV=128 mode=$mode"

@@ -7,6 +7,17 @@ SIM_COMPILER ?= clang
 L1_READ_DATA_W ?= 4096
 L1_READ_BANKS ?= 64
 
+.PHONY: l1-panel-write-progress-test
+l1-panel-write-progress-test:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) --binary --timing --assert -Wno-fatal -O3 -CFLAGS -O3 \
+		-j $(BUILD_JOBS) --threads 2 --top-module tb_l1_panel_write_progress \
+		--Mdir $(OBJ_ROOT)/l1-panel-write-progress \
+		$(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
+		$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(CURDIR)/npu_l1_bank_read_port.sv $(CURDIR)/npu_l1_bank_arbiter.sv $(CURDIR)/npu_l1buf.sv \
+		$(CURDIR)/tb_l1_panel_write_progress.sv
+	$(OBJ_ROOT)/l1-panel-write-progress/Vtb_l1_panel_write_progress
+
 # 与实际1R1W bank联测；并发写入、窄读竞争、反压及持续宽读返回。
 .PHONY: l1-bandwidth-test l1-panel-wide-test
 l1-bandwidth-test:
@@ -16,7 +27,7 @@ l1-bandwidth-test:
 		--top-module tb_l1_wide_bandwidth -GDATA_W=$(L1_READ_DATA_W) -GBANKS=$(L1_READ_BANKS) \
 		--Mdir $(OBJ_ROOT)/l1-bandwidth \
 		$(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
-		$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(CURDIR)/npu_l1_bank_read_port.sv $(CURDIR)/npu_l1buf.sv \
+		$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(CURDIR)/npu_l1_bank_read_port.sv $(CURDIR)/npu_l1_bank_arbiter.sv $(CURDIR)/npu_l1buf.sv \
 		$(PROJECT_ROOT)/rtl/top/interconnect/npu_l1_wide_port.sv $(CURDIR)/tb_l1_wide_bandwidth.sv
 	$(OBJ_ROOT)/l1-bandwidth/Vtb_l1_wide_bandwidth
 
@@ -28,7 +39,7 @@ l1-native-order-test:
 		-j $(BUILD_JOBS) --threads 2 --top-module tb_l1_native_read_order \
 		--Mdir $(OBJ_ROOT)/l1-native-order \
 		$(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
-		$(CURDIR)/npu_l1_bank_read_port.sv $(CURDIR)/npu_l1buf.sv $(CURDIR)/tb_l1_native_read_order.sv
+		$(CURDIR)/npu_l1_bank_read_port.sv $(CURDIR)/npu_l1_bank_arbiter.sv $(CURDIR)/npu_l1buf.sv $(CURDIR)/tb_l1_native_read_order.sv
 	$(OBJ_ROOT)/l1-native-order/Vtb_l1_native_read_order
 
 l1-panel-wide-test:
@@ -38,13 +49,13 @@ l1-panel-wide-test:
 			-j $(BUILD_JOBS) --threads 2 --top-module tb_l1_panel_address -GBANKS=$$banks \
 			--Mdir $(OBJ_ROOT)/l1-panel-$$banks \
 			$(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
-			$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(CURDIR)/npu_l1buf.sv $(CURDIR)/tb_l1_panel_address.sv; \
+			$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(CURDIR)/npu_l1_bank_arbiter.sv $(CURDIR)/npu_l1buf.sv $(CURDIR)/tb_l1_panel_address.sv; \
 		$(OBJ_ROOT)/l1-panel-$$banks/Vtb_l1_panel_address; \
 	done
 DMA_WIDTH_SRCS := $(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv \
 	$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
 	$(PROJECT_ROOT)/rtl/common/npu_axi_pair_arbiter.sv \
-	$(PROJECT_ROOT)/rtl/memory/npu_l1buf.sv $(PROJECT_ROOT)/rtl/memory/npu_axi_mif_master.sv \
+	$(PROJECT_ROOT)/rtl/memory/npu_l1_bank_arbiter.sv $(PROJECT_ROOT)/rtl/memory/npu_l1buf.sv $(PROJECT_ROOT)/rtl/memory/npu_axi_mif_master.sv \
 	$(PROJECT_ROOT)/rtl/top/interconnect/npu_l1_wide_port.sv \
 	$(PROJECT_ROOT)/rtl/engines/dma/streams/npu_dma_burst_copy.sv \
 	$(PROJECT_ROOT)/soc/rtl/alkaid/memory/ddr_sim_axi_controller.sv \
