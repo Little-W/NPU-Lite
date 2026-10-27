@@ -250,8 +250,10 @@ module npu_complex_online_softmax_pv #(
 
   wire vec_fma_all_ready = &vec_fma_s_ready;
   wire vec_fma_all_valid = &vec_fma_m_valid;
-  wire vec_fma_issue = state_q == ST_VEC_MUL_ISSUE && vector_issue_count_q < 5'(GROUPS) &&
-      vector_operands_valid_q && numerator_operand_ready;
+  // 操作数已齐备与RAW可读分开表意；仿真可据此前者统计真实反馈等待。
+  wire vec_operands_eligible = state_q == ST_VEC_MUL_ISSUE &&
+      vector_issue_count_q < 5'(GROUPS) && vector_operands_valid_q;
+  wire vec_fma_issue = vec_operands_eligible && numerator_operand_ready;
   wire vec_issue_fire = vec_fma_issue && vec_fma_all_ready;
   wire vec_retire_fire = vec_fma_all_valid && vector_pending_q!=0;
   wire next_row_advance=vec_issue_fire && vector_issue_count_q==GROUPS-1 && next_row_eligible;

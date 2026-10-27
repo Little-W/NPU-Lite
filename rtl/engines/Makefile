@@ -882,7 +882,7 @@ complex-online-softmax-pv:
 		complex/memory/npu_complex_pv_value_store.sv \
 		complex/memory/npu_complex_pv_value_frontend.sv \
 		complex/streams/npu_complex_online_softmax_pv.sv \
-		tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv
+		tb/npu_online_pv_activity_monitor.sv tb/npu_pipelined_memory_model.sv tb/tb_npu_complex_online_softmax_pv.sv
 	$(OBJ_ROOT)/complex-online-softmax-pv/Vtb_npu_complex_online_softmax_pv
 	$(OBJ_ROOT)/complex-online-softmax-pv/Vtb_npu_complex_online_softmax_pv +stall
 
@@ -998,6 +998,7 @@ mixed-fma-word-pipeline:
 		$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 8 \
 			--output-split 10000 --output-split-cfuncs 5000 \
 			--top-module tb_npu_mixed_fma_word_pipeline -GFP16_ELEMENTS=$$lanes \
+			-GNATIVE_INPUT_FAST_PATH=$(NATIVE_FMA_TEST_FAST_PATH) \
 			--Mdir $(OBJ_ROOT)/mixed-fma-word-pipeline_$$lanes \
 			-MAKEFLAGS "OBJCACHE= VK_PCH_I_FAST= VK_PCH_I_SLOW=" \
 			complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
@@ -1220,3 +1221,18 @@ matrix-parallel-group-feeder:
 		-f soc/rtl/filelists/npu_rtl.f \
 		rtl/engines/tb/tb_npu_matrix_parallel_group_feeder.sv
 	$(OBJ_ROOT)/matrix-parallel-group-feeder/Vtb_npu_matrix_parallel_group_feeder
+
+# 验证原生浮点短前端与保留I2F长前端的有序切换、反压和clear。
+NATIVE_FMA_TEST_FAST_PATH ?= 0
+.PHONY: mixed-fma-native-input
+mixed-fma-native-input:
+	@set -e; for lanes in 1 4; do \
+		mkdir -p $(OBJ_ROOT)/mixed-fma-native-input_$$lanes; \
+		$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 32 \
+			--top-module tb_npu_mixed_fma_native_input -GFP16_LANES=$$lanes \
+			--Mdir $(OBJ_ROOT)/mixed-fma-native-input_$$lanes \
+			complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
+			complex/arithmetic/npu_mixed_fma_pipeline.sv \
+			tb/tb_npu_mixed_fma_native_input.sv; \
+		$(OBJ_ROOT)/mixed-fma-native-input_$$lanes/Vtb_npu_mixed_fma_native_input; \
+	done

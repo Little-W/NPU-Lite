@@ -5,6 +5,7 @@ module npu_complex_engine #(
   // elaboration so its stream datapaths can be removed by synthesis.
   parameter bit ENABLE_FP32_REQUANT_STREAM=1'b1,
   parameter bit REUSE_SCALE_RECIPROCAL=1'b1,
+  parameter bit NATIVE_FMA_FAST_PATH=1'b1,
   parameter int ONLINE_LANES=4,
   parameter bit ENABLE_GENERIC_SUM_STREAMS = 1'b1,
   parameter bit ENABLE_GENERIC_SOFTMAX_STAT = 1'b1,
@@ -461,6 +462,7 @@ module npu_complex_engine #(
 
   npu_complex_arithmetic_fabric #(
     .ONLINE_LANES(ONLINE_LANES),
+    .NATIVE_FMA_FAST_PATH(NATIVE_FMA_FAST_PATH),
     .ENABLE_FP16_MIXED_PIPELINE(ENABLE_FP16_MIXED_PIPELINE)
   ) u_arithmetic_fabric (.clk_i, .reset_n(local_reset_n[2]), .req_i(arithmetic_fabric_req), .rsp_o(arithmetic_fabric_rsp));
   complex_legacy_path_req_t legacy_path_req;

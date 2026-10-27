@@ -3,6 +3,17 @@
 `endif
 `ifdef NPU_TASK_COST_TELEMETRY
 `include "soc/sim/verilator/npu_task_cost_monitor.sv"
+`include "rtl/engines/tb/npu_online_pv_activity_monitor.sv"
+// 仅绑定仿真观测，不为生产核增加端口；与单元测试采用同一发射/退休口径。
+bind npu_complex_online_softmax_pv npu_online_pv_activity_monitor #(.LANES(LANES)) u_pv_activity (
+  .clk_i,.reset_n,.task_valid_i,.task_ready_i(task_ready_o),
+  .done_valid_i(done_valid_o),.done_ready_i,.mode_i(stats_mode_i),
+  .length_i,.valid_length_i,.int16_i(int16_mode_i),.status_i(done_status_o),
+  .issue_i(vec_issue_fire),.retire_i(vec_retire_fire),
+  .raw_wait_i(vec_operands_eligible && !numerator_operand_ready),
+  .input_stall_i(vec_fma_issue && !vec_fma_all_ready),
+  .issue_slot_i(vector_base_q[5:$clog2(LANES)]),
+  .retire_slot_i(vec_fma_m_tag[0][5:$clog2(LANES)]));
 `endif
 `timescale 1ns/1ps
 

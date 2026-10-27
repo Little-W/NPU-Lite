@@ -5,7 +5,8 @@
 // FP32 result or four packed FP16 results.
 module npu_complex_shared_fma_pipeline #(
   parameter int unsigned PHYSICAL_PIPELINES = 1,
-  parameter int unsigned FP16_ELEMENTS = 1
+  parameter int unsigned FP16_ELEMENTS = 1,
+  parameter bit NATIVE_INPUT_FAST_PATH = 1'b0
 ) (
   input logic clk_i,reset_n,clear_i,fp16_i,
   input logic [1:0] s_valid_i,
@@ -27,7 +28,8 @@ module npu_complex_shared_fma_pipeline #(
     // 两个请求口各自持有完整算术流水，标签和回压独立，任何一口均不阻塞另一口。
     for (genvar owner=0; owner<2; owner++) begin : g_owner
       npu_mixed_fma_word_pipeline #(.TAG_WIDTH(23),
-        .FP16_ELEMENTS(FP16_ELEMENTS)) u_fma (
+        .FP16_ELEMENTS(FP16_ELEMENTS),
+        .NATIVE_INPUT_FAST_PATH(NATIVE_INPUT_FAST_PATH)) u_fma (
         .clk_i, .reset_n, .clear_i,
         .s_valid_i(s_valid_i[owner]), .s_ready_o(s_ready_o[owner]),
         .s_fp16_i(fp16_i), .s_a_i(s_a_i[owner]), .s_b_i(s_b_i[owner]),
@@ -86,7 +88,8 @@ module npu_complex_shared_fma_pipeline #(
   assign m_valid_o[1]=response_valid && response_tag[23];
   assign m_result_o={result,result};
   assign m_tag_o={response_tag[22:0],response_tag[22:0]};
-  npu_mixed_fma_word_pipeline #(.TAG_WIDTH(24), .FP16_ELEMENTS(FP16_ELEMENTS)) u_fma (
+  npu_mixed_fma_word_pipeline #(.TAG_WIDTH(24), .FP16_ELEMENTS(FP16_ELEMENTS),
+        .NATIVE_INPUT_FAST_PATH(NATIVE_INPUT_FAST_PATH)) u_fma (
     .clk_i(clk_i),.reset_n(reset_n),.clear_i(clear_i),
     .s_valid_i(request_valid),.s_ready_o(request_ready),
     .s_fp16_i(selected_head.fp16),

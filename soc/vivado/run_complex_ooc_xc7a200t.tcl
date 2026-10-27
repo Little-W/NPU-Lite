@@ -10,6 +10,9 @@ set implement [expr {$argc == 4}]
 if {$implement && [lindex $argv 3] ne "impl"} {error "fourth argument must be impl"}
 set online_lanes [expr {[info exists ::env(NPU_COMPLEX_ONLINE_LANES)] ? $::env(NPU_COMPLEX_ONLINE_LANES) : 4}]
 if {$online_lanes ni {4 8}} {error "NPU_COMPLEX_ONLINE_LANES must be 4 or 8"}
+set native_fma_fast_path [expr {[info exists ::env(NPU_COMPLEX_NATIVE_FMA_FAST_PATH)] ?
+  $::env(NPU_COMPLEX_NATIVE_FMA_FAST_PATH) : 1}]
+if {$native_fma_fast_path ni {0 1}} {error "NPU_COMPLEX_NATIVE_FMA_FAST_PATH must be 0 or 1"}
 set registered_context [expr {[info exists ::env(NPU_COMPLEX_REGISTERED_CONTEXT)] &&
   $::env(NPU_COMPLEX_REGISTERED_CONTEXT) eq "1"}]
 # 寄存父上下文做完整物理核验：保留真实IBUF/BUFG/OBUF，避免OOC虚拟时钟网
@@ -144,6 +147,7 @@ close $manifest
 set config [open [file join $build_dir configuration.txt] w]
 puts $config "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive profile=$profile threads=$jobs"
 puts $config "online_lanes=$online_lanes"
+puts $config "native_fma_fast_path=$native_fma_fast_path"
 puts $config "implementation=$implement"
 puts $config "registered_parent_context=$registered_context"
 puts $config "physical_parent_io_clock=$physical_parent"
@@ -218,6 +222,7 @@ if {$profile eq "fpga_compact"} {
   lappend synth_args -generic RMS_A8_CACHE_DEPTH=2048
 }
 lappend synth_args -generic ONLINE_LANES=$online_lanes
+lappend synth_args -generic NATIVE_FMA_FAST_PATH=$native_fma_fast_path
 eval synth_design $synth_args
 opt_design
 report_utilization -hierarchical -file $build_dir/utilization_hier.rpt

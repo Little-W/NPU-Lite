@@ -2,7 +2,8 @@
 module npu_complex_fma_pair_pipeline #(
   parameter bit ENABLE_FP16 = 1'b1,
   parameter int unsigned PHYSICAL_PIPELINES = 2,
-  parameter int unsigned FP16_ELEMENTS = 4
+  parameter int unsigned FP16_ELEMENTS = 4,
+  parameter bit NATIVE_INPUT_FAST_PATH = 1'b0
 ) (
   input  logic clk_i,
   input  logic reset_n,
@@ -22,7 +23,8 @@ module npu_complex_fma_pair_pipeline #(
 
   // 请求按 lane 独立握手；返回 FIFO 吸收客户端短暂回压，tag 保持与结果对应。
   npu_complex_shared_fma_pipeline #(
-    .PHYSICAL_PIPELINES(PHYSICAL_PIPELINES), .FP16_ELEMENTS(FP16_ELEMENTS)
+    .PHYSICAL_PIPELINES(PHYSICAL_PIPELINES), .FP16_ELEMENTS(FP16_ELEMENTS),
+    .NATIVE_INPUT_FAST_PATH(NATIVE_INPUT_FAST_PATH)
   ) u_shared_fma (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(clear_i), .fp16_i(ENABLE_FP16 && fp16_i),
     .s_valid_i({req_i[1].valid,req_i[0].valid}),

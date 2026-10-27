@@ -16,7 +16,10 @@
 module npu_mixed_fma_pipeline #(
   parameter int unsigned TAG_WIDTH = 54,
   // 按端口容量裁剪 FP16 lane；单 lane 共用完整尾数乘积，多 lane 保留分块。
-  parameter int unsigned FP16_LANES = 4
+  parameter int unsigned FP16_LANES = 4,
+  // 原生浮点无需执行I2F的分析/移位/舍入三级；不同输入种类间排空，保持顺序。
+  // 默认保留原固定延迟，调用者可显式选择低延迟原生输入路径。
+  parameter bit NATIVE_INPUT_FAST_PATH = 1'b0
 ) (
   input  logic                 clk_i,
   input  logic                 reset_n,
@@ -46,16 +49,22 @@ module npu_mixed_fma_pipeline #(
 
   // v0_q 至 v7_q 依次标记共享乘加流水的占用级；数据和 tag 与 valid 同步推进。
   logic v0_q, vi_q, vx_q, vc_q, v1_q, v2_q, v3_q, ve_q, v4_q, v5_q, vl_q, v6_q, vd_q, vp_q, v7_q;
+  logic fp16_0_q, a_i32_0_q;
 
   // A single clock enable stalls the complete pipeline when its output is
   // blocked.  This retains one-result-per-cycle throughput while avoiding a
   // combinational ready chain across every arithmetic stage.
   // 输出级被反压时冻结整条流水，保持 II=1 并保证 FP32/四lane FP16 的 tag 对齐。
   wire advance = !v7_q || m_ready_i;
-  assign s_ready_o = advance;
+  wire pipeline_empty = !(v0_q || vi_q || vx_q || vc_q || v1_q || v2_q ||
+      v3_q || ve_q || v4_q || v5_q || vl_q || v6_q || vd_q || vp_q || v7_q);
+  // a_i32_0_q保留最后一次接受的输入种类。切换只在所有旧结果退休后进行，
+  // 故短路径不能越过长路径；同种类仍然支持每拍接受一次请求。
+  wire input_mode_ready = !NATIVE_INPUT_FAST_PATH || pipeline_empty ||
+      s_a_i32_i == a_i32_0_q;
+  assign s_ready_o = advance && input_mode_ready;
   assign m_valid_o = v7_q;
 
-  logic fp16_0_q, a_i32_0_q;
   logic [4:0] a_fraction_bits_0_q;
   logic [OPERAND_BITS-1:0] a0_q, b0_q, c0_q;
   logic [TAG_WIDTH-1:0] tag0_q;
@@ -90,6 +99,15 @@ module npu_mixed_fma_pipeline #(
   logic fp16_c_q;
   logic [OPERAND_BITS-1:0] ac_q, bc_q, cc_q;
   logic [TAG_WIDTH-1:0] tagc_q;
+
+  wire unpack_native = NATIVE_INPUT_FAST_PATH && !a_i32_0_q;
+  wire unpack_valid = unpack_native ? v0_q : vc_q;
+  wire unpack_fp16_mode = unpack_native ? fp16_0_q : fp16_c_q;
+  wire [OPERAND_BITS-1:0] unpack_a = unpack_native ? a0_q : ac_q;
+  wire [OPERAND_BITS-1:0] unpack_b = unpack_native ? b0_q : bc_q;
+  wire [OPERAND_BITS-1:0] unpack_c = unpack_native ? c0_q : cc_q;
+  wire [TAG_WIDTH-1:0] unpack_tag = unpack_native ? tag0_q : tagc_q;
+
 
   logic fp16_1_q;
   // 保留乘法前后寄存边界，禁止吸收入DSP内部短保持路径；算式/级数不变。
@@ -314,15 +332,15 @@ module npu_mixed_fma_pipeline #(
         ve_q <= v3_q;
         v3_q <= v2_q;
         v2_q <= v1_q;
-        v1_q <= vc_q;
+        v1_q <= unpack_valid;
         vc_q <= vx_q;
         vx_q <= vi_q;
-        vi_q <= v0_q;
-        v0_q <= s_valid_i;
+        vi_q <= v0_q && (!NATIVE_INPUT_FAST_PATH || a_i32_0_q);
+        v0_q <= s_valid_i && input_mode_ready;
       end
     end
 
-    if (advance && s_valid_i) begin
+    if (advance && s_valid_i && input_mode_ready) begin
       fp16_0_q <= s_fp16_i;
       a_i32_0_q <= s_a_i32_i;
       a_fraction_bits_0_q <= s_a_fraction_bits_i;
@@ -332,7 +350,7 @@ module npu_mixed_fma_pipeline #(
       tag0_q <= s_tag_i;
     end
 
-    if (advance && v0_q) begin : integer_analyze_stage
+    if (advance && v0_q && (!NATIVE_INPUT_FAST_PATH || a_i32_0_q)) begin : integer_analyze_stage
       logic [31:0] magnitude;
       logic [4:0] msb_index;
       magnitude = a0_q[31] ? (~a0_q[31:0] + 1'b1) : a0_q[31:0];
@@ -473,17 +491,17 @@ module npu_mixed_fma_pipeline #(
       tagc_q <= tagx_q;
     end
 
-    if (advance && vc_q) begin : unpack_stage
+    if (advance && unpack_valid) begin : unpack_stage
       logic [31:0] av32, bv32, cv32;
       logic [23:0] am32, bm32, cm32;
       logic [5:0] az32, bz32, cz32;
       logic a_nan, b_nan, c_nan, a_inf, b_inf, c_inf;
       logic a_zero, b_zero, product_sign;
-      fp16_1_q <= fp16_c_q;
-      tag1_q <= tagc_q;
-      av32 = ac_q[31:0];
-      bv32 = bc_q[31:0];
-      cv32 = cc_q[31:0];
+      fp16_1_q <= unpack_fp16_mode;
+      tag1_q <= unpack_tag;
+      av32 = unpack_a[31:0];
+      bv32 = unpack_b[31:0];
+      cv32 = unpack_c[31:0];
       am32 = av32[30:23] == 0 ? {1'b0, av32[22:0]} :
                                         {1'b1, av32[22:0]};
       bm32 = bv32[30:23] == 0 ? {1'b0, bv32[22:0]} :
@@ -502,7 +520,7 @@ module npu_mixed_fma_pipeline #(
       cm32 = cm32 << cz32;
       cm32_1_q <= cm32;
       as32_1_q <= av32[31]; bs32_1_q <= bv32[31]; cs32_1_q <= cv32[31];
-      if (!fp16_c_q) begin
+      if (!unpack_fp16_mode) begin
         tile_a1_q[0] <= am32[11:0]; tile_b1_q[0] <= bm32[11:0];
         tile_a1_q[1] <= am32[11:0]; tile_b1_q[1] <= bm32[23:12];
         tile_a1_q[2] <= am32[23:12]; tile_b1_q[2] <= bm32[11:0];
@@ -535,9 +553,9 @@ module npu_mixed_fma_pipeline #(
         logic [10:0] am, bm, cm;
         logic [3:0] az, bz, cz;
         logic an, bn, cn, ai, bi, ci, azero, bzero, psign;
-        av = ac_q[lane*16 +: 16];
-        bv = bc_q[lane*16 +: 16];
-        cv = cc_q[lane*16 +: 16];
+        av = unpack_a[lane*16 +: 16];
+        bv = unpack_b[lane*16 +: 16];
+        cv = unpack_c[lane*16 +: 16];
         am = av[14:10] == 0 ? {1'b0, av[9:0]} : {1'b1, av[9:0]};
         bm = bv[14:10] == 0 ? {1'b0, bv[9:0]} : {1'b1, bv[9:0]};
         cm = cv[14:10] == 0 ? {1'b0, cv[9:0]} : {1'b1, cv[9:0]};
@@ -549,7 +567,7 @@ module npu_mixed_fma_pipeline #(
         ce16_1_q[lane] <= cv[14:10] == 0 ? -8'sd14 - 8'(cz) :
             $signed({3'd0, cv[14:10]}) - 8'sd15;
         am = am << az; bm = bm << bz; cm = cm << cz;
-        if (fp16_c_q) begin
+        if (unpack_fp16_mode) begin
           tile_a1_q[lane] <= {1'b0, am};
           tile_b1_q[lane] <= {1'b0, bm};
         end

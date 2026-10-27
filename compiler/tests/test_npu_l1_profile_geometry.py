@@ -46,7 +46,8 @@ class L1ProfileGeometryTests(unittest.TestCase):
         self.assertIsNone(report)
 
     def test_explicit_matching_geometry_is_reported(self):
-        p, report = self.run_estimator(geometry=dict(matrix_l1_data_bits=4096, l1_banks=64),
+        p, report = self.run_estimator(geometry=dict(matrix_l1_data_bits=4096, l1_banks=64,
+            group_service_reference_cycles=20),
             extra=['--matrix-l1-data-bits', '4096', '--l1-banks', '64'])
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(report['l1_geometry']['peak_read_bytes_per_cycle'], 512)
@@ -55,3 +56,22 @@ class L1ProfileGeometryTests(unittest.TestCase):
         p, _ = self.run_estimator(profile=False, extra=['--matrix-l1-data-bits', '4096', '--l1-banks', '64'])
         self.assertEqual(p.returncode, 2)
         self.assertIn('requires a matching measured cost profile', p.stderr)
+
+    def test_native_input_cannot_inherit_old_fma_costs(self):
+        p, report = self.run_estimator(extra=['--complex-native-fma'])
+        self.assertEqual(p.returncode, 2)
+        self.assertIn('hardware/clock differs', p.stderr)
+        self.assertIsNone(report)
+
+    def test_matching_native_fma_is_reported(self):
+        p, report = self.run_estimator(geometry=dict(complex_native_fma=True),
+            extra=['--complex-native-fma'])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(report['complex_native_fma'])
+
+    def test_wide_geometry_does_not_inherit_old_55_cycle_group(self):
+        p, report = self.run_estimator(geometry=dict(matrix_l1_data_bits=4096, l1_banks=64),
+            extra=['--matrix-l1-data-bits', '4096', '--l1-banks', '64'])
+        self.assertEqual(p.returncode, 2)
+        self.assertIn('measured group service reference', p.stderr)
+        self.assertIsNone(report)

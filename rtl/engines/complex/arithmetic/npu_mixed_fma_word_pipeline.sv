@@ -2,7 +2,8 @@
 // 所有配置保持 FP32 低 32 bit、输出标签、回压与 clear 的共同规则。
 module npu_mixed_fma_word_pipeline #(
   parameter int unsigned TAG_WIDTH=24,
-  parameter int unsigned FP16_ELEMENTS=1
+  parameter int unsigned FP16_ELEMENTS=1,
+  parameter bit NATIVE_INPUT_FAST_PATH = 1'b0
 )(
   input logic clk_i,reset_n,clear_i,
   input logic s_valid_i,output logic s_ready_o,input logic s_fp16_i,
@@ -63,7 +64,8 @@ module npu_mixed_fma_word_pipeline #(
     if(core_valid && core_response_ready && !clear_i && core_fp16 && !final_group)
       prefix_result_q[integer'(core_phase)*GROUP_BITS+:GROUP_BITS]<=core_result[GROUP_BITS-1:0];
   end
-  npu_mixed_fma_pipeline #(.TAG_WIDTH(TAG_WIDTH+3),.FP16_LANES(FP16_ELEMENTS)) u_arithmetic(
+  npu_mixed_fma_pipeline #(.TAG_WIDTH(TAG_WIDTH+3),.FP16_LANES(FP16_ELEMENTS),
+    .NATIVE_INPUT_FAST_PATH(NATIVE_INPUT_FAST_PATH)) u_arithmetic(
     .clk_i(clk_i),.reset_n(reset_n),.clear_i(clear_i),
     .s_valid_i((pending_q||s_valid_i)&&!clear_i),.s_ready_o(core_ready),
     .s_fp16_i(pending_q||s_fp16_i),

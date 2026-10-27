@@ -6,7 +6,8 @@
 module npu_complex_fma_pair_share #(
   parameter int unsigned PHYSICAL_PIPELINES = 2,
   parameter int unsigned LOGICAL_LANES = 4,
-  parameter bit REGISTER_QUAD_REQUEST = 1'b0
+  parameter bit REGISTER_QUAD_REQUEST = 1'b0,
+  parameter bit NATIVE_INPUT_FAST_PATH = 1'b0
 ) (
   input logic clk_i, reset_n, clear_i,
   input logic [LOGICAL_LANES-1:0] s_valid_i,
@@ -54,7 +55,8 @@ module npu_complex_fma_pair_share #(
       wire raw_valid,raw_ready;
       wire [63:0] raw_result;
       wire [5:0] raw_tag;
-      npu_mixed_fma_pipeline #(.TAG_WIDTH(6),.FP16_LANES(1)) u_fma(
+      npu_mixed_fma_pipeline #(.TAG_WIDTH(6),.FP16_LANES(1),
+        .NATIVE_INPUT_FAST_PATH(NATIVE_INPUT_FAST_PATH)) u_fma(
         .clk_i,.reset_n,.clear_i,
         .s_valid_i(issue),.s_ready_o(extra_ready[lane]),.s_fp16_i(1'b0),
         .s_a_i(a_q[128+64*lane+:64]),.s_b_i(b_q[128+64*lane+:64]),

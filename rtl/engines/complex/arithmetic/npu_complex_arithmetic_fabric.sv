@@ -3,6 +3,7 @@ module npu_complex_arithmetic_fabric #(
   parameter bit ENABLE_SCALAR_ADD = 1'b1,
   parameter bit ENABLE_ONLINE_QUAD_FMA = 1'b1,
   parameter int ONLINE_LANES=4,
+  parameter bit NATIVE_FMA_FAST_PATH=1'b0,
   parameter bit ENABLE_FP16_MIXED_PIPELINE = 1'b1
 ) (
   input logic clk_i,
@@ -588,6 +589,7 @@ module npu_complex_arithmetic_fabric #(
 
   npu_complex_fma_pair_share #(
     .LOGICAL_LANES(ONLINE_LANES),
+    .NATIVE_INPUT_FAST_PATH(NATIVE_FMA_FAST_PATH),
     .PHYSICAL_PIPELINES(ONLINE_LANES==8 ? 8 : (ENABLE_ONLINE_QUAD_FMA ? 4 : 2))
   ) u_online_fma_share (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),
@@ -705,6 +707,7 @@ module npu_complex_arithmetic_fabric #(
       c:fma1_s_c, a_i32:fma1_s_a_i32,
       fraction_bits:fma1_s_a_fraction_bits, tag:fma1_s_tag};
   npu_complex_fma_pair_pipeline #(
+    .NATIVE_INPUT_FAST_PATH(NATIVE_FMA_FAST_PATH),
     .ENABLE_FP16(ENABLE_FP16_MIXED_PIPELINE)
   ) u_fma_pair_pipeline (
     .clk_i(clk_i), .reset_n(reset_n), .clear_i(fp_arith_clear),

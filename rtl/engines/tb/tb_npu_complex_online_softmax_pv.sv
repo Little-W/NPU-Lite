@@ -1,6 +1,7 @@
 module tb_npu_complex_online_softmax_pv #(
   parameter int LANES=4,
   parameter bit SHARED_FMA = 1'b0,
+  parameter bit NATIVE_FMA_FAST_PATH = 1'b0,
   parameter int unsigned SHARED_FMA_PIPELINES = 2,
   parameter bit WEIGHT_STREAM = 1'b1,
   parameter bit VALUE_STREAM = 1'b1,
@@ -153,6 +154,15 @@ module tb_npu_complex_online_softmax_pv #(
   end
   integer index;
   integer vector_fma_ops=0, cancellation_ops;
+  npu_online_pv_activity_monitor #(.LANES(LANES)) u_activity (
+    .clk_i(clk),.reset_n,.task_valid_i(task_valid),.task_ready_i(task_ready),
+    .done_valid_i(done_valid),.done_ready_i(done_ready),.mode_i(stats_mode),
+    .length_i(length),.valid_length_i(valid_length),.int16_i(int16_mode),.status_i(done_status),
+    .issue_i(dut.vec_issue_fire),.retire_i(dut.vec_retire_fire),
+    .raw_wait_i(dut.vec_operands_eligible && !dut.numerator_operand_ready),
+    .input_stall_i(dut.vec_fma_issue && !dut.vec_fma_all_ready),
+    .issue_slot_i(dut.vector_base_q[5:$clog2(LANES)]),
+    .retire_slot_i(dut.vec_fma_m_tag[0][5:$clog2(LANES)]));
   always @(posedge clk) if(reset_n && dut.vec_fma_issue && dut.vec_fma_all_ready)
     vector_fma_ops <= vector_fma_ops+LANES;
   integer launch_cycles;
@@ -234,7 +244,8 @@ module tb_npu_complex_online_softmax_pv #(
       else phase_q<=phase_q+1'b1;
     wire permit_issue = !memory_stall_mode || (phase_q[2:0] != 3 && phase_q[2:0] != 4);
     assign p_ready = physical_ready & {2{permit_issue}};
-    npu_complex_fma_pair_share #(.LOGICAL_LANES(LANES),.PHYSICAL_PIPELINES(SHARED_FMA_PIPELINES)) u_share (
+    npu_complex_fma_pair_share #(.LOGICAL_LANES(LANES),.PHYSICAL_PIPELINES(SHARED_FMA_PIPELINES),
+      .NATIVE_INPUT_FAST_PATH(NATIVE_FMA_FAST_PATH)) u_share (
       .clk_i(clk), .reset_n, .clear_i(!task_valid && task_ready),
       .s_valid_i(unused_ext_fma_req_valid), .s_ready_o(ext_req_ready),
       .s_a_i(unused_ext_fma_req_a), .s_b_i(unused_ext_fma_req_b),
@@ -246,7 +257,7 @@ module tb_npu_complex_online_softmax_pv #(
       .r_valid_i(r_valid), .r_ready_o(r_ready), .r_result_i(r_result), .r_tag_i(r_tag)
     );
     for(genvar lane=0;lane<2;lane++) begin : g_physical
-      npu_mixed_fma_pipeline #(.TAG_WIDTH(23)) u_fma (
+      npu_mixed_fma_pipeline #(.TAG_WIDTH(23),.NATIVE_INPUT_FAST_PATH(NATIVE_FMA_FAST_PATH)) u_fma (
         .clk_i(clk), .reset_n, .clear_i(!task_valid && task_ready),
         .s_valid_i(p_valid[lane]), .s_ready_o(physical_ready[lane]), .s_fp16_i(1'b0),
         .s_a_i(p_a[lane*64+:64]), .s_b_i(p_b[lane*64+:64]), .s_c_i(p_c[lane*64+:64]),
@@ -277,7 +288,7 @@ module tb_npu_complex_online_softmax_pv #(
   assign alu_rsp_valid = fma_rsp_valid;
   assign fma_rsp_ready = alu_rsp_ready;
   assign fma_req_valid = alu_req_valid;
-  npu_mixed_fma_pipeline #(.TAG_WIDTH(1)) shared_scalar_fma (
+  npu_mixed_fma_pipeline #(.TAG_WIDTH(1),.NATIVE_INPUT_FAST_PATH(NATIVE_FMA_FAST_PATH)) shared_scalar_fma (
     .clk_i(clk), .reset_n(reset_n), .clear_i(!task_valid && task_ready),
     .s_valid_i(fma_req_valid), .s_ready_o(fma_req_ready), .s_fp16_i(1'b0),
     .s_a_i({32'd0, alu_operand0}),

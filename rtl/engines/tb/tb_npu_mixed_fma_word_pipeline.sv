@@ -1,6 +1,9 @@
 `timescale 1ns/1ps
 // 对照完整四 lane 算术流水，检查复用后的数值、标签、回压和实际物理 II。
-module tb_npu_mixed_fma_word_pipeline #(parameter int unsigned FP16_ELEMENTS=1);
+module tb_npu_mixed_fma_word_pipeline #(
+  parameter int unsigned FP16_ELEMENTS=1,
+  parameter bit NATIVE_INPUT_FAST_PATH=1'b0
+);
   localparam int TAG_WIDTH=16, COUNT=2048;
   logic clk=0,reset_n=0,clear=0;
   always #5 clk=~clk;
@@ -11,12 +14,15 @@ module tb_npu_mixed_fma_word_pipeline #(parameter int unsigned FP16_ELEMENTS=1);
   logic result_valid,gold_valid,gold_ready;
   logic [63:0] expected [COUNT];
   logic expected_valid [COUNT];
+  logic [63:0] observed [COUNT];
+  logic observed_valid [COUNT];
   logic [63:0] held_result;
   logic [15:0] held_tag;
   logic blocked;
   integer accepted,returned,cycles,first_issue,last_issue,physical_issues,expected_physical_issues;
   integer total_checks=0;
-  npu_mixed_fma_word_pipeline #(.TAG_WIDTH(TAG_WIDTH),.FP16_ELEMENTS(FP16_ELEMENTS)) dut (
+  npu_mixed_fma_word_pipeline #(.TAG_WIDTH(TAG_WIDTH),.FP16_ELEMENTS(FP16_ELEMENTS),
+      .NATIVE_INPUT_FAST_PATH(NATIVE_INPUT_FAST_PATH)) dut (
     .clk_i(clk),.reset_n(reset_n),.clear_i(clear),.s_valid_i(valid),.s_ready_o(ready),
     .s_fp16_i(fp16),.s_a_i(a),.s_b_i(b),.s_c_i(c),.s_a_i32_i(i32),
     .s_a_fraction_bits_i(fraction),.s_tag_i(tag),.m_valid_o(result_valid),
@@ -38,10 +44,12 @@ module tb_npu_mixed_fma_word_pipeline #(parameter int unsigned FP16_ELEMENTS=1);
     endcase
   endtask
   task automatic run(input integer mode,input bit stalls);
+    integer dut_returned;
     @(negedge clk);clear=1;valid=0;output_ready=1;
     @(negedge clk);clear=0;accepted=0;returned=0;cycles=0;
+    dut_returned=0;
     first_issue=-1;last_issue=-1;physical_issues=0;expected_physical_issues=0;blocked=0;
-    for(integer n=0;n<COUNT;n++) expected_valid[n]=0;
+    for(integer n=0;n<COUNT;n++) begin expected_valid[n]=0;observed_valid[n]=0;end
     prepare(0,mode);valid=1;
     while(returned<COUNT && cycles<50000) begin
       @(posedge clk);cycles++;
@@ -51,8 +59,14 @@ module tb_npu_mixed_fma_word_pipeline #(parameter int unsigned FP16_ELEMENTS=1);
       if(blocked) begin held_result=result;held_tag=result_tag;end
       if(gold_valid) begin expected[gold_tag]=gold_result;expected_valid[gold_tag]=1;end
       if(result_valid && output_ready) begin
-        if(!expected_valid[result_tag] || result!==expected[result_tag] || result_tag!=16'(returned))
-          $fatal(1,"mode=%0d tag=%0d actual=%h expected=%h",mode,result_tag,result,expected[result_tag]);
+        if(result_tag!=16'(dut_returned) || dut_returned>=accepted)
+          $fatal(1,"word response order mode=%0d tag=%0d",mode,result_tag);
+        observed[result_tag]=result;observed_valid[result_tag]=1;dut_returned++;
+      end
+      // 快速DUT可能早于参考返回；独立退休后按tag比较，不人为反压较快的一端。
+      while(returned<COUNT && expected_valid[returned] && observed_valid[returned]) begin
+        if(observed[returned]!==expected[returned])
+          $fatal(1,"mode=%0d tag=%0d actual=%h expected=%h",mode,returned,observed[returned],expected[returned]);
         returned++;total_checks++;
       end
       if(dut.u_arithmetic.s_valid_i && dut.u_arithmetic.s_ready_o) begin

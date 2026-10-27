@@ -1,4 +1,5 @@
-module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter int ONLINE_LANES=4);
+module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter int ONLINE_LANES=4,
+  parameter bit NATIVE_FMA_FAST_PATH=1'b0);
   import npu_engine_pkg::*;
 
   logic clk;
@@ -120,7 +121,8 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter in
   wire [20:0] unused_complex_write_intent_addr;
   // Exercise the Qwen stream-only cache allocation: K=896 still fits in the
   // 256-beat source/gamma windows (1024 INT16 elements).
-  npu_complex_engine #(.ONLINE_LANES(ONLINE_LANES),.RMS_A8_CACHE_DEPTH(256),.ENABLE_FP16_MIXED_PIPELINE(FP16_FMA_ENABLED)) dut (
+  npu_complex_engine #(.ONLINE_LANES(ONLINE_LANES),.NATIVE_FMA_FAST_PATH(NATIVE_FMA_FAST_PATH),
+    .RMS_A8_CACHE_DEPTH(256),.ENABLE_FP16_MIXED_PIPELINE(FP16_FMA_ENABLED)) dut (
     .pv_read_valid_o(wide_req_valid),.pv_read_ready_i(wide_req_ready),.pv_read_addr_o(wide_req_addr),
     .pv_read_rsp_valid_i(wide_rsp_valid),.pv_read_rsp_ready_o(wide_rsp_ready),
     .pv_read_rsp_data_i(wide_rsp_data),.pv_read_rsp_status_i(wide_rsp_status),

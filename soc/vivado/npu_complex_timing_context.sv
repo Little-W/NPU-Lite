@@ -2,6 +2,7 @@
 // 不是协议仿真器，不进入SoC生产文件表；不允许凭此替代完整SoC时序验收。
 module npu_complex_timing_context #(
   parameter int ONLINE_LANES=4,
+  parameter bit NATIVE_FMA_FAST_PATH=1'b1,
   parameter bit ENABLE_GENERIC_SUM_STREAMS=1,
   parameter bit ENABLE_GENERIC_SOFTMAX_STAT=1,
   parameter bit ENABLE_LEGACY_SLOW_CONTROLLER=1,
@@ -78,6 +79,7 @@ module npu_complex_timing_context #(
   // 保留完整通用核，不能用测试激励的相关性跨层折叠未触发的算子。
   (* dont_touch="true" *) npu_complex_engine #(
     .ONLINE_LANES(ONLINE_LANES),
+    .NATIVE_FMA_FAST_PATH(NATIVE_FMA_FAST_PATH),
     .ENABLE_GENERIC_SUM_STREAMS(ENABLE_GENERIC_SUM_STREAMS),
     .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT),
     .ENABLE_LEGACY_SLOW_CONTROLLER(ENABLE_LEGACY_SLOW_CONTROLLER),

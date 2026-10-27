@@ -8,6 +8,9 @@ set part_name [lindex $argv 1]
 set period_ns [lindex $argv 2]
 set fp16_elements [lindex $argv 3]
 set jobs [lindex $argv 4]
+set native_input_fast_path [expr {[info exists ::env(NPU_FMA_NATIVE_INPUT_FAST_PATH)] ?
+  $::env(NPU_FMA_NATIVE_INPUT_FAST_PATH) : 0}]
+if {$native_input_fast_path ni {0 1}} {error "NPU_FMA_NATIVE_INPUT_FAST_PATH must be 0 or 1"}
 set resume [expr {$argc == 6}]
 if {$resume && [lindex $argv 5] ne "post_synth_resume"} {
   puts stderr "unsupported run mode"
@@ -32,7 +35,9 @@ if {$resume} {
   set fd [open $config_file r]
   set config [read $fd]
   close $fd
-  foreach key {part period_ns fp16_elements tag_width} value [list $part_name $period_ns $fp16_elements 24] {
+  # 旧检查点没有此键，其固定前端等价于0；不能把旧DCP续作快速路径结果。
+  if {![dict exists $config native_input_fast_path]} {dict set config native_input_fast_path 0}
+  foreach key {part period_ns fp16_elements tag_width native_input_fast_path} value [list $part_name $period_ns $fp16_elements 24 $native_input_fast_path] {
     if {[dict get $config $key] ne $value} {error "checkpoint $key differs from requested configuration"}
   }
   if {[dict get $config sha256] ne [lindex [exec sha256sum $checkpoint] 0]} {
@@ -62,12 +67,13 @@ close $fd
 read_xdc $xdc_file
 synth_design -top npu_mixed_fma_word_pipeline -part $part_name \
   -flatten_hierarchy rebuilt -mode out_of_context \
-  -generic [list FP16_ELEMENTS=$fp16_elements TAG_WIDTH=24]
+  -generic [list FP16_ELEMENTS=$fp16_elements TAG_WIDTH=24 NATIVE_INPUT_FAST_PATH=$native_input_fast_path]
 opt_design
 write_checkpoint -force $checkpoint
 set fd [open $config_file w]
 puts $fd [dict create part $part_name period_ns $period_ns \
-  fp16_elements $fp16_elements tag_width 24 sha256 [lindex [exec sha256sum $checkpoint] 0]]
+  fp16_elements $fp16_elements tag_width 24 native_input_fast_path $native_input_fast_path \
+  sha256 [lindex [exec sha256sum $checkpoint] 0]]
 close $fd
 }
 report_utilization -file [file join $build_dir utilization_post_synth.rpt]
@@ -100,6 +106,7 @@ if {[catch {npu_ooc_assert_timing $metrics} reason]} {set status FAIL}
 set fd [open [file join $build_dir summary.txt] w]
 puts $fd "top=npu_mixed_fma_word_pipeline"
 puts $fd "part=$part_name period_ns=$period_ns fp16_elements=$fp16_elements"
+puts $fd "native_input_fast_path=$native_input_fast_path"
 puts $fd "port_context=$port_context"
 puts $fd "metrics=$metrics"
 puts $fd "timing_check=$status"

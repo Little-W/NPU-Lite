@@ -213,7 +213,9 @@ def parse_dma_transpose_trace(text):
 class CostModel:
     def __init__(self, observations=None, *, bound='median', group_cycles=55,
                  direct_cycles=None, calibration_group_cycles=55):
-        if bound not in ('low', 'median', 'high') or group_cycles < 36 or calibration_group_cycles < 36:
+        # 36曾是窄L1搬入144个word的下界，不是组执行的算术下界。
+        # 4096-bit原生宽口已测得20拍；1024-MAC阵列处理2048 MAC至少两拍。
+        if bound not in ('low', 'median', 'high') or group_cycles < 2 or calibration_group_cycles < 2:
             raise ValueError('invalid cost model bound or W4 group service')
         self.observations = observations or {}
         self.bound = bound
