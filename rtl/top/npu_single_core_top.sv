@@ -9,6 +9,7 @@ module npu_single_core_top #(
     parameter int unsigned AXI_M_DATA_W = 64,
     parameter int unsigned L1_BYTES     = 2 * 1024 * 1024,
     parameter int unsigned L1_BANKS     = 16,
+    parameter int unsigned MATRIX_L1_DATA_W = 256,
     parameter int unsigned TASK_SLOTS   = 8,
     parameter int unsigned EVENT_COUNT  = 255,
     parameter int unsigned BASE_MUL_ROWS = 16,
@@ -756,6 +757,7 @@ module npu_single_core_top #(
 
     npu_rtl_pkg::npu_numeric_event_t numeric_event, complex_numeric_event;
     npu_lsc #(
+        .L1_BANKS(L1_BANKS),
         .L1_BYTES(L1_BYTES)
     ) u_lsc (
         .numeric_event_i(numeric_event),
@@ -894,7 +896,7 @@ module npu_single_core_top #(
     npu_single_core_engines #(
     .MATRIX_PHYSICAL_PE_COUNT(MATRIX_PHYSICAL_PE_COUNT),
         .DATA_W(AXI_M_DATA_W),.AXI_ADDR_W(AXI_M_ADDR_W),.AXI_ID_W(NATIVE_ID_W),
-        .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),
+        .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),.MATRIX_L1_DATA_W(MATRIX_L1_DATA_W),
         .BASE_MUL_ROWS(BASE_MUL_ROWS), .BASE_MUL_COLS(BASE_MUL_COLS),
         .MATRIX_SCALAR_ENABLE(MATRIX_SCALAR_ENABLE),
         .MATRIX_W4A8_ONLY(MATRIX_W4A8_ONLY),

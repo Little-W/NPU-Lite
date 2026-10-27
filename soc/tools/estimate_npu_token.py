@@ -35,6 +35,9 @@ def main():
     p.add_argument('--group-service-cycles', type=int, help='override calibration reference; an unimplemented hardware scenario')
     p.add_argument('--target', type=float, default=10.)
     p.add_argument('--ddr-bytes-per-cycle', type=int, default=32)
+    p.add_argument('--matrix-l1-data-bits', type=int, default=256,
+                   help='physical Matrix L1 return width; must match the service profile')
+    p.add_argument('--l1-banks', type=int, default=16)
     p.add_argument('--ddr-efficiency', type=float, default=0.8)
     p.add_argument('--cpu-tail-cycles', type=int, default=50000)
     p.add_argument('--uart-baud', type=int, default=115200)
@@ -47,6 +50,8 @@ def main():
         p.error('clock and target must be positive')
     if a.write_document and not a.optimize:
         p.error('--write-document requires --optimize')
+    if a.matrix_l1_data_bits not in (256, 512, 1024, 2048, 4096) or a.l1_banks not in (4, 8, 16, 32, 64):
+        p.error('unsupported Matrix L1 width or bank count')
     raw = a.document.read_bytes()
     observations = {}
     provenance = {}
@@ -98,12 +103,19 @@ def main():
             'dma_segment_pipeline', 'matrix_natural_width_decode',
             'matrix_early_half', 'complex_registered_row_boundary',
             'dma_transpose_pipeline') if k in manifest}
+        for key in ('matrix_l1_data_bits', 'l1_banks'):
+            if key in manifest:
+                provenance[key] = manifest[key]
         provenance['group_service_reference_cycles'] = 54 if manifest.get('matrix_early_half') else 55
     if provenance and (provenance.get('matrix_physical_pes') != 128 or
+            provenance.get('matrix_l1_data_bits', 256) != a.matrix_l1_data_bits or
+            provenance.get('l1_banks', 16) != a.l1_banks or
             provenance.get('complex_online_pv_lanes') != 8 or
             provenance.get('npu_axi_bits') != a.ddr_bytes_per_cycle*8 or
             provenance.get('clock_hz') != a.clock_hz):
         p.error('cost profile hardware/clock differs from this screening configuration')
+    if not provenance and (a.matrix_l1_data_bits != 256 or a.l1_banks != 16):
+        p.error('new L1 geometry requires a matching measured cost profile')
     group_reference = provenance.get('group_service_reference_cycles', 55)
     report, candidate = screen_document(json.loads(raw), context_tokens=a.context_tokens,
         observations=observations, clock_hz=a.clock_hz, window=a.window,
@@ -114,6 +126,8 @@ def main():
         cpu_tail_cycles=a.cpu_tail_cycles, uart_baud=a.uart_baud,
         text_bytes_per_token=a.text_bytes_per_token)
     report['input_document'] = str(a.document)
+    report['l1_geometry'] = dict(matrix_read_data_bits=a.matrix_l1_data_bits,
+        banks=a.l1_banks, peak_read_bytes_per_cycle=min(a.matrix_l1_data_bits//8, a.l1_banks*8))
     report['input_sha256'] = hashlib.sha256(raw).hexdigest()
     report['cost_logs'] = {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in a.cost_log}
     report['fallback_cost_logs'] = {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in a.fallback_cost_log}

@@ -1,6 +1,14 @@
 // 单组W4A8取数与计算生命周期；只解释公开K128面板，不包含模型名称/层号。
-// 顺序读取A的4拍与B的32拍；八项信用隐藏bank返回延迟，错误后排空已经接受的事务。
-module npu_matrix_parallel_group_feeder (
+// 参数化宽读口读取A128B与B1024B；八项信用隐藏bank返回延迟，错误后排空已经接受的事务。
+module npu_matrix_parallel_group_feeder #(
+  parameter int DATA_W=256,
+  localparam int BYTES=DATA_W/8,
+  localparam int A_BEATS=(128+BYTES-1)/BYTES,
+  localparam int B_BEATS=1024/BYTES,
+  localparam int TOTAL_BEATS=A_BEATS+B_BEATS,
+  localparam int SUM_BYTES=BYTES<128 ? BYTES : 128,
+  localparam int SUM_BITS=8+$clog2(SUM_BYTES)
+) (
   input logic clk_i,reset_n,
   input logic task_valid_i,output logic task_ready_o,
   input logic [20:0] a_base_i,b_base_i,
@@ -17,8 +25,9 @@ module npu_matrix_parallel_group_feeder (
   output logic signed [31:0] activation_sum_o,
   output logic mem_req_valid_o,input logic mem_req_ready_i,
   output logic [20:0] mem_req_addr_o,
+  output logic [DATA_W/64-1:0] mem_req_mask_o,
   input logic mem_rsp_valid_i,output logic mem_rsp_ready_o,
-  input logic [255:0] mem_rsp_data_i,input logic [2:0] mem_rsp_status_i
+  input logic [DATA_W-1:0] mem_rsp_data_i,input logic [2:0] mem_rsp_status_i
 );
   import npu_engine_pkg::*;
   typedef enum logic [2:0] {IDLE,READ,PACKET,COMPUTE,DRAIN,DONE} state_t;
@@ -34,25 +43,23 @@ module npu_matrix_parallel_group_feeder (
   wire start=task_valid_i && task_ready_o;
   wire issue=mem_req_valid_o && mem_req_ready_i;
   wire receive=mem_rsp_valid_i && mem_rsp_ready_o;
-  // 最后一拍B正在成功退休时，前半已经完整，可提前启动同步RAM读；
-  // 不再提前到倒数第二拍，否则两半包之间会出现气泡，破坏PE连续两拍计算。
-  wire packet_request=(state_q==PACKET || (state_q==READ && received_q==35 && receive &&
-      mem_rsp_status_i==0)) && !stop_q;
+    // 新布局整plane一次写入；等写入退休后再读，避免同址BRAM读写歧义。
+  wire packet_request=state_q==PACKET && !stop_q;
   wire [21:0] a_end={1'b0,a_base_i}+22'd128;
   wire [21:0] b_end={1'b0,b_base_i}+22'd1024;
   wire bad_a=a_base_i[2:0]!=0 || a_end>22'h200000;
   wire bad_b=b_base_i[2:0]!=0 || b_end>22'h200000;
-  wire [20:0] response_addr=received_q<4 ? a_base_q+({15'd0,received_q}<<5) :
-      b_base_q+({15'd0,received_q-6'd4}<<5);
+  wire [20:0] response_addr=received_q<6'(A_BEATS) ? a_base_q+21'(received_q*BYTES) :
+      b_base_q+21'((int'(received_q)-A_BEATS)*BYTES);
   wire beat_sum_valid;
-  wire signed [12:0] beat_sum;
+  wire signed [SUM_BITS-1:0] beat_sum;
   logic signed [15:0] activation_sum_q;
   logic [2:0] activation_sum_beats_q;
-  // A的四个256-bit响应已必经这里；复用它们，消除affine校正对A的第二次L1扫描。
-  npu_signed_byte_sum_pipeline #(.BYTES(32)) u_activation_sum(
+  // 复用A有效字节计算affine校正，屏蔽宽口未使用字节，消除第二次L1扫描。
+  npu_signed_byte_sum_pipeline #(.BYTES(SUM_BYTES)) u_activation_sum(
     .clk_i,.reset_n,.clear_i(start),
-    .s_valid_i(receive && received_q<4 && mem_rsp_status_i==0 && !stop_q),
-    .s_data_i(mem_rsp_data_i),.m_valid_o(beat_sum_valid),.m_sum_o(beat_sum));
+    .s_valid_i(receive && received_q<6'(A_BEATS) && mem_rsp_status_i==0 && !stop_q),
+    .s_data_i(mem_rsp_data_i[SUM_BYTES*8-1:0]),.m_valid_o(beat_sum_valid),.m_sum_o(beat_sum));
   always_ff @(posedge clk_i or negedge reset_n)
     if(!reset_n)begin activation_sum_q<=0;activation_sum_beats_q<=0;end
     else if(start)begin activation_sum_q<=0;activation_sum_beats_q<=0;end
@@ -77,16 +84,18 @@ module npu_matrix_parallel_group_feeder (
   // L1响应为已注册事务；同拍返回一项时可立即复用信用，容量仍为八项。
   // 请求被反压后，returned信用已在pending中扣除，地址/valid仍保持至接受。
   // 错误响应也须退休；stop/held继续负责停止新事务并排空已公布的请求。
-  assign mem_req_valid_o=(state_q==READ || state_q==DRAIN) && issued_q<36 &&
+  assign mem_req_valid_o=(state_q==READ || state_q==DRAIN) && issued_q<6'(TOTAL_BEATS) &&
       (pending_q<8 || receive) && (!stop_q || held_q);
-  assign mem_req_addr_o=issued_q<4 ? a_base_q+({15'd0,issued_q}<<5) :
-      b_base_q+({15'd0,issued_q-6'd4}<<5);
+  assign mem_req_addr_o=issued_q<6'(A_BEATS) ? a_base_q+21'(issued_q*BYTES) :
+      b_base_q+21'((int'(issued_q)-A_BEATS)*BYTES);
   assign mem_rsp_ready_o=(state_q==READ || state_q==DRAIN) && pending_q!=0;
-  npu_matrix_parallel_group_buffer u_buffer(
+  for(genvar lane=0;lane<DATA_W/64;lane++)
+    assign mem_req_mask_o[lane]=issued_q>=6'(A_BEATS) || (int'(issued_q)*BYTES+lane*8)<128;
+  npu_matrix_parallel_group_buffer #(.DATA_W(DATA_W)) u_buffer(
     .clk_i,.reset_n,.clear_i(start),
     .load_valid_i(receive && mem_rsp_status_i==0 && !stop_q),
-    .load_weights_i(received_q>=4),.load_context_i(1'b0),
-    .load_index_i(received_q<4 ? received_q[4:0] : 5'(received_q-6'd4)),
+    .load_weights_i(received_q>=6'(A_BEATS)),.load_context_i(1'b0),
+    .load_index_i(received_q<6'(A_BEATS) ? received_q[4:0] : 5'(int'(received_q)-A_BEATS)),
     .load_data_i(mem_rsp_data_i),.loaded_o(buffer_loaded),
     .packet_valid_i(packet_request),.packet_ready_o(buffer_ready),
     .packet_context_i(1'b0),.packet_half_i(half_q),.packet_tag_i(tag_q),
@@ -97,7 +106,7 @@ module npu_matrix_parallel_group_feeder (
     .clk_i,.reset_n,.clear_i(start),
     .s_valid_i(array_i.valid && state_q==COMPUTE),.s_ready_o(reduce_ready),
     .s_data_i(array_i.partials),.s_tag_i(array_i.tag),
-    .m_valid_o(reduced_valid),.m_ready_i(state_q==COMPUTE),
+    .m_valid_o(reduced_valid),.m_ready_i(state_q==COMPUTE && activation_sum_beats_q==3'(A_BEATS)),
     .m_data_o(reduced_data),.m_tag_o(reduced_tag));
   always_ff @(posedge clk_i or negedge reset_n)begin
     if(!reset_n)begin
@@ -126,15 +135,14 @@ module npu_matrix_parallel_group_feeder (
         if(!stop_q && mem_rsp_status_i!=0)begin
           stop_q<=1;status_q<=memory_status_to_task(mem_rsp_status_i);
           fault_q<={27'd0,response_addr};state_q<=DRAIN;
-        end else if(!stop_q && received_q==35)state_q<=PACKET;
+        end else if(!stop_q && received_q==6'(TOTAL_BEATS-1))state_q<=PACKET;
       end
-      // 前半操作数与后半B的装载重叠。第二半仍由buffer的逐half有效位准入，
-      // 错误保持原DRAIN流程，下一次任务clear会取消未完成的半组累加。
+      // 两个half由同一个完整plane缓存连续发射；错误仍排空已接受的读事务。
       if(packet_request && buffer_ready)begin
         half_q<=1;
         if(half_q)state_q<=COMPUTE;
       end
-      if(state_q==COMPUTE && reduced_valid)begin
+      if(state_q==COMPUTE && reduced_valid && activation_sum_beats_q==3'(A_BEATS))begin
         for(integer c=0;c<16;c++)result_o[c*32+:32]<=reduced_data[c*48+:32];
         state_q<=DONE;
       end
@@ -152,8 +160,8 @@ module npu_matrix_parallel_group_feeder (
         else $fatal(1,"parallel matrix read changed under backpressure");
       was_blocked_q<=mem_req_valid_o && !mem_req_ready_i;
       held_addr_q<=mem_req_addr_o;
-      if(state_q==COMPUTE && reduced_valid)begin
-        assert(activation_sum_beats_q==4)else $fatal(1,"parallel group did not retire all activation sums");
+      if(state_q==COMPUTE && reduced_valid && activation_sum_beats_q==3'(A_BEATS))begin
+      assert(activation_sum_beats_q==3'(A_BEATS))else $fatal(1,"parallel group did not retire all activation sums");
         assert(reduced_tag==tag_q)else $fatal(1,"parallel result crossed a task");
         for(integer c=0;c<16;c++)
           assert(reduced_data[c*48+32+:16]=={16{reduced_data[c*48+31]}})

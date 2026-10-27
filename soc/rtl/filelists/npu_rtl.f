@@ -53,6 +53,7 @@ rtl/control/system/npu_crg.sv
 rtl/control/system/npu_wdt.sv
 rtl/memory/npu_axi_mif_master.sv
 rtl/memory/npu_mif_arbiter.sv
+rtl/memory/npu_l1_bank_read_port.sv
 rtl/memory/npu_l1buf.sv
 rtl/common/npu_byte_lookup_table.sv
 rtl/engines/complex/arithmetic/npu_complex_math_seq_pkg.sv

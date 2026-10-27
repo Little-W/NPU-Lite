@@ -113,6 +113,7 @@ module tb_npu_dma_burst_copy #(parameter int DATA_W=256,parameter bit USE_SYSTEM
   assign wp_strb[0+:BYTES]='0;
   for(genvar port_index=0;port_index<2;port_index++)begin:g_wide
     npu_l1_wide_port #(.DATA_W(DATA_W),.L1_BYTES(65536)) adapter(
+    .req_read_mask_i('1),
       .clk_i(clk),.reset_n,.req_valid_i(wp_valid[port_index]),.req_ready_o(wp_ready[port_index]),
       .req_write_i(port_index==1),.req_addr_i(wp_addr[port_index*21+:21]),
       .req_wdata_i(wp_data[port_index*DATA_W+:DATA_W]),.req_wstrb_i(wp_strb[port_index*BYTES+:BYTES]),

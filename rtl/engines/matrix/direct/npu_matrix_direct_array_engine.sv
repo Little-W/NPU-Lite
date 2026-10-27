@@ -4,6 +4,7 @@
  */
 module npu_matrix_direct_array_engine #(
   parameter int unsigned PHYSICAL_PE_COUNT = 16,
+  parameter int unsigned FAST_L1_DATA_W = 256,
   parameter int unsigned OPERAND_FIFO_DEPTH = PHYSICAL_PE_COUNT >= 16 ? 8 : 2,
   parameter bit W4A8_ONLY = 1'b0,
   parameter bit MQR1_REQUANT_ENABLE = 1'b1
@@ -14,8 +15,9 @@ module npu_matrix_direct_array_engine #(
   output logic signed [31:0] activation_sum_o,
   output logic fast_l1_req_valid_o,input logic fast_l1_req_ready_i,
   output logic [20:0] fast_l1_req_addr_o,
+  output logic [FAST_L1_DATA_W/64-1:0] fast_l1_req_mask_o,
   input logic fast_l1_rsp_valid_i,output logic fast_l1_rsp_ready_o,
-  input logic [255:0] fast_l1_rsp_data_i,input logic [2:0] fast_l1_rsp_status_i,
+  input logic [FAST_L1_DATA_W-1:0] fast_l1_rsp_data_i,input logic [2:0] fast_l1_rsp_status_i,
   input  logic          task_valid_i,
   output logic          task_ready_o,
   input  logic [7:0]    opcode_i,
@@ -110,7 +112,7 @@ module npu_matrix_direct_array_engine #(
   logic [1:0] parallel_dtype;logic parallel_w4;
   logic private_sum_capable,private_sum_valid;
   generate if(PHYSICAL_PE_COUNT==128)begin:g_parallel_group
-    npu_matrix_parallel_execution u_execution(
+    npu_matrix_parallel_execution #(.DATA_W(FAST_L1_DATA_W)) u_execution(
       .clk_i,.reset_n,.task_valid_i(task_valid_i && legacy_task_ready && !fast_active),
       .task_ready_o(fast_task_ready),.opcode_i,.command_id_i,.desc_i,.result_only_i,.w4_only_i(W4A8_ONLY),
       .candidate_o(fast_candidate),.active_o(fast_active),.array_clear_o(fast_clear),
@@ -119,7 +121,7 @@ module npu_matrix_direct_array_engine #(
       .array_i(parallel_result),.array_result_ready_o(parallel_result_ready),
       .done_valid_o(fast_done),.done_ready_i(done_ready_i),.done_status_o(fast_status),
       .done_fault_o(fast_fault),.done_progress_o(fast_progress),.result_o(fast_result),
-      .mem_req_valid_o(fast_l1_req_valid_o),.mem_req_ready_i(fast_l1_req_ready_i),.mem_req_addr_o(fast_l1_req_addr_o),
+      .mem_req_valid_o(fast_l1_req_valid_o),.mem_req_ready_i(fast_l1_req_ready_i),.mem_req_addr_o(fast_l1_req_addr_o),.mem_req_mask_o(fast_l1_req_mask_o),
       .mem_rsp_valid_i(fast_l1_rsp_valid_i),.mem_rsp_ready_o(fast_l1_rsp_ready_o),
       .mem_rsp_data_i(fast_l1_rsp_data_i),.mem_rsp_status_i(fast_l1_rsp_status_i),
       .tile_active_o(tile_active),.compact_c_o(tile_compact_c),.write_valid_o(tile_write_valid),.write_write_o(tile_write_write),
@@ -131,7 +133,7 @@ module npu_matrix_direct_array_engine #(
     assign {private_sum_capable,private_sum_valid}=0;assign fast_activation_sum=0;
     assign fast_status=0;assign fast_fault=0;assign fast_progress=0;assign fast_result=0;
     assign parallel_request='0;assign parallel_result_ready=1;assign parallel_dtype=npu_engine_pkg::NPU_DTYPE_INT8;
-    assign parallel_w4=1;assign fast_l1_req_valid_o=0;assign fast_l1_req_addr_o=0;assign fast_l1_rsp_ready_o=0;
+    assign parallel_w4=1;assign fast_l1_req_valid_o=0;assign fast_l1_req_addr_o=0;assign fast_l1_req_mask_o=0;assign fast_l1_rsp_ready_o=0;
     assign tile_write_write=0;assign tile_active=0;assign tile_compact_c=0;assign tile_write_valid=0;assign tile_write_base=0;
     assign tile_write_pair=0;assign tile_write_data=0;assign tile_rsp_ready=0;
   end endgenerate

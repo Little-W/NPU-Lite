@@ -30,6 +30,6 @@ module npu_signed_byte_sum_pipeline #(
   end
   assign m_valid_o=valid_q[STAGES-1];
   assign m_sum_o=g_level[STAGES-1].sum_q[0];
-  initial if(BYTES<4 || BYTES>64 || (BYTES&(BYTES-1))!=0)
-    $fatal(1,"byte sum requires a power-of-two byte count in [4,64]");
+  initial if(BYTES<4 || BYTES>128 || (BYTES&(BYTES-1))!=0)
+    $fatal(1,"byte sum requires a power-of-two byte count in [4,128]");
 endmodule

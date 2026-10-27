@@ -1,5 +1,6 @@
 module npu_matrix_engine #(
   parameter int unsigned PHYSICAL_PE_COUNT = 16,
+  parameter int unsigned FAST_L1_DATA_W = 256,
   parameter bit LOCAL_PSUM_ENABLE = 1'b1,
   parameter bit SCALAR_ENABLE = 1'b1,
   parameter bit OUTER_ENABLE = 1'b1,
@@ -14,8 +15,9 @@ module npu_matrix_engine #(
   input  logic          reset_n,
   output logic fast_l1_req_valid_o,input logic fast_l1_req_ready_i,
   output logic [20:0] fast_l1_req_addr_o,
+  output logic [FAST_L1_DATA_W/64-1:0] fast_l1_req_mask_o,
   input logic fast_l1_rsp_valid_i,output logic fast_l1_rsp_ready_o,
-  input logic [255:0] fast_l1_rsp_data_i,input logic [2:0] fast_l1_rsp_status_i,
+  input logic [FAST_L1_DATA_W-1:0] fast_l1_rsp_data_i,input logic [2:0] fast_l1_rsp_status_i,
 
 
   input  logic          task_valid_i,
@@ -92,7 +94,7 @@ module npu_matrix_engine #(
 
   import npu_engine_pkg::*;
   generate if(!OUTER_ENABLE)begin:g_no_fast_read
-    assign fast_l1_req_valid_o=0;assign fast_l1_req_addr_o=0;assign fast_l1_rsp_ready_o=0;
+    assign fast_l1_req_valid_o=0;assign fast_l1_req_addr_o=0;assign fast_l1_req_mask_o=0;assign fast_l1_rsp_ready_o=0;
   end endgenerate
 
 
@@ -538,13 +540,14 @@ module npu_matrix_engine #(
   generate
     if (OUTER_ENABLE) begin : g_outer_engine
       npu_matrix_direct_array_engine #(
+    .FAST_L1_DATA_W(FAST_L1_DATA_W),
     .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
         .W4A8_ONLY(W4A8_ONLY),
         .MQR1_REQUANT_ENABLE(MQR1_REQUANT_ENABLE)
       ) u_multi_dtype_outer_engine (
         .activation_sum_capable_o(direct_activation_sum_capable),
         .activation_sum_valid_o(direct_activation_sum_valid),.activation_sum_o(direct_activation_sum),
-    .fast_l1_req_valid_o,.fast_l1_req_ready_i,.fast_l1_req_addr_o,
+    .fast_l1_req_valid_o,.fast_l1_req_ready_i,.fast_l1_req_addr_o,.fast_l1_req_mask_o,
     .fast_l1_rsp_valid_i,.fast_l1_rsp_ready_o,.fast_l1_rsp_data_i,.fast_l1_rsp_status_i,
         .clk_i(clk_i),
         .reset_n(reset_n),

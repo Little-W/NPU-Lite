@@ -7,6 +7,7 @@ module npu_single_core_engines #(
   parameter int DATA_W=64,AXI_ADDR_W=40,AXI_ID_W=7,
   parameter int unsigned L1_BYTES = 2 * 1024 * 1024,
   parameter int unsigned L1_BANKS = 16,
+  parameter int unsigned MATRIX_L1_DATA_W = 256,
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
   parameter bit MATRIX_SCALAR_ENABLE = 1'b1,
@@ -131,7 +132,8 @@ module npu_single_core_engines #(
   logic [20:0] wide_read_addr,wide_write_addr;
   logic fast_l1_req_valid,fast_l1_req_ready,fast_l1_rsp_valid,fast_l1_rsp_ready;
   logic [20:0] fast_l1_req_addr;
-  logic [255:0] fast_l1_rsp_data;
+  logic [MATRIX_L1_DATA_W-1:0] fast_l1_rsp_data;
+  logic [MATRIX_L1_DATA_W/64-1:0] fast_l1_req_mask;
   logic [2:0] fast_l1_rsp_status;
   logic [DATA_W-1:0] wide_read_rsp_data,wide_write_data;
   logic [DATA_W/8-1:0] wide_write_strb;
@@ -334,6 +336,7 @@ module npu_single_core_engines #(
   );
 
   npu_matrix_vector_engine #(
+    .FAST_L1_DATA_W(MATRIX_L1_DATA_W),
     .PHYSICAL_PE_COUNT(MATRIX_PHYSICAL_PE_COUNT),
     .RESPONSE_TAG_DEPTH(MV_RESPONSE_TAG_DEPTH), .BYPASS_ENTRIES(2),
     .SCALAR_ENABLE(MATRIX_SCALAR_ENABLE), .MATRIX_W4A8_ONLY(MATRIX_W4A8_ONLY),
@@ -342,7 +345,7 @@ module npu_single_core_engines #(
     .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_matrix_vector_engine (
     .fast_l1_req_valid_o(fast_l1_req_valid),.fast_l1_req_ready_i(fast_l1_req_ready),
-    .fast_l1_req_addr_o(fast_l1_req_addr),.fast_l1_rsp_valid_i(fast_l1_rsp_valid),
+    .fast_l1_req_addr_o(fast_l1_req_addr),.fast_l1_req_mask_o(fast_l1_req_mask),.fast_l1_rsp_valid_i(fast_l1_rsp_valid),
     .fast_l1_rsp_ready_o(fast_l1_rsp_ready),.fast_l1_rsp_data_i(fast_l1_rsp_data),
     .fast_l1_rsp_status_i(fast_l1_rsp_status),
     .clk_i, .reset_n,
@@ -442,7 +445,7 @@ module npu_single_core_engines #(
   );
 
   npu_l1_client_fabric #(
-    .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),
+    .L1_BYTES(L1_BYTES), .L1_BANKS(L1_BANKS),.MATRIX_READ_DATA_W(MATRIX_L1_DATA_W),
     .NATIVE_DMA_ENABLE(1),.NATIVE_DATA_W(DATA_W),
     .MATRIX_PARALLEL_READ_ENABLE(MATRIX_PHYSICAL_PE_COUNT==128),
     .COMPLEX_PARALLEL_READ_ENABLE(COMPLEX_ONLINE_LANES==8),
@@ -452,7 +455,7 @@ module npu_single_core_engines #(
     .pv_read_rsp_valid_o(pv_read_rsp_valid),.pv_read_rsp_ready_i(pv_read_rsp_ready),
     .pv_read_rsp_data_o(pv_read_rsp_data),.pv_read_rsp_status_o(pv_read_rsp_status),
     .matrix_read_valid_i(fast_l1_req_valid),.matrix_read_ready_o(fast_l1_req_ready),
-    .matrix_read_addr_i(fast_l1_req_addr),.matrix_read_rsp_valid_o(fast_l1_rsp_valid),
+    .matrix_read_addr_i(fast_l1_req_addr),.matrix_read_mask_i(fast_l1_req_mask),.matrix_read_rsp_valid_o(fast_l1_rsp_valid),
     .matrix_read_rsp_ready_i(fast_l1_rsp_ready),.matrix_read_rsp_data_o(fast_l1_rsp_data),
     .matrix_read_rsp_status_o(fast_l1_rsp_status),
     .wide_read_valid_i(wide_read_valid),

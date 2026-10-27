@@ -1,8 +1,8 @@
 # L1BUF 存储与流水边界
 
 `npu_l1buf.sv` 是按字节寻址的多 bank 存储器。每个 bank 为 64-bit、带字节写使能的
-1R1W 同步 RAM，不是真双读写多端口 RAM。支持 4、8、16 banks 和不超过 2 MiB 的容量；
-整核使用 16 banks、2 MiB。普通端口地址必须按 8 bytes 对齐。
+1R1W 同步 RAM，不是真双读写多端口 RAM。支持 4、8、16、32、64 banks 和不超过 2 MiB 的容量；
+通用顶层默认 16 banks，SoC 宽读候选使用 64 banks、2 MiB。普通端口地址必须按 8 bytes 对齐。
 
 ## 普通客户端
 
@@ -37,6 +37,15 @@
 五周期当作固定超时值。LSC 的 `L1_CONFIG.L1_READ_LATENCY` 与 CModel 的参考延迟
 均报告 5；该配置值不等同于完整系统周期模型已逐拍校准。
 
+## 原生连续宽读
+
+`npu_l1_bank_read_port.sv` 将连续宽读作为一个共享事务发射，按 mask 预约物理 bank，
+用行号加回绕进位寻址，分段旋转恢复返回顺序。不把宽口拆成大量通用客户端，不复制 RAM。
+响应信用覆盖全部返回流水，支持连续满宽返回和背压；同 bank/row 读写必须拆拍。
+Matrix 原生口宽度不能超过物理 bank 总宽度，较宽的兼容配置仍走 lane 拆分路径。
+具体地址、仲裁、带宽和操作数复用边界见
+[单级 L1 设计](../../docs/L1单级多bank低成本宽读设计.md)。
+
 ## 面板访问与风险保护
 
 矩阵面板接口按 bank 数分多个 chunk 访问 A/B/C。面板访问拥有独立的返回标签和缓存；
@@ -54,6 +63,10 @@
 - `make -C rtl l1-panel-burst-test`：4/8/16 banks 连续混合位宽面板及并发普通请求。
 - `make -C rtl/memory native-dma-test BUILD_JOBS=32`：64/128/256-bit 原生 DMA，
   包含读写重叠、长突发、错误和 L1 响应背压。
+- `make -C rtl/memory l1-bandwidth-test BUILD_JOBS=32`：64-bank 原生宽读持续吞吐、
+  窄读竞争、反压、并发写入与同址写冲突；应在远端执行。
+- `make -C rtl/memory l1-native-order-test BUILD_JOBS=32`：混合 mask、回绕、错误和信用耗尽。
+- `make -C rtl/memory l1-panel-wide-test BUILD_JOBS=32`：4/8/16/32/64-bank 兼容面板。
 - `make -C cmodel test`：参考延迟、能力配置和功能模型集成检查。
 
 时序、面积、映射与失败候选的实测记录放在

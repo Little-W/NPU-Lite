@@ -6,6 +6,8 @@
 module npu_rv64_soc_top #(
   // VU13P 统一共享阵列：128 个 PE；窄配置仍可由实例参数显式选择。
   parameter int unsigned NPU_MATRIX_PHYSICAL_PE_COUNT = 128,
+  parameter int unsigned NPU_MATRIX_L1_DATA_W = 4096,
+  parameter int unsigned NPU_L1_BANKS = 64,
   parameter int unsigned NPU_AXI_DATA_WIDTH = 256,
   parameter int unsigned SYSTEM_AXI_DATA_WIDTH = 256,
     parameter int PIPELINE_STAGES = 5,
@@ -601,6 +603,7 @@ module npu_rv64_soc_top #(
     npu_single_core_top #(
         .AXI_M_DATA_W(NPU_AXI_DATA_WIDTH),
     .MATRIX_PHYSICAL_PE_COUNT(NPU_MATRIX_PHYSICAL_PE_COUNT),
+    .MATRIX_L1_DATA_W(NPU_MATRIX_L1_DATA_W),.L1_BANKS(NPU_L1_BANKS),
         .L1_BYTES(NPU_L1_BYTES),
         .MATRIX_SCALAR_ENABLE(NPU_MATRIX_SCALAR_ENABLE),
         .MATRIX_W4A8_ONLY(NPU_MATRIX_W4A8_ONLY),

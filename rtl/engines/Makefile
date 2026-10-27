@@ -1207,11 +1207,14 @@ matrix-parallel-pe-bank:
 	$(OBJ_ROOT)/matrix-parallel-pe-bank/Vtb_npu_matrix_parallel_pe_bank
 
 # 真实16-bank L1与128PE联测：读取信用、反压、尾列、错误排空与连续计算。
+MATRIX_GROUP_DATA_W ?= 256
+MATRIX_GROUP_BANKS ?= 16
 .PHONY: matrix-parallel-group-feeder
 matrix-parallel-group-feeder:
 	mkdir -p $(OBJ_ROOT)/matrix-parallel-group-feeder
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(VFLAGS) --assert -CFLAGS -O3 \
 		--top-module tb_npu_matrix_parallel_group_feeder \
+		-GDATA_W=$(MATRIX_GROUP_DATA_W) -GBANKS=$(MATRIX_GROUP_BANKS) \
 		--Mdir $(OBJ_ROOT)/matrix-parallel-group-feeder \
 		-f soc/rtl/filelists/npu_rtl.f \
 		rtl/engines/tb/tb_npu_matrix_parallel_group_feeder.sv

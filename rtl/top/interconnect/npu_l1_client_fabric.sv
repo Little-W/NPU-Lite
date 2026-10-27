@@ -1,8 +1,9 @@
 // L1BUF 与七类客户端之间的固定路由边界。
-// 本模块只拼接/拆分请求总线并实例化存储器，不增加队列或改变握手时序。
+// 宽Matrix读采用共享请求/响应队列和固定bank通路，窄客户端保留普通地址仲裁。
 module npu_l1_client_fabric #(
     parameter int unsigned L1_BYTES = 2 * 1024 * 1024,
     parameter int unsigned L1_BANKS = 16,
+    parameter int unsigned MATRIX_READ_DATA_W = 256,
     parameter bit MATRIX_W4A8_ONLY = 1'b0,
     parameter bit MATRIX_PARALLEL_READ_ENABLE = 1'b0,
     parameter bit COMPLEX_PARALLEL_READ_ENABLE = 1'b0,
@@ -15,8 +16,9 @@ module npu_l1_client_fabric #(
   output logic [127:0] pv_read_rsp_data_o,output logic [2:0] pv_read_rsp_status_o,
   input logic matrix_read_valid_i,output logic matrix_read_ready_o,
   input logic [20:0] matrix_read_addr_i,
+  input logic [MATRIX_READ_DATA_W/64-1:0] matrix_read_mask_i,
   output logic matrix_read_rsp_valid_o,input logic matrix_read_rsp_ready_i,
-  output logic [255:0] matrix_read_rsp_data_o,output logic [2:0] matrix_read_rsp_status_o,
+  output logic [MATRIX_READ_DATA_W-1:0] matrix_read_rsp_data_o,output logic [2:0] matrix_read_rsp_status_o,
   input logic wide_read_valid_i,output logic wide_read_ready_o,
   input logic [20:0] wide_read_addr_i,
   output logic wide_read_rsp_valid_o,input logic wide_read_rsp_ready_i,
@@ -107,8 +109,10 @@ module npu_l1_client_fabric #(
     output logic any_req_fire_o
 );
     localparam int unsigned LANES = NATIVE_DATA_W/64;
+    localparam int unsigned MATRIX_LANES=MATRIX_READ_DATA_W/64;
     localparam int unsigned MATRIX_BASE = 7 + (NATIVE_DMA_ENABLE ? 2*LANES : 0);
-    localparam int unsigned COMPLEX_BASE = MATRIX_BASE + (MATRIX_PARALLEL_READ_ENABLE ? 4 : 0);
+    localparam bit NATIVE_MATRIX_READ=MATRIX_PARALLEL_READ_ENABLE && MATRIX_LANES<=L1_BANKS;
+    localparam int unsigned COMPLEX_BASE = MATRIX_BASE + (MATRIX_PARALLEL_READ_ENABLE && !NATIVE_MATRIX_READ ? MATRIX_LANES : 0);
     localparam int unsigned CLIENTS = COMPLEX_BASE + (COMPLEX_PARALLEL_READ_ENABLE ? 2 : 0);
     logic [CLIENTS-1:0] write_pending;
     logic memory_idle,matrix_read_idle,pv_read_idle;
@@ -171,6 +175,7 @@ module npu_l1_client_fabric #(
         .clk_i(clk_i),
         .reset_n(reset_n),
         .req_valid_i(wide_read_valid_i),
+        .req_read_mask_i({LANES{1'b1}}),
         .req_ready_o(wide_read_ready_o),
         .req_write_i(1'b0),
         .req_addr_i(wide_read_addr_i),
@@ -196,6 +201,7 @@ module npu_l1_client_fabric #(
         .clk_i(clk_i),
         .reset_n(reset_n),
         .req_valid_i(wide_write_valid_i),
+        .req_read_mask_i({LANES{1'b1}}),
         .req_ready_o(wide_write_ready_o),
         .req_write_i(1'b1),
         .req_addr_i(wide_write_addr_i),
@@ -228,17 +234,28 @@ module npu_l1_client_fabric #(
       assign wide_read_rsp_status_o='0;assign wide_write_rsp_status_o='0;
     end
 
-    if(MATRIX_PARALLEL_READ_ENABLE)begin:g_matrix_read
-      npu_l1_wide_port #(.DATA_W(256),.L1_BYTES(L1_BYTES)) u_read(
+    logic native_read_ready,native_rsp_valid;
+    logic [MATRIX_READ_DATA_W-1:0] native_rsp_data;
+    logic [2:0] native_rsp_status;
+    if(NATIVE_MATRIX_READ)begin:g_native_matrix_read
+      assign matrix_read_ready_o=native_read_ready;
+      assign matrix_read_rsp_valid_o=native_rsp_valid;
+      assign matrix_read_rsp_data_o=native_rsp_data;
+      assign matrix_read_rsp_status_o=native_rsp_status;
+      // 原生宽口的占用已由memory_idle包含。
+      assign matrix_read_idle=1;
+    end else if(MATRIX_PARALLEL_READ_ENABLE)begin:g_matrix_read
+      npu_l1_wide_port #(.DATA_W(MATRIX_READ_DATA_W),.READ_MASK_ENABLE(1),.L1_BYTES(L1_BYTES)) u_read(
         .clk_i,.reset_n,.req_valid_i(matrix_read_valid_i),.req_ready_o(matrix_read_ready_o),
-        .req_write_i(1'b0),.req_addr_i(matrix_read_addr_i),.req_wdata_i(256'd0),.req_wstrb_i(32'd0),
+        .req_write_i(1'b0),.req_read_mask_i(matrix_read_mask_i),.req_addr_i(matrix_read_addr_i),
+        .req_wdata_i({MATRIX_READ_DATA_W{1'b0}}),.req_wstrb_i({(MATRIX_READ_DATA_W/8){1'b0}}),
         .rsp_valid_o(matrix_read_rsp_valid_o),.rsp_ready_i(matrix_read_rsp_ready_i),
         .rsp_rdata_o(matrix_read_rsp_data_o),.rsp_status_o(matrix_read_rsp_status_o),.idle_o(matrix_read_idle),
-        .lane_req_valid_o(req_valid[MATRIX_BASE+:4]),.lane_req_ready_i(req_ready[MATRIX_BASE+:4]),
-        .lane_req_write_o(req_write[MATRIX_BASE+:4]),.lane_req_addr_o(req_addr[MATRIX_BASE*21+:84]),
-        .lane_req_wdata_o(req_wdata[MATRIX_BASE*64+:256]),.lane_req_wstrb_o(req_wstrb[MATRIX_BASE*8+:32]),
-        .lane_rsp_valid_i(rsp_valid[MATRIX_BASE+:4]),.lane_rsp_ready_o(rsp_ready[MATRIX_BASE+:4]),
-        .lane_rsp_rdata_i(rsp_rdata[MATRIX_BASE*64+:256]),.lane_rsp_status_i(rsp_status[MATRIX_BASE*3+:12]));
+        .lane_req_valid_o(req_valid[MATRIX_BASE+:MATRIX_LANES]),.lane_req_ready_i(req_ready[MATRIX_BASE+:MATRIX_LANES]),
+        .lane_req_write_o(req_write[MATRIX_BASE+:MATRIX_LANES]),.lane_req_addr_o(req_addr[MATRIX_BASE*21+:MATRIX_LANES*21]),
+        .lane_req_wdata_o(req_wdata[MATRIX_BASE*64+:MATRIX_READ_DATA_W]),.lane_req_wstrb_o(req_wstrb[MATRIX_BASE*8+:MATRIX_READ_DATA_W/8]),
+        .lane_rsp_valid_i(rsp_valid[MATRIX_BASE+:MATRIX_LANES]),.lane_rsp_ready_o(rsp_ready[MATRIX_BASE+:MATRIX_LANES]),
+        .lane_rsp_rdata_i(rsp_rdata[MATRIX_BASE*64+:MATRIX_READ_DATA_W]),.lane_rsp_status_i(rsp_status[MATRIX_BASE*3+:MATRIX_LANES*3]));
     end else begin:g_no_matrix_read
       assign matrix_read_ready_o=0;assign matrix_read_rsp_valid_o=0;assign matrix_read_rsp_data_o=0;
       assign matrix_read_rsp_status_o=0;assign matrix_read_idle=1;
@@ -248,7 +265,7 @@ module npu_l1_client_fabric #(
     if(COMPLEX_PARALLEL_READ_ENABLE)begin:g_complex_read
       npu_l1_wide_port #(.DATA_W(128),.L1_BYTES(L1_BYTES)) u_read(
         .clk_i,.reset_n,.req_valid_i(pv_read_valid_i),.req_ready_o(pv_read_ready_o),
-        .req_write_i(1'b0),.req_addr_i(pv_read_addr_i),.req_wdata_i(128'd0),.req_wstrb_i(16'd0),
+        .req_write_i(1'b0),.req_read_mask_i(2'b11),.req_addr_i(pv_read_addr_i),.req_wdata_i(128'd0),.req_wstrb_i(16'd0),
         .rsp_valid_o(pv_read_rsp_valid_o),.rsp_ready_i(pv_read_rsp_ready_i),
         .rsp_rdata_o(pv_read_rsp_data_o),.rsp_status_o(pv_read_rsp_status_o),.idle_o(pv_read_idle),
         .lane_req_valid_o(req_valid[COMPLEX_BASE+:2]),.lane_req_ready_i(req_ready[COMPLEX_BASE+:2]),
@@ -263,9 +280,14 @@ module npu_l1_client_fabric #(
 
     npu_l1buf #(
         .CLIENTS(CLIENTS), .L1_BYTES(L1_BYTES), .BANKS(L1_BANKS),
+        .NATIVE_READ_ENABLE(NATIVE_MATRIX_READ),.NATIVE_READ_DATA_W(MATRIX_READ_DATA_W),
         .PANEL_BC_64B_ALIGNED(MATRIX_W4A8_ONLY)
     ) u_l1buf (
         .clk_i, .reset_n,
+        .native_req_valid_i(NATIVE_MATRIX_READ && matrix_read_valid_i),.native_req_ready_o(native_read_ready),
+        .native_req_addr_i(matrix_read_addr_i),.native_req_mask_i(matrix_read_mask_i),
+        .native_rsp_valid_o(native_rsp_valid),.native_rsp_ready_i(matrix_read_rsp_ready_i),
+        .native_rsp_data_o(native_rsp_data),.native_rsp_status_o(native_rsp_status),
         .req_valid_i(req_valid), .req_ready_o(req_ready),
         .req_write_i(req_write), .req_addr_i(req_addr),
         .req_wdata_i(req_wdata), .req_wstrb_i(req_wstrb),

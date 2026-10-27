@@ -479,7 +479,7 @@ static int l1_test_parallel_banks_and_priority(void)
      * applies: Matrix operand read precedes DMA write data.
      */
     l1_test_reset_controller();
-    l1_test_put_word(0x080u, UINT64_C(0x1234));
+    l1_test_put_word((NPU_L1_CYCLE_BANKS * NPU_L1_CYCLE_WORD_BYTES), UINT64_C(0x1234));
     l1_test_inputs_default(&inputs);
     inputs.write[NPU_L1_WR_DMA].req_valid = 1u;
     inputs.write[NPU_L1_WR_DMA].req_addr = 0x000u;
@@ -492,7 +492,7 @@ static int l1_test_parallel_banks_and_priority(void)
     inputs.write[NPU_L1_WR_DMA].strb = 0xffu;
     inputs.write[NPU_L1_WR_DMA].last = 1u;
     inputs.read[NPU_L1_RD_ME_A].req_valid = 1u;
-    inputs.read[NPU_L1_RD_ME_A].req_addr = 0x080u;
+    inputs.read[NPU_L1_RD_ME_A].req_addr = (NPU_L1_CYCLE_BANKS * NPU_L1_CYCLE_WORD_BYTES);
     inputs.read[NPU_L1_RD_ME_A].req_tag = 0x55u;
     npu_l1_cycle_step(&l1_test_controller, &inputs, &outputs);
     L1_TEST_CHECK(outputs.read[NPU_L1_RD_ME_A].req_ready != 0u);

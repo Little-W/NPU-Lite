@@ -196,6 +196,7 @@ rtl_snapshot/top/interconnect/npu_l1_client_fabric.sv
 rtl_snapshot/top/npu_single_core_engines.sv
 
 # The synthesizable timing wrapper replaces the behavioral 1 MiB array.
+rtl_snapshot/memory/npu_l1_bank_read_port.sv
 npu_l1buf_timing_wrapper.sv
 rtl_snapshot/top/npu_single_core_top.sv
 

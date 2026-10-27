@@ -896,7 +896,7 @@ void npu_lsc_cycle_config_reference(npu_lsc_cycle_config_t *config)
     config->l1_config =
         (UINT64_C(2 * 1024 * 1024) <<
          NPU_LSC_L1_BYTES_SHIFT) |
-        (UINT64_C(16) << NPU_LSC_L1_BANKS_SHIFT) |
+        ((uint64_t)NPU_L1_CYCLE_BANKS << NPU_LSC_L1_BANKS_SHIFT) |
         ((uint64_t)NPU_L1_CYCLE_READ_LATENCY <<
          NPU_LSC_L1_READ_LATENCY_SHIFT);
     config->matrix_config =

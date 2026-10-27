@@ -4,6 +4,43 @@ VERILATOR ?= verilator
 BUILD_JOBS ?= 2
 SIM_CXX ?= clang++
 SIM_COMPILER ?= clang
+L1_READ_DATA_W ?= 4096
+L1_READ_BANKS ?= 64
+
+# 与实际1R1W bank联测；并发写入、窄读竞争、反压及持续宽读返回。
+.PHONY: l1-bandwidth-test l1-panel-wide-test
+l1-bandwidth-test:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) --binary --compiler $(SIM_COMPILER) --timing --assert -Wno-fatal \
+		-O3 -CFLAGS -O3 -j $(BUILD_JOBS) --threads 2 --output-split 12000 \
+		--top-module tb_l1_wide_bandwidth -GDATA_W=$(L1_READ_DATA_W) -GBANKS=$(L1_READ_BANKS) \
+		--Mdir $(OBJ_ROOT)/l1-bandwidth \
+		$(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
+		$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(CURDIR)/npu_l1_bank_read_port.sv $(CURDIR)/npu_l1buf.sv \
+		$(PROJECT_ROOT)/rtl/top/interconnect/npu_l1_wide_port.sv $(CURDIR)/tb_l1_wide_bandwidth.sv
+	$(OBJ_ROOT)/l1-bandwidth/Vtb_l1_wide_bandwidth
+
+# 原生宽口错误、mask、回绕、信用耗尽与响应次序。
+.PHONY: l1-native-order-test
+l1-native-order-test:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) --binary --timing --assert -Wno-fatal -O3 -CFLAGS -O3 \
+		-j $(BUILD_JOBS) --threads 2 --top-module tb_l1_native_read_order \
+		--Mdir $(OBJ_ROOT)/l1-native-order \
+		$(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
+		$(CURDIR)/npu_l1_bank_read_port.sv $(CURDIR)/npu_l1buf.sv $(CURDIR)/tb_l1_native_read_order.sv
+	$(OBJ_ROOT)/l1-native-order/Vtb_l1_native_read_order
+
+l1-panel-wide-test:
+	mkdir -p $(OBJ_ROOT)
+	@set -e; for banks in 4 8 16 32 64; do \
+		$(VERILATOR) --binary --timing --assert -Wno-fatal -O3 -CFLAGS -O3 \
+			-j $(BUILD_JOBS) --threads 2 --top-module tb_l1_panel_address -GBANKS=$$banks \
+			--Mdir $(OBJ_ROOT)/l1-panel-$$banks \
+			$(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
+			$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(CURDIR)/npu_l1buf.sv $(CURDIR)/tb_l1_panel_address.sv; \
+		$(OBJ_ROOT)/l1-panel-$$banks/Vtb_l1_panel_address; \
+	done
 DMA_WIDTH_SRCS := $(PROJECT_ROOT)/rtl/npu_rtl_pkg.sv \
 	$(PROJECT_ROOT)/rtl/common/npu_sync_sdp_ram.sv $(PROJECT_ROOT)/rtl/common/npu_sync_fifo.sv \
 	$(PROJECT_ROOT)/rtl/common/npu_axi_pair_arbiter.sv \
