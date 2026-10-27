@@ -1,0 +1,35 @@
+{
+  "schema": "transformer_npu.l1_fifo_read_select_probe.v1",
+  "host": "ua437-tcp-relay",
+  "directory": "/home/yusen/opt/npu_l1_fifo_probe_20261027",
+  "part": "xcvu13p-fhgb2104-2-i",
+  "period_ns": 5.0,
+  "uncertainty_ns": 0.2,
+  "width": 4099,
+  "depth": 8,
+  "register_storage": true,
+  "cut_ready": true,
+  "mode": "synthesis only; no integrated L1 timing claim",
+  "variants": {
+    "baseline": {
+      "resources": {
+        "luts": 8220,
+        "ffs": 32802,
+        "lutram": 0
+      },
+      "report_sha256": "cdddd3f5974ef40d81d8e50ceace9e5fcafdd3625b32b89806a198bb69094030",
+      "timing_report_sha256": "33f7205aaa6dbbf7179fbc512b2af3c3b1a37a7ffa2f51cf1ac1b5fc96032366"
+    },
+    "indexed": {
+      "resources": {
+        "luts": 8220,
+        "ffs": 32802,
+        "lutram": 0
+      },
+      "report_sha256": "ff8077391530348e5590bcc0c1be2325f21db459c5378f7084c6519bbd7f7b92",
+      "timing_report_sha256": "85db3fd670dd2e848d848184dce351b377517147c2ba2faf045a02bba11279e9"
+    }
+  },
+  "production_change_adopted": false,
+  "conclusion": "No LUT/FF improvement in isolated 4099x8 register FIFO; production RTL unchanged. Hierarchical integrated L1 counts differ and cannot be replaced by this standalone figure."
+}
