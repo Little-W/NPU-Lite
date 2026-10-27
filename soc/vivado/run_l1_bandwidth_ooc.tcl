@@ -22,6 +22,7 @@ set xdc [file join $out clock.xdc]
 set f [open $xdc w]
 puts $f "create_clock -name core_clk -period [dict get $cfg period_ns] \[get_ports clk_i\]"
 puts $f "set_clock_uncertainty [dict get $cfg uncertainty_ns] \[get_clocks core_clk\]"
+puts $f "set_property HD.CLK_SRC [npu_fpga_clock_source $part] \[get_ports clk_i\]"
 close $f
 read_xdc $xdc
 synth_design -top npu_l1_client_fabric -part $part -mode out_of_context -directive [dict get $cfg directive] \

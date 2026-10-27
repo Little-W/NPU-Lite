@@ -4,14 +4,14 @@ module npu_l1buf_bank #(
   parameter int unsigned ROWS = 8192,
   localparam int unsigned ROW_W = (ROWS <= 1) ? 1 : $clog2(ROWS)
 ) (
-  input logic clk_i,
-  input logic read_enable_i,
-  input logic [ROW_W-1:0] read_row_i,
+  input wire logic clk_i,
+  input wire logic read_enable_i,
+  input wire logic [ROW_W-1:0] read_row_i,
   output logic [63:0] rdata_o,
-  input logic write_enable_i,
-  input logic [ROW_W-1:0] write_row_i,
-  input logic [63:0] wdata_i,
-  input logic [7:0] wstrb_i
+  input wire logic write_enable_i,
+  input wire logic [ROW_W-1:0] write_row_i,
+  input wire logic [63:0] wdata_i,
+  input wire logic [7:0] wstrb_i
 );
   // One 64-bit 1R1W bank with explicit byte write enables. Keeping the
   // byte-enable conditions at the memory write port lets Vivado infer the
@@ -54,41 +54,41 @@ module npu_l1buf #(
   localparam int unsigned BANK_W   = (BANKS <= 1) ? 1 : $clog2(BANKS),
   localparam int unsigned ROW_W    = (ROWS <= 1) ? 1 : $clog2(ROWS)
 ) (
-  input  logic                    clk_i,
-  input  logic                    reset_n,
-  input logic native_req_valid_i, output logic native_req_ready_o,
-  input logic [20:0] native_req_addr_i,
-  input logic [NATIVE_READ_DATA_W/64-1:0] native_req_mask_i,
-  output logic native_rsp_valid_o, input logic native_rsp_ready_i,
+  input  wire logic                    clk_i,
+  input  wire logic                    reset_n,
+  input wire logic native_req_valid_i, output logic native_req_ready_o,
+  input wire logic [20:0] native_req_addr_i,
+  input wire logic [NATIVE_READ_DATA_W/64-1:0] native_req_mask_i,
+  output logic native_rsp_valid_o, input wire logic native_rsp_ready_i,
   output logic [NATIVE_READ_DATA_W-1:0] native_rsp_data_o,
   output logic [2:0] native_rsp_status_o,
 
-  input  logic [CLIENTS-1:0]      req_valid_i,
+  input  wire logic [CLIENTS-1:0]      req_valid_i,
   output logic [CLIENTS-1:0]      req_ready_o,
-  input  logic [CLIENTS-1:0]      req_write_i,
-  input  logic [CLIENTS*21-1:0]   req_addr_i,
-  input  logic [CLIENTS*64-1:0]   req_wdata_i,
-  input  logic [CLIENTS*8-1:0]    req_wstrb_i,
+  input  wire logic [CLIENTS-1:0]      req_write_i,
+  input  wire logic [CLIENTS*21-1:0]   req_addr_i,
+  input  wire logic [CLIENTS*64-1:0]   req_wdata_i,
+  input  wire logic [CLIENTS*8-1:0]    req_wstrb_i,
 
   output logic [CLIENTS-1:0]      rsp_valid_o,
-  input  logic [CLIENTS-1:0]      rsp_ready_i,
+  input  wire logic [CLIENTS-1:0]      rsp_ready_i,
   output logic [CLIENTS*64-1:0]   rsp_rdata_o,
   output logic [CLIENTS*3-1:0]    rsp_status_o,
 
-  input  logic                     panel_req_valid_i,
+  input  wire logic                     panel_req_valid_i,
   output logic                     panel_req_ready_o,
-  input  logic                     panel_req_write_i,
-  input  logic                     panel_req_b_only_i,
-  input  logic                     panel_req_compact_a_i,
-  input  logic [1:0]               panel_req_dtype_i,
-  input  logic [20:0]              panel_req_a_base_i,
-  input  logic [20:0]              panel_req_b_base_i,
-  input  logic [20:0]              panel_req_c_base_i,
-  input  logic [14:0]              panel_req_group_i,
-  input  logic [2:0]               panel_req_pair_i,
-  input  logic [16*64-1:0]         panel_req_wdata_i,
+  input  wire logic                     panel_req_write_i,
+  input  wire logic                     panel_req_b_only_i,
+  input  wire logic                     panel_req_compact_a_i,
+  input  wire logic [1:0]               panel_req_dtype_i,
+  input  wire logic [20:0]              panel_req_a_base_i,
+  input  wire logic [20:0]              panel_req_b_base_i,
+  input  wire logic [20:0]              panel_req_c_base_i,
+  input  wire logic [14:0]              panel_req_group_i,
+  input  wire logic [2:0]               panel_req_pair_i,
+  input  wire logic [16*64-1:0]         panel_req_wdata_i,
   output logic                     panel_rsp_valid_o,
-  input  logic                     panel_rsp_ready_i,
+  input  wire logic                     panel_rsp_ready_i,
   output logic [PANEL_LANES*64-1:0] panel_rsp_rdata_o,
   output logic [2:0]               panel_rsp_status_o,
 
@@ -723,14 +723,12 @@ module npu_l1buf #(
           read_eligible[client] = request_valid_q[client] && !request_write_q[client]
               && request_credit[client] && request_status[client] == NPU_L1_OK
               && request_bank_hit[client][bank]
-              && !native_grant[bank]
               && !panel_capture_read_stall
               && !(panel_request_execute && panel_bank_enable[bank] &&
                    (BANKS == 4 || !panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
           write_eligible[client] = request_valid_q[client] && request_write_q[client]
               && request_credit[client] && request_status[client] == NPU_L1_OK
               && request_bank_hit[client][bank]
-              && !(native_grant[bank] && native_client_same_row[client])
               && !(panel_request_execute && panel_bank_enable[bank] &&
                    (BANKS == 4 || panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
           read_tail[client] = read_eligible[client] && rr_read_mask_q[bank][client];
@@ -762,13 +760,22 @@ module npu_l1buf #(
               (|(normal_write_grant[bank] & request_same_row[reader]));
         normal_alias_conflict[bank] = |reader_conflicts;
       end
-      if (normal_alias_conflict[bank]) begin
+      // 普通口先独立选胜者；原生宽读的mask/row不进入轮转编码与同址判定链。
+      if (normal_alias_conflict[bank] && !native_grant[bank]) begin
         if (conflict_write_q[bank]) begin
           normal_bank_read[bank] = 1'b0;
           normal_read_grant[bank] = '0;
         end else begin
           normal_bank_write[bank] = 1'b0;
           normal_write_grant[bank] = '0;
+        end
+      end
+      // 宽口在最终提交边界覆盖读胜者；不同行的普通写仍可与它并行。
+      // 同址写本拍不提交，保留原请求等待下一次公平让拍，不重新选择另一写者。
+      if(native_grant[bank])begin
+        normal_bank_read[bank]=0;normal_read_grant[bank]='0;
+        if(|(normal_write_grant[bank] & native_client_same_row))begin
+          normal_bank_write[bank]=0;normal_write_grant[bank]='0;
         end
       end
     end
@@ -828,7 +835,7 @@ module npu_l1buf #(
             rr_write_mask_q[bank][client] <= normal_write_grant[bank][CLIENTS-1] ||
                 (|(normal_write_grant[bank] & ((CLIENTS'(1)<<client)-1'b1)));
         end
-        if (normal_alias_conflict[bank]) conflict_write_q[bank] <= !conflict_write_q[bank];
+        if (normal_alias_conflict[bank] && !native_grant[bank]) conflict_write_q[bank] <= !conflict_write_q[bank];
       end
     end
   end

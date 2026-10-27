@@ -6,16 +6,16 @@ module npu_l1_bank_read_port #(
   localparam int LANES=DATA_W/64, BANK_W=$clog2(BANKS),
   localparam int ROW_W=(L1_BYTES/(BANKS*8)<=1 ? 1 : $clog2(L1_BYTES/(BANKS*8))), SPLIT=(BANK_W+1)/2
 )(
-  input logic clk_i,reset_n,
-  input logic req_valid_i,output logic req_ready_o,
-  input logic [20:0] req_addr_i,input logic [LANES-1:0] req_mask_i,
-  output logic rsp_valid_o,input logic rsp_ready_i,
+  input wire logic clk_i,reset_n,
+  input wire logic req_valid_i,output logic req_ready_o,
+  input wire logic [20:0] req_addr_i,input wire logic [LANES-1:0] req_mask_i,
+  output logic rsp_valid_o,input wire logic rsp_ready_i,
   output logic [DATA_W-1:0] rsp_data_o,output logic [2:0] rsp_status_o,
-  output logic issue_valid_o,input logic issue_ready_i,
+  output logic issue_valid_o,input wire logic issue_ready_i,
   output logic [BANKS-1:0] bank_mask_o,
   output logic [BANK_W-1:0] bank_start_o,
   output logic [BANKS*ROW_W-1:0] bank_rows_o,
-  input logic [BANKS*64-1:0] bank_data_i,
+  input wire logic [BANKS*64-1:0] bank_data_i,
   output logic idle_o
 );
   import npu_rtl_pkg::*;

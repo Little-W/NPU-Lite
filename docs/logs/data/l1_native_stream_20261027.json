@@ -1,6 +1,6 @@
 {
   "schema": "transformer_npu.l1_native_read_evidence.v1",
-  "collected_at": "2026-10-27T18:02:25.790110",
+  "collected_at": "2026-10-27T19:12:13.545589",
   "host": "ua437-tcp-relay",
   "geometry": {
     "l1_bytes": 2097152,
@@ -574,6 +574,16 @@
       "log": "/home/yusen/opt/npu_l1_native_20261027/soc_lint_guarded.log",
       "log_sha256": "14e96c0394e08993f95afff4d54871c308d30010d9054438b07821f623631834"
     },
+    "postgrant_memory": {
+      "exit_code": 0,
+      "log": "/home/yusen/opt/npu_l1_native_20261027/postgrant_memory.log",
+      "log_sha256": "f718934e29400b1ff6af0a0e7c7da2ff63aeb8a20b9f0a3ff6bf57bd0dc1a696"
+    },
+    "postgrant_group": {
+      "exit_code": 0,
+      "log": "/home/yusen/opt/npu_l1_native_20261027/postgrant_group.log",
+      "log_sha256": "080fcce408d2e3865b4749be04e21ecdc454c76209c7fee3083ec2cc9d6245ad"
+    },
     "cmodel_l1_64": {
       "pass_marker": true,
       "note": "geometry/function test; not the native wide RTL cycle contract"
@@ -583,14 +593,59 @@
     "ooc_corrected": {
       "directory": "/home/yusen/opt/npu_l1_native_20261027/ooc_corrected",
       "source_manifest": "part=xcvu13p-fhgb2104-2-i clock=5.000000 banks=64 L1=2097152 Matrix=4096 DMA=256 PV=128 mode=impl\n85a9504b3595cef1a4c2521b137be6a8729884f08074b2164c53c17643ffe690  /media/proj_tmp/Transformer_NPU/rtl/npu_rtl_pkg.sv\n10eeaeb006e800a1b2ecfa909fa743c486800eaf603454568513f347a9abe1a5  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv\n740c6c0ea342d1d3da9553ab1786fe4ced85e6c506c7ae532e05631d708b7048  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_fifo.sv\n7bc45cc311b0f5dd14af6a4af3170ac28fa33d060e8c908fa7595bc2f71866f6  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1_bank_read_port.sv\nd75df328cf52f6af9d586d6b7091b59615914c31850e25ef9103198d271723e9  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1buf.sv\nde7b14fa035e56253ee4bc9a4eaec4fcf3cbd973d9d895f9776f9e6603c742c4  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_wide_port.sv\naab9fe622eef44dd4ea91273344ac916e508cff9d6bf2590a379f73f80bea470  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_client_fabric.sv\n",
-      "synthesized": false,
-      "routed": false
+      "synthesized": true,
+      "routed": false,
+      "synth_resources": {
+        "luts": 141029,
+        "logic_luts": 140196,
+        "lutrams": 0,
+        "srls": 833,
+        "ffs": 103321,
+        "ramb36": 512,
+        "ramb18": 0
+      },
+      "synth_timing": {
+        "setup_worst_ns": -12.069,
+        "setup_tns_ns": -102658.305,
+        "setup_failing_endpoints": 10430,
+        "hold_worst_ns": -0.154,
+        "hold_tns_ns": -6791.543,
+        "hold_failing_endpoints": 77855,
+        "note": "synthesis estimates, not routed sign-off"
+      },
+      "implementation_summary": null
     },
     "ooc_shared": {
       "directory": "/home/yusen/opt/npu_l1_native_20261027/ooc_shared",
       "source_manifest": "part=xcvu13p-fhgb2104-2-i clock=5.000000 banks=64 L1=2097152 Matrix=4096 DMA=256 PV=128 mode=impl\n85a9504b3595cef1a4c2521b137be6a8729884f08074b2164c53c17643ffe690  /media/proj_tmp/Transformer_NPU/rtl/npu_rtl_pkg.sv\n10eeaeb006e800a1b2ecfa909fa743c486800eaf603454568513f347a9abe1a5  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv\n740c6c0ea342d1d3da9553ab1786fe4ced85e6c506c7ae532e05631d708b7048  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_fifo.sv\ndf78c08e9cf199f9d5eebc2f3ec4bf48831316d4512d429112f2467d80a4451e  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1_bank_read_port.sv\nf724725f1e9a1fa278c7314da846c6271a8286455df289b4c830248bf0df6459  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1buf.sv\nde7b14fa035e56253ee4bc9a4eaec4fcf3cbd973d9d895f9776f9e6603c742c4  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_wide_port.sv\naab9fe622eef44dd4ea91273344ac916e508cff9d6bf2590a379f73f80bea470  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_client_fabric.sv\n",
+      "synthesized": true,
+      "routed": false,
+      "synth_resources": {
+        "luts": 139413,
+        "logic_luts": 138570,
+        "lutrams": 0,
+        "srls": 843,
+        "ffs": 103489,
+        "ramb36": 512,
+        "ramb18": 0
+      },
+      "synth_timing": {
+        "setup_worst_ns": -3.692,
+        "setup_tns_ns": -19072.115,
+        "setup_failing_endpoints": 9945,
+        "hold_worst_ns": -0.154,
+        "hold_tns_ns": -6744.652,
+        "hold_failing_endpoints": 77590,
+        "note": "synthesis estimates, not routed sign-off"
+      },
+      "implementation_summary": null
+    },
+    "ooc_postgrant_fixed": {
+      "directory": "/home/yusen/opt/npu_l1_native_20261027/ooc_postgrant_fixed",
+      "source_manifest": "part=xcvu13p-fhgb2104-2-i clock=5.000000 banks=64 L1=2097152 Matrix=4096 DMA=256 PV=128 mode=impl\n85a9504b3595cef1a4c2521b137be6a8729884f08074b2164c53c17643ffe690  /media/proj_tmp/Transformer_NPU/rtl/npu_rtl_pkg.sv\n10eeaeb006e800a1b2ecfa909fa743c486800eaf603454568513f347a9abe1a5  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_sdp_ram.sv\n740c6c0ea342d1d3da9553ab1786fe4ced85e6c506c7ae532e05631d708b7048  /media/proj_tmp/Transformer_NPU/rtl/common/npu_sync_fifo.sv\n6f84a885cbfcd5a642a8e488a41c5302f780919dccbbf3b4aadf6da3ffbfec91  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1_bank_read_port.sv\n5c8db34d73847f31d66189cf6339d667a7bc5039f533d272822f43c5f747dd4e  /media/proj_tmp/Transformer_NPU/rtl/memory/npu_l1buf.sv\nde7b14fa035e56253ee4bc9a4eaec4fcf3cbd973d9d895f9776f9e6603c742c4  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_wide_port.sv\naab9fe622eef44dd4ea91273344ac916e508cff9d6bf2590a379f73f80bea470  /media/proj_tmp/Transformer_NPU/rtl/top/interconnect/npu_l1_client_fabric.sv\n",
       "synthesized": false,
-      "routed": false
+      "routed": false,
+      "implementation_summary": null
     }
   },
   "baseline": {
