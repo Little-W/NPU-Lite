@@ -83,6 +83,7 @@ if {$synth_directive ni $valid_synth_directives} {
 }
 
 set repo_root [file normalize [file join [file dirname [info script]] ../..]]
+source [file join $repo_root rtl/syn/vivado_100mhz/npu_ooc_memory_classify.tcl]
 file mkdir $build_dir
 set_param general.maxThreads $jobs
 set_msg_config -id {Timing 38-242} -new_severity ERROR
@@ -136,17 +137,23 @@ proc write_memory_primitive_report {report_path} {
     REF_NAME =~ RAM128* || REF_NAME =~ RAM256*
   }]
   set l1_memory_ff [get_memory_cells "*u_l1buf/*memory_q*" {REF_NAME =~ FD*}]
+  set memory_ff_classes [npu_ooc_classify_l1_memory_ff $l1_memory_ff]
+  set l1_memory_ff [dict get $memory_ff_classes storage]
+  set l1_bram_selector_ff [dict get $memory_ff_classes selectors]
   set fd [open $report_path w]
   foreach {name cells} [list \
     all_ramb36 $all_ramb36 all_ramb18 $all_ramb18 all_lutram $all_lutram \
     l1_ramb36 $l1_ramb36 l1_ramb18 $l1_ramb18 \
-    l1_lutram $l1_lutram l1_memory_ff $l1_memory_ff] {
+    l1_lutram $l1_lutram l1_memory_ff $l1_memory_ff \
+    l1_bram_selector_ff $l1_bram_selector_ff] {
     puts $fd "${name}_primitive_count=[llength $cells]"
     puts $fd "\[$name\]"
     foreach cell $cells {
       puts $fd "$cell ref_name=[get_property REF_NAME $cell]"
     }
   }
+  puts $fd "\[l1_bram_selector_proof\]"
+  foreach proof [dict get $memory_ff_classes proof] { puts $fd $proof }
   close $fd
 }
 
@@ -159,6 +166,9 @@ proc assert_l1_bram_mapping {l1_bytes} {
     REF_NAME =~ RAM128* || REF_NAME =~ RAM256*
   }]
   set l1_memory_ff [get_memory_cells "*u_l1buf/*memory_q*" {REF_NAME =~ FD*}]
+  # RAM读地址选择寄存器不是数据阵列；仅排除名称及D端来源均获证明的选择FF。
+  set memory_ff_classes [npu_ooc_classify_l1_memory_ff $l1_memory_ff]
+  set l1_memory_ff [dict get $memory_ff_classes storage]
   set n36 [llength $l1_ramb36]
   set n18 [llength $l1_ramb18]
   set nlut [llength $l1_lutram]
