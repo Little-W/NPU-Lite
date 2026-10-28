@@ -16,6 +16,9 @@ if {$argc >= 6} { set physical_pe_count [lindex $argv 5] }
 set implement [expr {$argc==7}]
 if {$implement && [lindex $argv 6] ne "impl"} {error "seventh argument must be impl"}
 set registered_context [expr {[info exists ::env(NPU_MATRIX_REGISTERED_CONTEXT)] && $::env(NPU_MATRIX_REGISTERED_CONTEXT) eq "1"}]
+set use_mmcm [expr {[info exists ::env(NPU_OOC_USE_MMCM)] && $::env(NPU_OOC_USE_MMCM) eq "1"}]
+set fast_width [expr {[info exists ::env(NPU_MATRIX_FAST_L1_DATA_W)] ? $::env(NPU_MATRIX_FAST_L1_DATA_W) : 256}]
+if {$fast_width ni {64 128 256 512 1024 2048 4096}} {error "unsupported Matrix L1 width"}
 set physical_parent [expr {$registered_context && $implement}]
 set root [file normalize [file join [file dirname [info script]] ../..]]
 source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
@@ -24,6 +27,7 @@ set part_name [dict get $ooc_config part]
 npu_fpga_require_part $part_name
 set period_ns [dict get $ooc_config period_ns]
 set uncertainty_ns [dict get $ooc_config uncertainty_ns]
+if {$use_mmcm && (!$physical_parent || abs($period_ns-5.0)>1e-6)} {error "MMCM context requires registered parent and 5ns clock"}
 set synth_directive [dict get $ooc_config directive]
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
@@ -119,7 +123,7 @@ set sources [list \
   $root/rtl/engines/context/npu_mv_bypass_cache.sv \
   $root/rtl/engines/context/npu_mv_memory_path.sv \
   $root/rtl/engines/context/npu_matrix_vector_engine.sv]
-if {$registered_context} {lappend sources $root/soc/vivado/npu_matrix_vector_timing_context.sv}
+if {$registered_context} {lappend sources $root/rtl/syn/contexts/npu_ooc_clock_context.sv $root/soc/vivado/npu_matrix_vector_timing_context.sv}
 foreach source $sources {
   if {![file exists $source]} { error "missing source $source" }
 }
@@ -131,7 +135,7 @@ puts $source_manifest [exec sha256sum {*}$sources]
 close $source_manifest
 set config_manifest [open [file join $build_dir configuration.txt] w]
 puts $config_manifest "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns directive=$synth_directive"
-puts $config_manifest "scalar=$scalar_enable vector=$vector_enable w4a8_only=$w4a8_only physical_pes=$physical_pe_count threads=$jobs implement=$implement registered_parent_context=$registered_context"
+puts $config_manifest "scalar=$scalar_enable vector=$vector_enable w4a8_only=$w4a8_only physical_pes=$physical_pe_count threads=$jobs implement=$implement registered_parent_context=$registered_context use_mmcm=$use_mmcm fast_l1_data_w=$fast_width"
 close $config_manifest
 
 create_project -in_memory -part $part_name
@@ -144,6 +148,7 @@ puts $clock_file [format {create_clock -name core_clk -period %s [get_ports clk_
 puts $clock_file [format {set_clock_uncertainty %s [get_clocks core_clk]} $uncertainty_ns]
 if {$physical_parent} {
   # 根reset在核验壳中作为同步数据采样；保持1ns预算，不添加reset false path。
+  puts $clock_file {set_property IOSTANDARD LVCMOS18 [get_ports]}
   puts $clock_file {set_input_delay 1.000 -clock core_clk [get_ports reset_n]}
   puts $clock_file {set_output_delay 1.000 -clock core_clk [all_outputs]}
 }
@@ -152,7 +157,11 @@ read_xdc $clock_xdc
 set top [expr {$registered_context ? "npu_matrix_vector_timing_context" : "npu_matrix_vector_engine"}]
 set synth_args [list -top $top -part $part_name -flatten_hierarchy rebuilt -directive $synth_directive   -generic SCALAR_ENABLE=$scalar_enable -generic VECTOR_ENABLE=$vector_enable   -generic PHYSICAL_PE_COUNT=$physical_pe_count -generic MATRIX_W4A8_ONLY=$w4a8_only]
 if {!$physical_parent} {lappend synth_args -mode out_of_context}
+lappend synth_args -generic FAST_L1_DATA_W=$fast_width
+if {$registered_context} {lappend synth_args -generic USE_MMCM=$use_mmcm}
 eval synth_design $synth_args
+set_clock_uncertainty $uncertainty_ns [get_clocks]
+report_clocks -file $build_dir/clocks.rpt
 opt_design
 report_utilization -hierarchical -file $build_dir/utilization_hier.rpt
 report_utilization -file $build_dir/utilization.rpt
@@ -194,7 +203,7 @@ if {$implement} {
   if {[catch {npu_ooc_assert_timing $metrics} reason]} {set status FAIL}
   if {[dict get $route_metrics errors]!=0 || [dict get $route_metrics explicit_gaps]!=0} {set status FAIL;append reason " route=$route_metrics"}
   set fd [open $build_dir/implementation_summary.txt w]
-  puts $fd "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns region=$region physical_pes=$physical_pe_count registered_parent_context=$registered_context"
+  puts $fd "part=$part_name clock_ns=$period_ns uncertainty_ns=$uncertainty_ns region=$region physical_pes=$physical_pe_count registered_parent_context=$registered_context use_mmcm=$use_mmcm fast_l1_data_w=$fast_width"
   puts $fd "metrics=$metrics route=$route_metrics status=$status reason=$reason";close $fd
   puts "MATRIX_PHYSICAL status=$status metrics=$metrics route=$route_metrics"
   if {$status ne "PASS"} {exit 2}

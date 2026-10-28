@@ -2,6 +2,7 @@
 // 不是协议仿真器，不进入SoC生产文件表；不允许凭此替代完整SoC时序验收。
 module npu_complex_timing_context #(
   parameter int ONLINE_LANES=4,
+  parameter bit USE_MMCM=0,
   parameter bit NATIVE_FMA_FAST_PATH=1'b1,
   parameter bit ENABLE_GENERIC_SUM_STREAMS=1,
   parameter bit ENABLE_GENERIC_SOFTMAX_STAT=1,
@@ -11,6 +12,12 @@ module npu_complex_timing_context #(
   parameter bit ENABLE_MIXED_FMA_STREAM=1,
   parameter int unsigned RMS_A8_CACHE_DEPTH=2048
 )(input logic clk_i,reset_n,output logic [63:0] activity_o);
+  wire core_clk,clock_locked;
+  if(USE_MMCM)begin:g_mmcm
+    npu_ooc_clock_context u_clock(.clk_i,.reset_n,.clk_o(core_clk),.locked_o(clock_locked));
+  end else begin:g_direct_clock
+    assign core_clk=clk_i;assign clock_locked=1'b1;
+  end
   typedef struct packed {
     logic pv_read_ready,pv_read_rsp_valid;
     logic [127:0] pv_read_rsp_data;logic [2:0] pv_read_rsp_status;
@@ -51,8 +58,8 @@ module npu_complex_timing_context #(
   // 仅核验壳：根reset作为同步数据采样，核复位由同域FF发出。
   // 核内异步复位的recovery/removal仍受约束，不把reset伪装成BUFG时钟。
   (* ASYNC_REG="TRUE" *) logic [1:0] reset_release_q=0;
-  always_ff @(posedge clk_i)
-    reset_release_q<=!reset_n ? 2'b00 : {reset_release_q[0],1'b1};
+  always_ff @(posedge core_clk)
+    reset_release_q<=(!reset_n || !clock_locked) ? 2'b00 : {reset_release_q[0],1'b1};
   stimulus_t i;
   response_t o;
   logic [63:0] digest,activity_q;
@@ -60,10 +67,10 @@ module npu_complex_timing_context #(
   // 此壳不参与生产接口，新增一拍仅改变核验签名的观察延迟，不掩蔽核内路径。
   (* IOB="TRUE" *) logic [63:0] output_q;
   assign activity_o=output_q;
-  always_ff @(posedge clk_i)output_q<=activity_q;
+  always_ff @(posedge core_clk)output_q<=activity_q;
   wire [OUTPUT_BITS-1:0] result_bits=o;
   assign i=stimulus_t'(input_q);
-  always_ff @(posedge clk_i) begin
+  always_ff @(posedge core_clk) begin
     if(!reset_release_q[1])begin input_q<='0;seed_q<=64'h13579bdf2468ace1;activity_q<=0;end
     else begin
       seed_q<={seed_q[62:0],seed_q[63]^seed_q[62]^seed_q[60]^seed_q[59]};
@@ -91,7 +98,7 @@ module npu_complex_timing_context #(
     .pv_read_valid_o(o.pv_read_valid),.pv_read_ready_i(i.pv_read_ready),.pv_read_addr_o(o.pv_read_addr),
     .pv_read_rsp_valid_i(i.pv_read_rsp_valid),.pv_read_rsp_ready_o(o.pv_read_rsp_ready),
     .pv_read_rsp_data_i(i.pv_read_rsp_data),.pv_read_rsp_status_i(i.pv_read_rsp_status),
-    .clk_i,.reset_n(reset_release_q[1]),.external_write_hazard_i(i.external_write_hazard),
+    .clk_i(core_clk),.reset_n(reset_release_q[1]),.external_write_hazard_i(i.external_write_hazard),
     .write_intent_o(o.write_intent),.write_intent_addr_o(o.write_intent_addr),
     .task_valid_i(i.task_valid),.task_ready_o(o.task_ready),.opcode_i(i.opcode),
     .command_id_i(i.command_id),.desc_i(i.desc),.done_valid_o(o.done_valid),

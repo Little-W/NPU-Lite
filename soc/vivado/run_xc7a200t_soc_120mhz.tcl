@@ -266,7 +266,16 @@ set sources {}
 set visited [dict create]
 collect_filelist [file join $repo_root soc/rtl/filelists/integration_rtl.f] incdirs sources visited
 set incdirs [lsort -unique $incdirs]
-set sources [lsort -unique $sources]
+# SV package必须先于使用该类型的模块读取；只去重，不按文件名重排规范源表。
+set ordered_sources {}
+set seen_sources [dict create]
+foreach source $sources {
+  if {![dict exists $seen_sources $source]} {
+    dict set seen_sources $source 1
+    lappend ordered_sources $source
+  }
+}
+set sources $ordered_sources
 foreach f $sources {
   if {![file exists $f]} { error "filelist source does not exist: $f" }
 }

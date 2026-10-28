@@ -2,6 +2,8 @@
 module npu_matrix_vector_timing_context #(
 
   parameter int unsigned PHYSICAL_PE_COUNT = 16,
+  parameter int unsigned FAST_L1_DATA_W=256,
+  parameter bit USE_MMCM=0,
   parameter int unsigned RESPONSE_TAG_DEPTH = 2,
   parameter int unsigned L1_PORTS = 2,
   parameter int unsigned BYPASS_ENTRIES = 8,
@@ -20,9 +22,15 @@ module npu_matrix_vector_timing_context #(
   localparam int unsigned BYPASS_COUNT_W =
     (BYPASS_ENTRIES <= 1) ? 1 : $clog2(BYPASS_ENTRIES + 1)
 ) (input logic clk_i,reset_n,output logic [63:0] activity_o);
+  wire core_clk,clock_locked;
+  if(USE_MMCM)begin:g_mmcm
+    npu_ooc_clock_context u_clock(.clk_i,.reset_n,.clk_o(core_clk),.locked_o(clock_locked));
+  end else begin:g_direct_clock
+    assign core_clk=clk_i;assign clock_locked=1'b1;
+  end
   typedef struct packed {
     logic fast_l1_req_ready_i,fast_l1_rsp_valid_i;
-    logic [255:0] fast_l1_rsp_data_i;logic [2:0] fast_l1_rsp_status_i;
+    logic [FAST_L1_DATA_W-1:0] fast_l1_rsp_data_i;logic [2:0] fast_l1_rsp_status_i;
     logic matrix_task_valid_i;
     logic [7:0] matrix_opcode_i;
     logic [11:0] matrix_command_id_i;
@@ -52,6 +60,7 @@ module npu_matrix_vector_timing_context #(
   } stimulus_t;
   typedef struct packed {
     logic fast_l1_req_valid_o,fast_l1_rsp_ready_o;logic [20:0] fast_l1_req_addr_o;
+    logic [FAST_L1_DATA_W/64-1:0] fast_l1_req_mask_o;
     logic matrix_task_ready_o;
     logic matrix_done_valid_o;
     logic [11:0] matrix_done_command_id_o;
@@ -104,14 +113,14 @@ module npu_matrix_vector_timing_context #(
   // IO观察寄存与内部反馈分离，输出多一拍只改变核验签名，不改变生产协议。
   (* IOB="TRUE" *) logic [63:0] output_q;
   assign activity_o=output_q;
-  always_ff @(posedge clk_i)output_q<=activity_q;
+  always_ff @(posedge core_clk)output_q<=activity_q;
   (* ASYNC_REG="TRUE" *) logic [1:0] reset_release_q=0;
   stimulus_t stimulus;
   response_t response;
   wire [OUTPUT_BITS-1:0] result_bits=response;
   assign stimulus=stimulus_t'(input_q);
-  always_ff @(posedge clk_i)reset_release_q<=!reset_n ? 2'b00 : {reset_release_q[0],1'b1};
-  always_ff @(posedge clk_i)begin
+  always_ff @(posedge core_clk)reset_release_q<=(!reset_n || !clock_locked) ? 2'b00 : {reset_release_q[0],1'b1};
+  always_ff @(posedge core_clk)begin
     if(!reset_release_q[1])begin input_q<='0;seed_q<=64'h13579bdf2468ace1;activity_q<=0;end
     else begin
       seed_q<={seed_q[62:0],seed_q[63]^seed_q[62]^seed_q[60]^seed_q[59]};
@@ -124,7 +133,7 @@ module npu_matrix_vector_timing_context #(
     for(integer b=0;b<OUTPUT_BITS;b++)digest[b%64]^=result_bits[b];
   end
   (* dont_touch="true" *) npu_matrix_vector_engine #(
-    .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
+    .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),.FAST_L1_DATA_W(FAST_L1_DATA_W),
     .RESPONSE_TAG_DEPTH(RESPONSE_TAG_DEPTH),
     .L1_PORTS(L1_PORTS),
     .BYPASS_ENTRIES(BYPASS_ENTRIES),
@@ -137,10 +146,10 @@ module npu_matrix_vector_timing_context #(
     .MATRIX_MQR1_REQUANT_ENABLE(MATRIX_MQR1_REQUANT_ENABLE)
   ) u_matrix_vector (
     .fast_l1_req_valid_o(response.fast_l1_req_valid_o),.fast_l1_req_ready_i(stimulus.fast_l1_req_ready_i),
-    .fast_l1_req_addr_o(response.fast_l1_req_addr_o),.fast_l1_rsp_valid_i(stimulus.fast_l1_rsp_valid_i),
+    .fast_l1_req_addr_o(response.fast_l1_req_addr_o),.fast_l1_req_mask_o(response.fast_l1_req_mask_o),.fast_l1_rsp_valid_i(stimulus.fast_l1_rsp_valid_i),
     .fast_l1_rsp_ready_o(response.fast_l1_rsp_ready_o),.fast_l1_rsp_data_i(stimulus.fast_l1_rsp_data_i),
     .fast_l1_rsp_status_i(stimulus.fast_l1_rsp_status_i),
-    .clk_i,
+    .clk_i(core_clk),
     .reset_n(reset_release_q[1]),
     .matrix_task_valid_i(stimulus.matrix_task_valid_i),
     .matrix_task_ready_o(response.matrix_task_ready_o),

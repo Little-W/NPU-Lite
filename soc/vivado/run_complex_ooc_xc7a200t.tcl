@@ -17,6 +17,7 @@ set registered_context [expr {[info exists ::env(NPU_COMPLEX_REGISTERED_CONTEXT)
   $::env(NPU_COMPLEX_REGISTERED_CONTEXT) eq "1"}]
 # 寄存父上下文做完整物理核验：保留真实IBUF/BUFG/OBUF，避免OOC虚拟时钟网
 # 本身留下无法完整布线的缺口。裸核仍使用OOC，不混用二者的面积/时序报告。
+set use_mmcm [expr {[info exists ::env(NPU_OOC_USE_MMCM)] && $::env(NPU_OOC_USE_MMCM) eq "1"}]
 set physical_parent [expr {$registered_context && $implement}]
 set root [file normalize [file join [file dirname [info script]] ../..]]
 source [file join $root rtl/syn/vivado_100mhz/npu_ooc_config.tcl]
@@ -25,6 +26,7 @@ set part_name [dict get $ooc_config part]
 npu_fpga_require_part $part_name
 set period_ns [dict get $ooc_config period_ns]
 set uncertainty_ns [dict get $ooc_config uncertainty_ns]
+if {$use_mmcm && (!$physical_parent || abs($period_ns-5.0)>1e-6)} {error "MMCM context requires physical registered parent and 5ns clock"}
 set synth_directive [dict get $ooc_config directive]
 if {![string is integer -strict $jobs] || $jobs < 1} {
   error "JOBS must be a positive integer"
@@ -133,7 +135,7 @@ set sources [list \
   $root/rtl/engines/complex/memory/npu_complex_l1_fabric.sv \
   $root/rtl/engines/complex/npu_complex_engine.sv]
 if {$registered_context} {
-  lappend sources $root/soc/vivado/npu_complex_timing_context.sv
+  lappend sources $root/rtl/syn/contexts/npu_ooc_clock_context.sv $root/soc/vivado/npu_complex_timing_context.sv
 }
 foreach source $sources {
   if {![file exists $source]} { error "missing source $source" }
@@ -150,7 +152,7 @@ puts $config "online_lanes=$online_lanes"
 puts $config "native_fma_fast_path=$native_fma_fast_path"
 puts $config "implementation=$implement"
 puts $config "registered_parent_context=$registered_context"
-puts $config "physical_parent_io_clock=$physical_parent"
+puts $config "physical_parent_io_clock=$physical_parent use_mmcm=$use_mmcm"
 close $config
 
 create_project -in_memory -part $part_name
@@ -221,9 +223,12 @@ if {$profile eq "fpga_compact"} {
   lappend synth_args -generic ENABLE_QWEN_NORM_ONLY_CONTROLLER=1
   lappend synth_args -generic RMS_A8_CACHE_DEPTH=2048
 }
+if {$registered_context} {lappend synth_args -generic USE_MMCM=$use_mmcm}
 lappend synth_args -generic ONLINE_LANES=$online_lanes
 lappend synth_args -generic NATIVE_FMA_FAST_PATH=$native_fma_fast_path
 eval synth_design $synth_args
+set_clock_uncertainty $uncertainty_ns [get_clocks]
+report_clocks -file $build_dir/clocks.rpt
 opt_design
 report_utilization -hierarchical -file $build_dir/utilization_hier.rpt
 report_utilization -file $build_dir/utilization.rpt
@@ -263,7 +268,7 @@ if {$implement} {
   if {$registered_context} {
     # 同时保留完整IO门禁和核内路径报告；核内报告包含复位recovery/removal，
     # 仅用于定位短板，不以核内通过替代下面的全局setup/hold验收。
-    set core_regs [all_registers -clock core_clk]
+    set core_regs [get_cells -hierarchical -filter {IS_SEQUENTIAL == 1 && NAME =~ u_complex/*}]
     report_timing -from $core_regs -to $core_regs -max_paths 20 \
       -file $build_dir/core_paths_post_route.rpt
     set core_metrics [dict create]
@@ -303,7 +308,7 @@ if {$implement} {
     append reason " routing_errors=$route_errors explicit_gaps=$route_gaps"
   }
   set fd [open $build_dir/implementation_summary.txt w]
-  puts $fd "part=$part_name clock_ns=$period_ns profile=$profile region=$region port_context=$port_context registered_parent_context=$registered_context physical_parent_io_clock=$physical_parent"
+  puts $fd "part=$part_name clock_ns=$period_ns profile=$profile region=$region port_context=$port_context registered_parent_context=$registered_context physical_parent_io_clock=$physical_parent use_mmcm=$use_mmcm"
   puts $fd "metrics=$metrics timing_check=$status reason=$reason"
   puts $fd "routing_errors=$route_errors explicit_gaps=$route_gaps"
   close $fd

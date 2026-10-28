@@ -194,3 +194,28 @@ Complex 的 `NPU_COMPLEX_REGISTERED_CONTEXT=1` 配合 `impl` 使用寄存器父�
 不增加核内 false path。完整通用核仍保留，不能用裁剪算子换取通过。它用于检查
 真实时钟上下文下的核内 setup/hold 和布线，不提供板卡引脚分配，不能代替完整
 SoC 的布线、板级 IO 和部署验收。
+
+
+## 200 MHz 寄存上下文核验
+
+VU13P 的物理核验保持 5 ns、0.2 ns uncertainty 和原有接口预算。
+`NPU_OOC_USE_MMCM=1` 仅用于 200 MHz 的真实 MMCM/BUFG 反馈上下文，
+输入和输出同频，不能通过虚假时钟延迟或忽略输出路径代替实现。
+完整模块的 setup、hold、负裕量总和、违例终点及 routing errors/gaps 均须通过。
+单逻辑字 FMA 通过不能替代完整 Complex/Matrix、L1 或整 SoC 的通过。
+
+显式选择配置：
+
+- Complex：`NPU_COMPLEX_REGISTERED_CONTEXT=1 NPU_COMPLEX_ONLINE_LANES=8`。
+- Matrix：`NPU_MATRIX_REGISTERED_CONTEXT=1 NPU_MATRIX_FAST_L1_DATA_W=4096`，
+  Tcl 参数选择 128 PE；父上下文观察实际 mask 和全部宽数据。
+- L1：`NPU_L1_REGISTERED_CONTEXT=1`，脚本为 2 MiB、64 banks、4096-bit Matrix 读口。
+- `NPU_OOC_SLR=SLR0` 限制核的物理区域；时钟与 IO 保持器件合法位置。
+
+每个 Vivado 任务使用独立工作目录，`-source` 使用工程脚本的绝对路径；例如工作目录
+可放 `/dev/shm`，报告和 checkpoint 放容量足够的持久目录。Vivado 的 `.Xil` 随工作目录
+生成，不能仅把报告放到另一分区就认为中间文件也已迁移。启动前核对实际工作分区空间，
+只清理由已退出 PID 留下的缓存，保留模型、源码、DCP 和报告。
+
+源码通过 SHA-256 清单核对，不能用远端 Git HEAD 或预期参数代替实际编译版本。
+实际结果单独记录于 [时序收敛日志](../../docs/logs/200MHz时序收敛_20261028.md)。
