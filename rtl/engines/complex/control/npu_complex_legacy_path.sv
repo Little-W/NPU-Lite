@@ -164,6 +164,15 @@ module npu_complex_legacy_path #(
   generate
   if (ENABLE_LEGACY_SLOW_CONTROLLER ||
       ENABLE_QWEN_NORM_ONLY_CONTROLLER) begin : g_slow_controller
+  logic ctl_math_response_valid,ctl_math_response_ready;
+  logic [31:0] ctl_math_response_result;
+  // 响应先进入标准FIFO，截断recipe结果→控制器clip/模式选择→下一请求的长组合路径。
+  // clear只丢弃旧任务；数据不复位，valid/ready保护响应与顺序。
+  npu_sync_fifo #(.WIDTH(32),.DEPTH(2),.CUT_READY(1'b1)) u_slow_math_response_fifo (
+    .clk_i,.reset_n,.clear_i(slow_task_start),
+    .s_valid_i(math_rsp_valid),.s_ready_o(math_rsp_ready),.s_data_i(math_rsp_result),
+    .m_valid_o(ctl_math_response_valid),.m_ready_i(ctl_math_response_ready),
+    .m_data_o(ctl_math_response_result),.empty_after_o());
   npu_complex_controller #(
     .INPUT_STABLE_FOR_TASK(1'b1),
     .ENABLE_GENERIC_SOFTMAX_STAT(ENABLE_GENERIC_SOFTMAX_STAT),
@@ -205,9 +214,9 @@ module npu_complex_legacy_path #(
     .math_operation_o(ctl_math_operation),
     .math_operand0_o(ctl_math_operand0),
     .math_operand1_o(ctl_math_operand1),
-    .math_rsp_valid_i(math_rsp_valid),
-    .math_rsp_ready_o(math_rsp_ready),
-    .math_rsp_result_i(math_rsp_result),
+    .math_rsp_valid_i(ctl_math_response_valid),
+    .math_rsp_ready_o(ctl_math_response_ready),
+    .math_rsp_result_i(ctl_math_response_result),
     .rope_req_valid_o(rope_req_valid),
     .rope_req_ready_i(rope_req_ready),
     .rope_x0_o(rope_x0),
