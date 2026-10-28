@@ -14,6 +14,8 @@ if {$native_input_fast_path ni {0 1}} {error "NPU_FMA_NATIVE_INPUT_FAST_PATH mus
 set registered_context [expr {[info exists ::env(NPU_FMA_REGISTERED_CONTEXT)] ?
   $::env(NPU_FMA_REGISTERED_CONTEXT) : 0}]
 if {$registered_context ni {0 1}} {error "NPU_FMA_REGISTERED_CONTEXT must be 0 or 1"}
+set use_mmcm [expr {[info exists ::env(NPU_OOC_USE_MMCM)] && $::env(NPU_OOC_USE_MMCM) eq "1"}]
+if {$use_mmcm && (!$registered_context || abs($period_ns-5.0)>1e-6)} {error "MMCM context requires registered parent and 5ns clock"}
 set resume [expr {$argc == 6}]
 if {$resume && [lindex $argv 5] ne "post_synth_resume"} {
   puts stderr "unsupported run mode"
@@ -41,7 +43,8 @@ if {$resume} {
   # 旧检查点没有此键，其固定前端等价于0；不能把旧DCP续作快速路径结果。
   if {![dict exists $config native_input_fast_path]} {dict set config native_input_fast_path 0}
   if {![dict exists $config registered_context]} {dict set config registered_context 0}
-  foreach key {part period_ns fp16_elements tag_width native_input_fast_path registered_context} value [list $part_name $period_ns $fp16_elements 24 $native_input_fast_path $registered_context] {
+  if {![dict exists $config use_mmcm]} {dict set config use_mmcm 0}
+  foreach key {part period_ns fp16_elements tag_width native_input_fast_path registered_context use_mmcm} value [list $part_name $period_ns $fp16_elements 24 $native_input_fast_path $registered_context $use_mmcm] {
     if {[dict get $config $key] ne $value} {error "checkpoint $key differs from requested configuration"}
   }
   if {[dict get $config sha256] ne [lindex [exec sha256sum $checkpoint] 0]} {
@@ -58,6 +61,7 @@ foreach name {npu_mixed_fma_helpers_pkg npu_mixed_fma_pipeline npu_mixed_fma_wor
   read_verilog -sv [file join $arithmetic_dir ${name}.sv]
 }
 if {$registered_context} {
+  read_verilog -sv [file join $script_dir ../contexts/npu_ooc_clock_context.sv]
   read_verilog -sv [file join $script_dir ../contexts/npu_mixed_fma_timing_context.sv]
 }
 
@@ -82,13 +86,16 @@ set top [expr {$registered_context ? "npu_mixed_fma_timing_context" : "npu_mixed
 set synth_args [list -top $top -part $part_name -flatten_hierarchy rebuilt \
   -generic [list FP16_ELEMENTS=$fp16_elements TAG_WIDTH=24 NATIVE_INPUT_FAST_PATH=$native_input_fast_path]]
 if {!$registered_context} {lappend synth_args -mode out_of_context}
+if {$registered_context} {lappend synth_args -generic USE_MMCM=$use_mmcm}
 synth_design {*}$synth_args
+set_clock_uncertainty 0.200 [get_clocks]
+report_clocks -file [file join $build_dir clocks.rpt]
 opt_design
 write_checkpoint -force $checkpoint
 set fd [open $config_file w]
 puts $fd [dict create part $part_name period_ns $period_ns \
   fp16_elements $fp16_elements tag_width 24 native_input_fast_path $native_input_fast_path \
-  registered_context $registered_context \
+  registered_context $registered_context use_mmcm $use_mmcm \
   sha256 [lindex [exec sha256sum $checkpoint] 0]]
 close $fd
 }
@@ -131,7 +138,7 @@ set fd [open [file join $build_dir summary.txt] w]
 puts $fd "top=[expr {$registered_context ? {npu_mixed_fma_timing_context} : {npu_mixed_fma_word_pipeline}}]"
 puts $fd "part=$part_name period_ns=$period_ns fp16_elements=$fp16_elements"
 puts $fd "native_input_fast_path=$native_input_fast_path"
-puts $fd "registered_context=$registered_context route_metrics=$route_metrics"
+puts $fd "registered_context=$registered_context use_mmcm=$use_mmcm route_metrics=$route_metrics"
 puts $fd "port_context=$port_context"
 puts $fd "metrics=$metrics"
 puts $fd "timing_check=$status"

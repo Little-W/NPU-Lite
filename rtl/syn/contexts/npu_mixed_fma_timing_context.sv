@@ -2,8 +2,15 @@
 // 不进入生产源表，不承担协议仿真，也不能代替完整Complex/SoC时序检查。
 module npu_mixed_fma_timing_context #(
   parameter int FP16_ELEMENTS=1,TAG_WIDTH=24,
+  parameter bit USE_MMCM=0,
   parameter bit NATIVE_INPUT_FAST_PATH=0
 )(input logic clk_i,reset_n,output logic [63:0] activity_o);
+  wire core_clk,clock_locked;
+  if(USE_MMCM)begin:g_mmcm
+    npu_ooc_clock_context u_clock(.clk_i,.reset_n,.clk_o(core_clk),.locked_o(clock_locked));
+  end else begin:g_direct_clock
+    assign core_clk=clk_i;assign clock_locked=1'b1;
+  end
   typedef struct packed {
     logic valid,fp16,i32,ready,clear;
     logic [4:0] fraction;
@@ -26,8 +33,8 @@ module npu_mixed_fma_timing_context #(
     digest=0;
     for(integer b=0;b<TAG_WIDTH+66;b++)digest[b%64]^=response[b];
   end
-  always_ff @(posedge clk_i)begin
-    reset_release_q<=!reset_n ? 2'b00 : {reset_release_q[0],1'b1};
+  always_ff @(posedge core_clk)begin
+    reset_release_q<=(!reset_n || !clock_locked) ? 2'b00 : {reset_release_q[0],1'b1};
     if(!reset_release_q[1])begin
       input_q<=0;seed_q<=64'h13579bdf2468ace1;activity_q<=0;
     end else begin
@@ -41,7 +48,7 @@ module npu_mixed_fma_timing_context #(
   (* dont_touch="true" *) npu_mixed_fma_word_pipeline #(
     .TAG_WIDTH(TAG_WIDTH),.FP16_ELEMENTS(FP16_ELEMENTS),
     .NATIVE_INPUT_FAST_PATH(NATIVE_INPUT_FAST_PATH)) u_fma (
-    .clk_i,.reset_n(reset_release_q[1]),.clear_i(i.clear),
+    .clk_i(core_clk),.reset_n(reset_release_q[1]),.clear_i(i.clear),
     .s_valid_i(i.valid),.s_ready_o(ready),.s_fp16_i(i.fp16),
     .s_a_i(i.a),.s_b_i(i.b),.s_c_i(i.c),.s_a_i32_i(i.i32),
     .s_a_fraction_bits_i(i.fraction),.s_tag_i(i.tag),
