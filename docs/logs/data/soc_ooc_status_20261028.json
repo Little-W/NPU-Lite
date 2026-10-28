@@ -1,0 +1,460 @@
+{
+  "schema": "transformer_npu.soc_ooc_status.v1",
+  "checked_at": "2026-10-28T17:09:46.409011+08:00",
+  "host": "ua437-tcp-relay",
+  "ooc": {
+    "/home/yusen/opt/npu_l1_native_20261027/ooc_compatible": {
+      "path": "/home/yusen/opt/npu_l1_native_20261027/ooc_compatible",
+      "exit": "2",
+      "summary": "part=xcvu13p-fhgb2104-2-i period_ns=5.000000 metrics=setup {worst_slack -5.851 total_negative_slack -119794.7090000002 failing_endpoints 65829} hold {worst_slack -0.079 total_negative_slack -5.841 failing_endpoints 89} timing_check=FAIL reason=OOC setup timing failed: worst_slack=-5.851\n",
+      "core_summary": "",
+      "tail": "INFO: [Common 17-1381] The checkpoint '/home/yusen/opt/npu_l1_native_20261027/ooc_compatible/routed.dcp' has been generated.\nwrite_checkpoint: Time (s): cpu = 00:02:05 ; elapsed = 00:01:17 . Memory (MB): peak = 8163.652 ; gain = 7.922 ; free physical = 43368 ; free virtual = 165238\ncheck_timing: Time (s): cpu = 00:00:15 ; elapsed = 00:00:15 . Memory (MB): peak = 8163.652 ; gain = 0.000 ; free physical = 43409 ; free virtual = 165279\nL1_NATIVE_OOC timing_check=FAIL metrics=setup {worst_slack -5.851 total_negative_slack -119794.7090000002 failing_endpoints 65829} hold {worst_slack -0.079 total_negative_slack -5.841 failing_endpoints 89}\nINFO: [Common 17-206] Exiting Vivado at Wed Oct 28 03:27:57 2026...",
+      "reports": {
+        "synth_utilization.rpt": {
+          "age_s": 68873,
+          "rows": [
+            "| npu_l1_client_fabric         |                             (top) |     157187 |     156344 |       0 |  843 | 103413 |    512 |      0 |    0 |          0 |"
+          ]
+        },
+        "routed_utilization.rpt": {
+          "age_s": 49519,
+          "rows": [
+            "| npu_l1_client_fabric         |                             (top) |     157118 |     156676 |       0 |  442 | 103703 |    512 |      0 |    0 |          0 |"
+          ]
+        },
+        "synth_timing.rpt": {
+          "age_s": 68733,
+          "rows": [
+            "    WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints     WPWS(ns)     TPWS(ns)  TPWS Failing Endpoints  TPWS Total Endpoints  ",
+            "    -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------     --------     --------  ----------------------  --------------------  ",
+            "     -1.336    -4844.423                   9143               200008       -0.123    -5657.967                  85112               200008        1.958        0.000                       0                105280  ",
+            "",
+            "",
+            "Clock             WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints     WPWS(ns)     TPWS(ns)  TPWS Failing Endpoints  TPWS Total Endpoints  ",
+            "-----             -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------     --------     --------  ----------------------  --------------------  ",
+            "core_clk           -1.336    -4844.423                   9143               200008       -0.123    -5657.967                  85112               200008        1.958        0.000                       0                105280  ",
+            "",
+            "",
+            "From Clock    To Clock          WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints  ",
+            "----------    --------          -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------  ",
+            "",
+            "",
+            "------------------------------------------------------------------------------------------------",
+            "Path Group    From Clock    To Clock          WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints  ",
+            "----------    ----------    --------          -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------  ",
+            "",
+            "",
+            "------------------------------------------------------------------------------------------------"
+          ]
+        },
+        "routed_timing.rpt": {
+          "age_s": 49448,
+          "rows": [
+            "    WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints     WPWS(ns)     TPWS(ns)  TPWS Failing Endpoints  TPWS Total Endpoints  ",
+            "    -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------     --------     --------  ----------------------  --------------------  ",
+            "     -5.851  -119794.898                  65829               200364       -0.079       -5.805                     89               200364        1.958        0.000                       0                105553  ",
+            "",
+            "",
+            "Clock             WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints     WPWS(ns)     TPWS(ns)  TPWS Failing Endpoints  TPWS Total Endpoints  ",
+            "-----             -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------     --------     --------  ----------------------  --------------------  ",
+            "core_clk           -5.851  -119794.898                  65829               200364       -0.079       -5.805                     89               200364        1.958        0.000                       0                105553  ",
+            "",
+            "",
+            "From Clock    To Clock          WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints  ",
+            "----------    --------          -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------  ",
+            "",
+            "",
+            "------------------------------------------------------------------------------------------------",
+            "Path Group    From Clock    To Clock          WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints  ",
+            "----------    ----------    --------          -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------  ",
+            "",
+            "",
+            "------------------------------------------------------------------------------------------------"
+          ]
+        }
+      }
+    },
+    "/home/yusen/opt/npu_native_fma_20261027/ooc": {
+      "path": "/home/yusen/opt/npu_native_fma_20261027/ooc",
+      "exit": "2",
+      "summary": "part=xcvu13p-fhgb2104-2-i clock_ns=5.000000 profile=generic region=SLR0 port_context= registered_parent_context=1 physical_parent_io_clock=1\nmetrics=setup {worst_slack -1.006 total_negative_slack -73.68199999999985 failing_endpoints 290} hold {worst_slack 0.010 total_negative_slack 0.0 failing_endpoints 0} timing_check=FAIL reason=OOC setup timing failed: worst_slack=-1.006\nrouting_errors=0 explicit_gaps=0\n",
+      "core_summary": "core_metrics=setup {worst_slack -0.344 start {u_complex/u_legacy_path/g_slow_controller.u_datapath/u_math_seq/mode_q_reg[1]/C} end {u_complex/u_legacy_path/g_slow_controller.u_slow_math_request_fifo/g_two_entries.tail_q_reg[62]/D}} hold {worst_slack 0.010 start {u_complex/u_fp16_sum_stream/u_wide/slice_sum_q_reg[24]/C} end {u_complex/u_fp16_sum_stream/u_wide/u_sum/accumulated_q_reg[24]/D}} global_timing_gate_unchanged=1\n",
+      "tail": "INFO: [Timing 38-78] ReportTimingParams: -from_pins  -to_pins  -max_paths 20 -nworst 1 -delay_type max -sort_by slack.\nreport_timing: Time (s): cpu = 00:00:22 ; elapsed = 00:00:13 . Memory (MB): peak = 11781.758 ; gain = 0.000 ; free physical = 24392 ; free virtual = 146193\nCOMPLEX_REGISTERED_CORE metrics=setup {worst_slack -0.344 start {u_complex/u_legacy_path/g_slow_controller.u_datapath/u_math_seq/mode_q_reg[1]/C} end {u_complex/u_legacy_path/g_slow_controller.u_slow_math_request_fifo/g_two_entries.tail_q_reg[62]/D}} hold {worst_slack 0.010 start {u_complex/u_fp16_sum_stream/u_wide/slice_sum_q_reg[24]/C} end {u_complex/u_fp16_sum_stream/u_wide/u_sum/accumulated_q_reg[24]/D}}\nCOMPLEX_GENERIC_OOC timing_check=FAIL metrics=setup {worst_slack -1.006 total_negative_slack -73.68199999999985 failing_endpoints 290} hold {worst_slack 0.010 total_negative_slack 0.0 failing_endpoints 0}\nINFO: [Common 17-206] Exiting Vivado at Tue Oct 27 21:18:32 2026...",
+      "reports": {
+        "utilization_post_route.rpt": {
+          "age_s": 71578,
+          "rows": [
+            "| CLB LUTs                   | 77985 |     0 |          0 |   1728000 |  4.51 |",
+            "| CLB Registers              | 57700 |     0 |          0 |   3456000 |  1.67 |",
+            "| CLB Registers                              | 57700 |     0 |          0 |   3456000 |  1.67 |",
+            "| Block RAM Tile    |   44 |     0 |          0 |      2688 |  1.64 |",
+            "* Note: Each Block RAM Tile only has one FIFO logic available and therefore can accommodate only one FIFO36E2 or one FIFO18E2. However, if a FIFO18E2 occupies a Block RAM Tile, that tile can still accommodate a RAMB18E2",
+            "| DSPs           |   86 |     0 |          0 |     12288 |  0.70 |",
+            "| CLB LUTs                   | 77985 |    0 |    0 |    0 |  18.05 |   0.00 |   0.00 |   0.00 |",
+            "| CLB Registers              | 57700 |    0 |    0 |    0 |   6.68 |   0.00 |   0.00 |   0.00 |",
+            "| Block RAM Tile             |    44 |    0 |    0 |    0 |   6.55 |   0.00 |   0.00 |   0.00 |",
+            "| DSPs                       |    86 |    0 |    0 |    0 |   2.80 |   0.00 |   0.00 |   0.00 |",
+            "* Note: Available Control Sets based on CLB Registers / 8"
+          ]
+        },
+        "route_status_post_route.rpt": {
+          "age_s": 71594,
+          "rows": [
+            "       # of nets with routing errors.......... :           0 :"
+          ]
+        }
+      }
+    },
+    "/home/yusen/opt/npu_native_fma_20261027/word_registered_ooc": {
+      "path": "/home/yusen/opt/npu_native_fma_20261027/word_registered_ooc",
+      "exit": "2",
+      "summary": "top=npu_mixed_fma_timing_context\npart=xcvu13p-fhgb2104-2-i period_ns=5 fp16_elements=1\nnative_input_fast_path=1\nregistered_context=1 route_metrics=errors 0 explicit_gaps 0 routable 5227 fully_routed 5227\nport_context=\nmetrics=setup {worst_slack -0.206 total_negative_slack -1.7609999999999992 failing_endpoints 26} hold {worst_slack 0.011 total_negative_slack 0.0 failing_endpoints 0}\ntiming_check=FAIL\nreason=OOC setup timing failed: worst_slack=-0.206\n",
+      "core_summary": "",
+      "tail": "# close $fd\n# puts \"MIXED_FMA_WORD_OOC timing_check=$status metrics=$metrics\"\nMIXED_FMA_WORD_OOC timing_check=FAIL metrics=setup {worst_slack -0.206 total_negative_slack -1.7609999999999992 failing_endpoints 26} hold {worst_slack 0.011 total_negative_slack 0.0 failing_endpoints 0}\n# if {$status ne \"PASS\"} {exit 2}\nINFO: [Common 17-206] Exiting Vivado at Tue Oct 27 21:39:31 2026...",
+      "reports": {
+        "utilization_post_synth.rpt": {
+          "age_s": 71077,
+          "rows": [
+            "| CLB LUTs*               | 2969 |     0 |          0 |   1728000 |  0.17 |",
+            "| CLB Registers           | 3046 |    64 |          0 |   3456000 |  0.09 |",
+            "| Block RAM Tile |    0 |     0 |          0 |      2688 |  0.00 |",
+            "* Note: Each Block RAM Tile only has one FIFO logic available and therefore can accommodate only one FIFO36E2 or one FIFO18E2. However, if a FIFO18E2 occupies a Block RAM Tile, that tile can still accommodate a RAMB18E2",
+            "| DSPs           |    2 |     0 |          0 |     12288 |  0.02 |"
+          ]
+        },
+        "utilization_post_route.rpt": {
+          "age_s": 70218,
+          "rows": [
+            "| CLB LUTs                | 2918 |     0 |          0 |   1728000 |  0.17 |",
+            "| CLB Registers           | 2982 |     0 |          0 |   3456000 |  0.09 |",
+            "| CLB Registers                              | 2982 |     0 |          0 |   3456000 |  0.09 |",
+            "| Block RAM Tile |    0 |     0 |          0 |      2688 |  0.00 |",
+            "* Note: Each Block RAM Tile only has one FIFO logic available and therefore can accommodate only one FIFO36E2 or one FIFO18E2. However, if a FIFO18E2 occupies a Block RAM Tile, that tile can still accommodate a RAMB18E2",
+            "| DSPs           |    2 |     0 |          0 |     12288 |  0.02 |",
+            "| CLB LUTs                   |    0 | 2918 |    0 |    0 |   0.00 |   0.68 |   0.00 |   0.00 |",
+            "| CLB Registers              |    0 | 2982 |    0 |    0 |   0.00 |   0.35 |   0.00 |   0.00 |",
+            "| Block RAM Tile             |    0 |    0 |    0 |    0 |   0.00 |   0.00 |   0.00 |   0.00 |",
+            "| DSPs                       |    0 |    2 |    0 |    0 |   0.00 |   0.07 |   0.00 |   0.00 |",
+            "* Note: Available Control Sets based on CLB Registers / 8"
+          ]
+        },
+        "timing_summary_post_route.rpt": {
+          "age_s": 70217,
+          "rows": [
+            "    WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints     WPWS(ns)     TPWS(ns)  TPWS Failing Endpoints  TPWS Total Endpoints  ",
+            "    -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------     --------     --------  ----------------------  --------------------  ",
+            "     -0.206       -1.762                     26                 6397        0.011        0.000                      0                 6397        1.062        0.000                       0                  3047  ",
+            "",
+            "",
+            "Clock             WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints     WPWS(ns)     TPWS(ns)  TPWS Failing Endpoints  TPWS Total Endpoints  ",
+            "-----             -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------     --------     --------  ----------------------  --------------------  ",
+            "core_clk           -0.206       -1.762                     26                 6394        0.011        0.000                      0                 6394        1.062        0.000                       0                  3047  ",
+            "",
+            "",
+            "From Clock    To Clock          WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints  ",
+            "----------    --------          -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------  ",
+            "",
+            "",
+            "------------------------------------------------------------------------------------------------",
+            "Path Group         From Clock         To Clock               WNS(ns)      TNS(ns)  TNS Failing Endpoints  TNS Total Endpoints      WHS(ns)      THS(ns)  THS Failing Endpoints  THS Total Endpoints  ",
+            "----------         ----------         --------               -------      -------  ---------------------  -------------------      -------      -------  ---------------------  -------------------  ",
+            "**async_default**  core_clk           core_clk                 2.819        0.000                      0                    3        0.647        0.000                      0                    3  ",
+            "",
+            ""
+          ]
+        },
+        "route_status_post_route.rpt": {
+          "age_s": 70220,
+          "rows": [
+            "       # of nets with routing errors.......... :           0 :"
+          ]
+        }
+      }
+    }
+  },
+  "simulations": {
+    "native_fma_20261027": {
+      "manifest": {
+        "local_milestone": "9e082c6",
+        "complex_native_fma": true,
+        "l1_arbitration": "postpanel-candidate",
+        "sampling_acceptance": false,
+        "source_files_stable_through_build": true,
+        "binary_sha256": "997cbfea75ac9bc5eb9de91e93c3fe44f9f98098b3fb97338c233d66c3f35a64"
+      },
+      "build.exit": {
+        "bytes": 2,
+        "age_s": 74798,
+        "tail": "0"
+      },
+      "memory_three_turn_1023.sim.log": {
+        "bytes": 4784800,
+        "age_s": 55,
+        "progress": [
+          "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=476000000 host_wall_seconds=74737.321 accepted=1663270 dma_done=375866 matrix_done=1052601 complex_done=226944 dma_active=300223966 matrix_active=272959926 complex_active=87835776 matrix_complex_overlap_cycles=31538775 complex_requant=11326734 complex_fp32_requant=938124 complex_norm=0 complex_dynamic_a8=3660571 complex_fp32_scale=37908837 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=4087377 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=17814720 complex_dynamic_a8_opcode=3660571 complex_fp32_mul_scale_opcode=33821460 complex_other=34001510 complex_act=3810059 complex_softmax=0 complex_rope=1237999 complex_f2i=5315935 complex_add_rescale=2699424 complex_mul_rescale=3123372 complex_argmax=0 npu_any_active=454004107 npu_session_active=475707963 axi_read_requests=1708818 axi_read_beats=156410824 axi_write_requests=39616 axi_write_beats=39616 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=156411235 soc_ddr_write_beats=39616 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=5005159520 soc_ddr_write_bytes=1267712 mif_ar=210008 mif_r_beats=840971 mif_ar_stall=370 mif_first_r_wait=3985070 mif_r_gaps=0 mif_r_backpressure=0 mif_active=5657731 mif_inter_request_idle=469999301 mif_dma_requests=39804 mif_program_requests=209539 mif_dma_owner_active=453806 mif_program_owner_active=5446606 mif_dma_wait=303 mif_program_wait=357 mif_dma_valid_idle=39819 mif_program_valid_idle=210448 mif_no_request_idle=469829241 mif_no_req_mask0=21807445 mif_no_req_mask1=123869882 mif_no_req_mask2=73281929 mif_no_req_mask3=164002820 mif_no_req_mask4=48361840 mif_no_req_mask5=7420052 mif_no_req_mask6=30455924 mif_no_req_mask7=649342 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x10000bff80 program_fetched=49112 program_processed=49101 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=4355757 dma_l1_stalls=3606 matrix_l1_stalls=17716 complex_l1_stalls=64827 pe_issues=13424600 matrix_perf_contract=3 matrix_compute_window_cycles=22280209 matrix_active_step_cycles=13424600 matrix_active_pe_slots=1222760448 matrix_available_pe_slots=2851866752 dma_matrix_overlap_cycles=167854054 cpu_instructions=286526408 program_submitted=48720 program_completed=48712 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=964 completion_id=972 group_requant_state=0 group_requant_phase=3 group_requant_accum_cycles=170758347 group_requant_reduce_cycles=20252230 group_requant_final_cycles=69523060 group_requant_profile_cycles=68549622 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=9791621 group_requant_accum_epilogue_cycles=92384313 group_requant_reduce_datapath_cycles=2772430 group_requant_final_datapath_cycles=31337214 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=2629692 plic_irq_high_cycles=2629692 external_irq_trap_entries=10893 dma_ctrl_state=7 dma_ctrl_opcode=36 dma_ctrl_src_space=0 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x80001764 dma_no_req_l1_l1=122371951 dma_no_req_l1_ddr=586139 dma_no_req_ddr_l1=172984006 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=19101497 dma_l1_l1_copy_no_request_cycles=18876608 dma_no_req_state0=627064 dma_no_req_state1=81374 dma_no_req_state2=79762 dma_no_req_state3=2717151 dma_no_req_state4=88625 dma_no_req_state5=88579 dma_no_req_state6=4387023 dma_no_req_state7=2638134 dma_no_req_state8=2638173 dma_no_req_state9=5249220 dma_no_req_state10=36744759 dma_no_req_state11=1116210 dma_no_req_state14=6180337 dma_no_req_state15=43382814 dma_no_req_state17=1276096 dma_no_req_state18=89587 dma_no_req_state19=3083 dma_no_req_state20=1173 dma_no_req_state21=8257 dma_no_req_state22=16206 dma_no_req_state23=33270 dma_no_req_state24=54 dma_no_req_state25=53 dma_no_req_state26=53 dma_no_req_state27=15468623 dma_no_req_state31=173026416 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=3790218 mif_no_req_complex_opcode131=1218591 mif_no_req_complex_opcode133=5212968 mif_no_req_complex_opcode134=2681427 mif_no_req_complex_opcode135=3036916 mif_no_req_complex_opcode136=11079024 mif_no_req_complex_opcode139=4048885 mif_no_req_complex_opcode140=928712 mif_no_req_complex_opcode144=17780692 mif_no_req_complex_opcode145=3646583 mif_no_req_complex_opcode146=33463141 dma_no_req_opcode0=1 dma_no_req_opcode32=191854565 dma_no_req_opcode35=41855466 dma_no_req_opcode36=48292114 dma_no_req_opcode37=13347762 dma_no_req_opcode40=6049 dma_no_req_opcode41=586139 dma_no_req_op32_space0=18876608 dma_no_req_op32_space2=172977957 dma_no_req_op35_space0=41855466 dma_no_req_op36_space0=48292114 dma_no_req_op37_space0=13347762 dma_no_req_op40_space2=6049 dma_no_req_op41_space1=586139"
+        ],
+        "recent_events": []
+      },
+      "memory_three_turn_1023.sim.log.stderr": {
+        "bytes": 1113,
+        "age_s": 2517,
+        "tail": "SOC_QWEN25_CHAT_INPUT_READY index=16\nSOC_QWEN25_CHAT_INPUT_READY index=17\nSOC_QWEN25_CHAT_INPUT_READY index=18\nSOC_QWEN25_CHAT_INPUT_READY index=19\nSOC_QWEN25_CHAT_INPUT_READY index=20\nSOC_QWEN25_CHAT_INPUT_READY index=21\nSOC_QWEN25_CHAT_INPUT_READY index=22\nSOC_QWEN25_CHAT_INPUT_READY index=23\nSOC_QWEN25_CHAT_INPUT_READY index=24\nSOC_QWEN25_CHAT_INPUT_READY index=25"
+      },
+      "memory_three_turn_1023.stderr": {
+        "bytes": 159,
+        "age_s": 74794,
+        "tail": "None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used."
+      },
+      "memory_three_turn_1023.stdout": {
+        "bytes": 260,
+        "age_s": 74783,
+        "tail": "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪（DDR 时序模型、UART 输入输出、持久 KV 会话）。\n上下文上限: 请求=32768，KV容量=32768，位置程序=1，当前可执行=32768 token。\n输入 /help 查看命令。\n你> Qwen> "
+      },
+      "nihao.sim.log": {
+        "bytes": 4586097,
+        "age_s": 0,
+        "progress": [
+          "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=452000000 host_wall_seconds=74792.690 accepted=1579854 dma_done=357016 matrix_done=999808 complex_done=215563 dma_active=285154841 matrix_active=259269683 complex_active=83310685 matrix_complex_overlap_cycles=29956827 complex_requant=10758916 complex_fp32_requant=891066 complex_norm=0 complex_dynamic_a8=3476859 complex_fp32_scale=36007600 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=3882703 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=16801246 complex_dynamic_a8_opcode=3476859 complex_fp32_mul_scale_opcode=32124897 complex_other=32176244 complex_act=3618946 complex_softmax=0 complex_rope=1175999 complex_f2i=5049338 complex_add_rescale=2564016 complex_mul_rescale=2966698 complex_argmax=0 npu_any_active=431102468 npu_session_active=451717902 axi_read_requests=1623130 axi_read_beats=148566220 axi_write_requests=37632 axi_write_beats=37632 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=148566631 soc_ddr_write_beats=37632 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=4754132192 soc_ddr_write_bytes=1204224 mif_ar=199492 mif_r_beats=798912 mif_ar_stall=345 mif_first_r_wait=3786951 mif_r_gaps=0 mif_r_backpressure=0 mif_active=5375912 mif_inter_request_idle=446309868 mif_dma_requests=37812 mif_program_requests=199031 mif_dma_owner_active=431122 mif_program_owner_active=5174971 mif_dma_wait=281 mif_program_wait=373 mif_dma_valid_idle=37820 mif_program_valid_idle=199939 mif_no_request_idle=446136060 mif_no_req_mask0=20718556 mif_no_req_mask1=117644895 mif_no_req_mask2=69607052 mif_no_req_mask3=155776180 mif_no_req_mask4=45816216 mif_no_req_mask5=7048062 mif_no_req_mask6=28928338 mif_no_req_mask7=616754 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x1000075d80 program_fetched=30136 program_processed=30120 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=4137210 dma_l1_stalls=3436 matrix_l1_stalls=16835 complex_l1_stalls=61591 pe_issues=12751200 matrix_perf_contract=3 matrix_compute_window_cycles=21162570 matrix_active_step_cycles=12751200 matrix_active_pe_slots=1161431040 matrix_available_pe_slots=2708808960 dma_matrix_overlap_cycles=159435130 cpu_instructions=272078811 program_submitted=29886 program_completed=29878 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=414 completion_id=423 group_requant_state=0 group_requant_phase=3 group_requant_accum_cycles=162193865 group_requant_reduce_cycles=19236478 group_requant_final_cycles=66036172 group_requant_profile_cycles=65111481 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=9300524 group_requant_accum_epilogue_cycles=87750725 group_requant_reduce_datapath_cycles=2633358 group_requant_final_datapath_cycles=29765520 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=2497826 plic_irq_high_cycles=2497826 external_irq_trap_entries=10348 dma_ctrl_state=10 dma_ctrl_opcode=36 dma_ctrl_src_space=0 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x8000176c dma_no_req_l1_l1=116222560 dma_no_req_l1_ddr=556779 dma_no_req_ddr_l1=164306552 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=18143475 dma_l1_l1_copy_no_request_cycles=17929615 dma_no_req_state0=595625 dma_no_req_state1=77301 dma_no_req_state2=75761 dma_no_req_state3=2580683 dma_no_req_state4=84183 dma_no_req_state5=84141 dma_no_req_state6=4166431 dma_no_req_state7=2505179 dma_no_req_state8=2505216 dma_no_req_state9=4985302 dma_no_req_state10=34897284 dma_no_req_state11=1060307 dma_no_req_state14=5869783 dma_no_req_state15=41202887 dma_no_req_state17=1212134 dma_no_req_state18=85095 dma_no_req_state19=2930 dma_no_req_state20=1115 dma_no_req_state21=7844 dma_no_req_state22=15394 dma_no_req_state23=31600 dma_no_req_state24=52 dma_no_req_state25=52 dma_no_req_state26=52 dma_no_req_state27=14692724 dma_no_req_state31=164346816 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=3600092 mif_no_req_complex_opcode131=1157592 mif_no_req_complex_opcode133=4951497 mif_no_req_complex_opcode134=2546913 mif_no_req_complex_opcode135=2884259 mif_no_req_complex_opcode136=10523879 mif_no_req_complex_opcode139=3846189 mif_no_req_complex_opcode140=882124 mif_no_req_complex_opcode144=16768926 mif_no_req_complex_opcode145=3463406 mif_no_req_complex_opcode146=31784492 dma_no_req_opcode0=1 dma_no_req_opcode32=182230382 dma_no_req_opcode35=39755913 dma_no_req_opcode36=45857761 dma_no_req_opcode37=12679270 dma_no_req_opcode40=5785 dma_no_req_opcode41=556779 dma_no_req_op32_space0=17929615 dma_no_req_op32_space2=164300767 dma_no_req_op35_space0=39755913 dma_no_req_op36_space0=45857761 dma_no_req_op37_space0=12679270 dma_no_req_op40_space2=5785 dma_no_req_op41_space1=556779"
+        ],
+        "recent_events": []
+      },
+      "nihao.sim.log.stderr": {
+        "bytes": 1075,
+        "age_s": 1526,
+        "tail": "SOC_QWEN25_CHAT_INPUT_READY index=15\nSOC_QWEN25_CHAT_INPUT_READY index=16\nSOC_QWEN25_CHAT_INPUT_READY index=17\nSOC_QWEN25_CHAT_INPUT_READY index=18\nSOC_QWEN25_CHAT_INPUT_READY index=19\nSOC_QWEN25_CHAT_INPUT_READY index=20\nSOC_QWEN25_CHAT_INPUT_READY index=21\nSOC_QWEN25_CHAT_INPUT_READY index=22\nSOC_QWEN25_CHAT_INPUT_READY index=23\nSOC_QWEN25_CHAT_INPUT_READY index=24"
+      },
+      "nihao.stderr": {
+        "bytes": 159,
+        "age_s": 74794,
+        "tail": "None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used."
+      },
+      "nihao.stdout": {
+        "bytes": 260,
+        "age_s": 74786,
+        "tail": "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪（DDR 时序模型、UART 输入输出、持久 KV 会话）。\n上下文上限: 请求=32768，KV容量=32768，位置程序=1，当前可执行=32768 token。\n输入 /help 查看命令。\n你> Qwen> "
+      },
+      "three_turn_1023.sim.log": {
+        "bytes": 4853954,
+        "age_s": 50,
+        "progress": [
+          "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=482000000 host_wall_seconds=74676.943 accepted=1684300 dma_done=380572 matrix_done=1065965 complex_done=229803 dma_active=303952153 matrix_active=276387802 complex_active=88975361 matrix_complex_overlap_cycles=31938864 complex_requant=11468351 complex_fp32_requant=950268 complex_norm=0 complex_dynamic_a8=3704171 complex_fp32_scale=38388597 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=4133582 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=18077836 complex_dynamic_a8_opcode=3704171 complex_fp32_mul_scale_opcode=34255015 complex_other=34463974 complex_act=3859384 complex_softmax=0 complex_rope=1252000 complex_f2i=5383287 complex_add_rescale=2732184 complex_mul_rescale=3159282 complex_argmax=0 npu_any_active=459719622 npu_session_active=481698788 axi_read_requests=1730077 axi_read_beats=158348224 axi_write_requests=40064 axi_write_beats=40064 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=158348635 soc_ddr_write_beats=40064 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=5067156320 soc_ddr_write_bytes=1282048 mif_ar=212664 mif_r_beats=851598 mif_ar_stall=377 mif_first_r_wait=4035929 mif_r_gaps=0 mif_r_backpressure=0 mif_active=5729184 mif_inter_request_idle=475957828 mif_dma_requests=40258 mif_program_requests=212189 mif_dma_owner_active=459002 mif_program_owner_active=5515967 mif_dma_wait=318 mif_program_wait=373 mif_dma_valid_idle=40266 mif_program_valid_idle=213097 mif_no_request_idle=475751580 mif_no_req_mask0=22089571 mif_no_req_mask1=125407852 mif_no_req_mask2=74213143 mif_no_req_mask3=166046344 mif_no_req_mask4=49010424 mif_no_req_mask5=7504587 mif_no_req_mask6=30842209 mif_no_req_mask7=657443 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x1000014880 program_fetched=5224 program_processed=5210 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=4412079 dma_l1_stalls=3654 matrix_l1_stalls=17927 complex_l1_stalls=65618 pe_issues=13593048 matrix_perf_contract=3 matrix_compute_window_cycles=22560595 matrix_active_step_cycles=13593048 matrix_active_pe_slots=1237913600 matrix_available_pe_slots=2887756160 dma_matrix_overlap_cycles=169947120 cpu_instructions=290136431 program_submitted=5168 program_completed=5160 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=77 completion_id=89 group_requant_state=0 group_requant_phase=3 group_requant_accum_cycles=172887485 group_requant_reduce_cycles=20508623 group_requant_final_cycles=70404713 group_requant_profile_cycles=69404368 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=9915792 group_requant_accum_epilogue_cycles=93535531 group_requant_reduce_datapath_cycles=2807383 group_requant_final_datapath_cycles=31734612 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=2662507 plic_irq_high_cycles=2662507 external_irq_trap_entries=11029 dma_ctrl_state=31 dma_ctrl_opcode=32 dma_ctrl_src_space=1 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x80001768 dma_no_req_l1_l1=123897299 dma_no_req_l1_ddr=592766 dma_no_req_ddr_l1=175126161 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=19343113 dma_l1_l1_copy_no_request_cycles=19115305 dma_no_req_state0=634911 dma_no_req_state1=82387 dma_no_req_state2=80766 dma_no_req_state3=2751520 dma_no_req_state4=89738 dma_no_req_state5=89689 dma_no_req_state6=4440267 dma_no_req_state7=2670560 dma_no_req_state8=2670598 dma_no_req_state9=5315235 dma_no_req_state10=37206851 dma_no_req_state11=1128838 dma_no_req_state14=6256879 dma_no_req_state15=43919977 dma_no_req_state17=1290690 dma_no_req_state18=90707 dma_no_req_state19=3182 dma_no_req_state20=1187 dma_no_req_state21=8355 dma_no_req_state22=16397 dma_no_req_state23=33667 dma_no_req_state24=54 dma_no_req_state25=54 dma_no_req_state26=54 dma_no_req_state27=15664707 dma_no_req_state31=175168956 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=3839308 mif_no_req_complex_opcode131=1232385 mif_no_req_complex_opcode133=5278825 mif_no_req_complex_opcode134=2714003 mif_no_req_complex_opcode135=3071696 mif_no_req_complex_opcode136=11217553 mif_no_req_complex_opcode139=4094653 mif_no_req_complex_opcode140=940750 mif_no_req_complex_opcode144=18043370 mif_no_req_complex_opcode145=3690066 mif_no_req_complex_opcode146=33892053 dma_no_req_opcode0=1 dma_no_req_opcode32=194235212 dma_no_req_opcode35=42397286 dma_no_req_opcode36=48885979 dma_no_req_opcode37=13498728 dma_no_req_opcode40=6254 dma_no_req_opcode41=592766 dma_no_req_op32_space0=19115305 dma_no_req_op32_space2=175119907 dma_no_req_op35_space0=42397286 dma_no_req_op36_space0=48885979 dma_no_req_op37_space0=13498728 dma_no_req_op40_space2=6254 dma_no_req_op41_space1=592766"
+        ],
+        "recent_events": [
+          "ONLINE_PV_ACTIVITY lanes=4 mode=0 length=128 valid=27 int16=1 status=0 task_cycles=1315 issue_cycles=432 retired=432 vector_window=497 raw_wait=0 input_stall=0 feedback_min=13 feedback_max=13 feedback_sum=5616",
+          "ONLINE_PV_ACTIVITY lanes=4 mode=0 length=128 valid=27 int16=1 status=0 task_cycles=1315 issue_cycles=432 retired=432 vector_window=497 raw_wait=0 input_stall=0 feedback_min=13 feedback_max=13 feedback_sum=5616",
+          "ONLINE_PV_ACTIVITY lanes=4 mode=0 length=128 valid=27 int16=1 status=0 task_cycles=1315 issue_cycles=432 retired=432 vector_window=497 raw_wait=0 input_stall=0 feedback_min=13 feedback_max=13 feedback_sum=5616"
+        ]
+      },
+      "three_turn_1023.sim.log.stderr": {
+        "bytes": 1149,
+        "age_s": 379,
+        "tail": "SOC_QWEN25_CHAT_INPUT_READY index=17\nSOC_QWEN25_CHAT_INPUT_READY index=18\nSOC_QWEN25_CHAT_INPUT_READY index=19\nSOC_QWEN25_CHAT_INPUT_READY index=20\nSOC_QWEN25_CHAT_INPUT_READY index=21\nSOC_QWEN25_CHAT_INPUT_READY index=22\nSOC_QWEN25_CHAT_INPUT_READY index=23\nSOC_QWEN25_CHAT_INPUT_READY index=24\nSOC_QWEN25_CHAT_INPUT_READY index=25\nSOC_QWEN25_CHAT_INPUT_READY index=26"
+      },
+      "three_turn_1023.stderr": {
+        "bytes": 159,
+        "age_s": 74794,
+        "tail": "None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used."
+      },
+      "three_turn_1023.stdout": {
+        "bytes": 260,
+        "age_s": 74786,
+        "tail": "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪（DDR 时序模型、UART 输入输出、持久 KV 会话）。\n上下文上限: 请求=32768，KV容量=32768，位置程序=1，当前可执行=32768 token。\n输入 /help 查看命令。\n你> Qwen> "
+      }
+    },
+    "l1_postgrant_20261027": {
+      "manifest": {
+        "local_milestone": "3e8dc34",
+        "complex_native_fma": null,
+        "l1_arbitration": null,
+        "sampling_acceptance": false,
+        "source_files_stable_through_build": null,
+        "binary_sha256": "486abafe638b36602b6dbd2c2a28e554c9e5fdf5ec0ce2a10b09a595cea6064f"
+      },
+      "build.exit": {
+        "bytes": 2,
+        "age_s": 78592,
+        "tail": "0"
+      },
+      "nihao.sim.log": {
+        "bytes": 2412498,
+        "age_s": 125,
+        "progress": [
+          "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=477000000 host_wall_seconds=78463.124 accepted=1669496 dma_done=377272 matrix_done=1056490 complex_done=227846 dma_active=301392194 matrix_active=273962282 complex_active=80354569 matrix_complex_overlap_cycles=25472459 complex_requant=11370250 complex_fp32_requant=983664 complex_norm=0 complex_dynamic_a8=3851331 complex_fp32_scale=29959315 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=2923516 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=17949330 complex_dynamic_a8_opcode=3851331 complex_fp32_mul_scale_opcode=27035799 complex_other=34190009 complex_act=3822569 complex_softmax=0 complex_rope=1242000 complex_f2i=5332285 complex_add_rescale=2710344 complex_mul_rescale=3133480 complex_argmax=0 npu_any_active=454777426 npu_session_active=476708256 axi_read_requests=1715200 axi_read_beats=156992240 axi_write_requests=39744 axi_write_beats=39744 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=156992651 soc_ddr_write_beats=39744 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=5023764832 soc_ddr_write_bytes=1271808 mif_ar=210793 mif_r_beats=844115 mif_ar_stall=417 mif_first_r_wait=4010024 mif_r_gaps=0 mif_r_backpressure=0 mif_active=5688774 mif_inter_request_idle=471000293 mif_dma_requests=39931 mif_program_requests=210325 mif_dma_owner_active=455266 mif_program_owner_active=5477247 mif_dma_wait=275 mif_program_wait=414 mif_dma_valid_idle=39939 mif_program_valid_idle=211219 mif_no_request_idle=470796241 mif_no_req_mask0=22055780 mif_no_req_mask1=125058967 mif_no_req_mask2=80177072 mif_no_req_mask3=164068571 mif_no_req_mask4=46939139 mif_no_req_mask5=7449807 mif_no_req_mask6=24567156 mif_no_req_mask7=499742 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x10000d8880 program_fetched=55400 program_processed=55387 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=4376862 dma_l1_stalls=436 matrix_l1_stalls=15698 complex_l1_stalls=50571 pe_issues=13479564 matrix_perf_contract=3 matrix_compute_window_cycles=22373040 matrix_active_step_cycles=13479564 matrix_active_pe_slots=1227394560 matrix_available_pe_slots=2863749120 dma_matrix_overlap_cycles=167796590 cpu_instructions=287130237 program_submitted=54946 program_completed=54938 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=82 completion_id=90 group_requant_state=7 group_requant_phase=1 group_requant_accum_cycles=171402960 group_requant_reduce_cycles=20320134 group_requant_final_cycles=69754393 group_requant_profile_cycles=68805553 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=9829142 group_requant_accum_epilogue_cycles=92732960 group_requant_reduce_datapath_cycles=2781734 group_requant_final_datapath_cycles=31440204 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=2639505 plic_irq_high_cycles=2639505 external_irq_trap_entries=10934 dma_ctrl_state=31 dma_ctrl_opcode=32 dma_ctrl_src_space=1 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x80001760 dma_no_req_l1_l1=122872903 dma_no_req_l1_ddr=588023 dma_no_req_ddr_l1=173616161 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=19160822 dma_l1_l1_copy_no_request_cycles=18927840 dma_no_req_state0=629989 dma_no_req_state1=82436 dma_no_req_state2=80809 dma_no_req_state3=2756908 dma_no_req_state4=88734 dma_no_req_state5=88598 dma_no_req_state6=4404436 dma_no_req_state7=2648792 dma_no_req_state8=2648835 dma_no_req_state9=5272842 dma_no_req_state10=36909948 dma_no_req_state11=1119845 dma_no_req_state14=6206922 dma_no_req_state15=43569326 dma_no_req_state17=1280405 dma_no_req_state18=89975 dma_no_req_state19=3028 dma_no_req_state20=1176 dma_no_req_state21=8278 dma_no_req_state22=16254 dma_no_req_state23=33025 dma_no_req_state24=54 dma_no_req_state25=54 dma_no_req_state26=54 dma_no_req_state27=15477529 dma_no_req_state31=173658835 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=3802662 mif_no_req_complex_opcode131=1222492 mif_no_req_complex_opcode133=5242857 mif_no_req_complex_opcode134=2692282 mif_no_req_complex_opcode135=3040599 mif_no_req_complex_opcode136=11119339 mif_no_req_complex_opcode139=2892517 mif_no_req_complex_opcode140=974376 mif_no_req_complex_opcode144=17915135 mif_no_req_complex_opcode145=3837330 mif_no_req_complex_opcode146=26716254 dma_no_req_opcode0=1 dma_no_req_opcode32=192538024 dma_no_req_opcode35=42058652 dma_no_req_opcode36=48495522 dma_no_req_opcode37=13390888 dma_no_req_opcode40=5977 dma_no_req_opcode41=588023 dma_no_req_op32_space0=18927840 dma_no_req_op32_space2=173610184 dma_no_req_op35_space0=42058652 dma_no_req_op36_space0=48495522 dma_no_req_op37_space0=13390888 dma_no_req_op40_space2=5977 dma_no_req_op41_space1=588023"
+        ],
+        "recent_events": []
+      },
+      "nihao.sim.log.stderr": {
+        "bytes": 1112,
+        "age_s": 2741,
+        "tail": "SOC_QWEN25_CHAT_INPUT_READY index=16\nSOC_QWEN25_CHAT_INPUT_READY index=17\nSOC_QWEN25_CHAT_INPUT_READY index=18\nSOC_QWEN25_CHAT_INPUT_READY index=19\nSOC_QWEN25_CHAT_INPUT_READY index=20\nSOC_QWEN25_CHAT_INPUT_READY index=21\nSOC_QWEN25_CHAT_INPUT_READY index=22\nSOC_QWEN25_CHAT_INPUT_READY index=23\nSOC_QWEN25_CHAT_INPUT_READY index=24\nSOC_QWEN25_CHAT_INPUT_READY index=25"
+      },
+      "nihao.stderr": {
+        "bytes": 159,
+        "age_s": 78590,
+        "tail": "None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used."
+      },
+      "nihao.stdout": {
+        "bytes": 260,
+        "age_s": 78582,
+        "tail": "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪（DDR 时序模型、UART 输入输出、持久 KV 会话）。\n上下文上限: 请求=32768，KV容量=32768，位置程序=1，当前可执行=32768 token。\n输入 /help 查看命令。\n你> Qwen> "
+      },
+      "three_turn_1023.sim.log": {
+        "bytes": 2326022,
+        "age_s": 132,
+        "progress": [
+          "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=460000000 host_wall_seconds=78456.324 accepted=1610247 dma_done=363879 matrix_done=1018992 complex_done=219768 dma_active=290699846 matrix_active=264237248 complex_active=77425956 matrix_complex_overlap_cycles=24568599 complex_requant=10967006 complex_fp32_requant=948816 complex_norm=0 complex_dynamic_a8=3714916 complex_fp32_scale=28896507 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=2819948 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=17234112 complex_dynamic_a8_opcode=3714916 complex_fp32_mul_scale_opcode=26076559 complex_other=32898711 complex_act=3686921 complex_softmax=0 complex_rope=1198000 complex_f2i=5143137 complex_add_rescale=2614248 complex_mul_rescale=3022292 complex_argmax=0 npu_any_active=438564489 npu_session_active=459717775 axi_read_requests=1654310 axi_read_beats=151418027 axi_write_requests=38336 axi_write_beats=38336 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=151418438 soc_ddr_write_beats=38336 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=4845390016 soc_ddr_write_bytes=1226752 mif_ar=203322 mif_r_beats=814232 mif_ar_stall=404 mif_first_r_wait=3869375 mif_r_gaps=0 mif_r_backpressure=0 mif_active=5488679 mif_inter_request_idle=454209356 mif_dma_requests=38516 mif_program_requests=202861 mif_dma_owner_active=439142 mif_program_owner_active=5284397 mif_dma_wait=266 mif_program_wait=392 mif_dma_valid_idle=38524 mif_program_valid_idle=203755 mif_no_request_idle=454014094 mif_no_req_mask0=21274507 mif_no_req_mask1=120626267 mif_no_req_mask2=77330879 mif_no_req_mask3=158243448 mif_no_req_mask4=45196813 mif_no_req_mask5=7184727 mif_no_req_mask6=23695364 mif_no_req_mask7=482082 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x10000ed880 program_fetched=60776 program_processed=60762 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=4221819 dma_l1_stalls=413 matrix_l1_stalls=15154 complex_l1_stalls=48798 pe_issues=13001276 matrix_perf_contract=3 matrix_compute_window_cycles=21579317 matrix_active_step_cycles=13001276 matrix_active_pe_slots=1183814144 matrix_available_pe_slots=2762152576 dma_matrix_overlap_cycles=161839947 cpu_instructions=276897077 program_submitted=60279 program_completed=60271 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=337 completion_id=345 group_requant_state=17 group_requant_phase=1 group_requant_accum_cycles=165315686 group_requant_reduce_cycles=19599293 group_requant_final_cycles=67279916 group_requant_profile_cycles=66362264 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=9480020 group_requant_accum_epilogue_cycles=89439614 group_requant_reduce_datapath_cycles=2683053 group_requant_final_datapath_cycles=30324853 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=2545830 plic_irq_high_cycles=2545830 external_irq_trap_entries=10546 dma_ctrl_state=31 dma_ctrl_opcode=32 dma_ctrl_src_space=1 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x8000176c dma_no_req_l1_l1=118519093 dma_no_req_l1_ddr=567195 dma_no_req_ddr_l1=167450236 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=18481095 dma_l1_l1_copy_no_request_cycles=18256487 dma_no_req_state0=607635 dma_no_req_state1=79512 dma_no_req_state2=77947 dma_no_req_state3=2659125 dma_no_req_state4=85583 dma_no_req_state5=85456 dma_no_req_state6=4248395 dma_no_req_state7=2554948 dma_no_req_state8=2554988 dma_no_req_state9=5086040 dma_no_req_state10=35602343 dma_no_req_state11=1080172 dma_no_req_state14=5987030 dma_no_req_state15=42025792 dma_no_req_state17=1235043 dma_no_req_state18=86784 dma_no_req_state19=2916 dma_no_req_state20=1135 dma_no_req_state21=7987 dma_no_req_state22=15677 dma_no_req_state23=31861 dma_no_req_state24=52 dma_no_req_state25=52 dma_no_req_state26=52 dma_no_req_state27=14928576 dma_no_req_state31=167491423 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=3667717 mif_no_req_complex_opcode131=1179187 mif_no_req_complex_opcode133=5056907 mif_no_req_complex_opcode134=2596817 mif_no_req_complex_opcode135=2932772 mif_no_req_complex_opcode136=10725092 mif_no_req_complex_opcode139=2790071 mif_no_req_complex_opcode140=939848 mif_no_req_complex_opcode144=17201132 mif_no_req_complex_opcode145=3701180 mif_no_req_complex_opcode146=25768262 dma_no_req_opcode0=1 dma_no_req_opcode32=185700971 dma_no_req_opcode35=40568649 dma_no_req_opcode36=46777479 dma_no_req_opcode37=12916477 dma_no_req_opcode40=5752 dma_no_req_opcode41=567195 dma_no_req_op32_space0=18256487 dma_no_req_op32_space2=167444484 dma_no_req_op35_space0=40568649 dma_no_req_op36_space0=46777479 dma_no_req_op37_space0=12916477 dma_no_req_op40_space2=5752 dma_no_req_op41_space1=567195"
+        ],
+        "recent_events": []
+      },
+      "three_turn_1023.sim.log.stderr": {
+        "bytes": 1075,
+        "age_s": 2601,
+        "tail": "SOC_QWEN25_CHAT_INPUT_READY index=15\nSOC_QWEN25_CHAT_INPUT_READY index=16\nSOC_QWEN25_CHAT_INPUT_READY index=17\nSOC_QWEN25_CHAT_INPUT_READY index=18\nSOC_QWEN25_CHAT_INPUT_READY index=19\nSOC_QWEN25_CHAT_INPUT_READY index=20\nSOC_QWEN25_CHAT_INPUT_READY index=21\nSOC_QWEN25_CHAT_INPUT_READY index=22\nSOC_QWEN25_CHAT_INPUT_READY index=23\nSOC_QWEN25_CHAT_INPUT_READY index=24"
+      },
+      "three_turn_1023.stderr": {
+        "bytes": 159,
+        "age_s": 78590,
+        "tail": "None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used."
+      },
+      "three_turn_1023.stdout": {
+        "bytes": 260,
+        "age_s": 78582,
+        "tail": "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪（DDR 时序模型、UART 输入输出、持久 KV 会话）。\n上下文上限: 请求=32768，KV容量=32768，位置程序=1，当前可执行=32768 token。\n输入 /help 查看命令。\n你> Qwen> "
+      }
+    },
+    "l1_native_20261027": {
+      "manifest": {
+        "local_milestone": null,
+        "complex_native_fma": null,
+        "l1_arbitration": null,
+        "sampling_acceptance": false,
+        "source_files_stable_through_build": null,
+        "binary_sha256": "33f9a55741401a57fe847a17bd86373aa16b016e99765d29d2ee4349e1dbb37c"
+      },
+      "build.exit": {
+        "bytes": 2,
+        "age_s": 81429,
+        "tail": "0"
+      },
+      "nihao.sim.log": {
+        "bytes": 2306130,
+        "age_s": 144,
+        "progress": [
+          "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=456000000 host_wall_seconds=81281.134 accepted=1591341 dma_done=359599 matrix_done=1007023 complex_done=217199 dma_active=287287689 matrix_active=261131608 complex_active=77912218 matrix_complex_overlap_cycles=24281175 complex_requant=10839004 complex_fp32_requant=2353792 complex_norm=0 complex_dynamic_a8=3671462 complex_fp32_scale=28558343 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=2786987 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=17008320 complex_dynamic_a8_opcode=3671462 complex_fp32_mul_scale_opcode=25771356 complex_other=32489617 complex_act=3643765 complex_softmax=0 complex_rope=1184000 complex_f2i=5082945 complex_add_rescale=2583672 complex_mul_rescale=2986914 complex_argmax=0 npu_any_active=434813104 npu_session_active=455717916 axi_read_requests=1634847 axi_read_beats=149635766 axi_write_requests=37888 axi_write_beats=37888 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=149636177 soc_ddr_write_beats=37888 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=4788357664 soc_ddr_write_bytes=1212416 mif_ar=200940 mif_r_beats=804704 mif_ar_stall=396 mif_first_r_wait=3822276 mif_r_gaps=0 mif_r_backpressure=0 mif_active=5422632 mif_inter_request_idle=450277876 mif_dma_requests=38068 mif_program_requests=200479 mif_dma_owner_active=434046 mif_program_owner_active=5220616 mif_dma_wait=257 mif_program_wait=404 mif_dma_valid_idle=38076 mif_program_valid_idle=201374 mif_no_request_idle=450085801 mif_no_req_mask0=21027770 mif_no_req_mask1=119216214 mif_no_req_mask2=76424487 mif_no_req_mask3=156381718 mif_no_req_mask4=46060310 mif_no_req_mask5=7100565 mif_no_req_mask6=23418138 mif_no_req_mask7=476592 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x10000a3180 program_fetched=41720 program_processed=41709 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=4172490 dma_l1_stalls=411 matrix_l1_stalls=14975 complex_l1_stalls=48215 pe_issues=12848557 matrix_perf_contract=3 matrix_compute_window_cycles=21325965 matrix_active_step_cycles=12848557 matrix_active_pe_slots=1169878528 matrix_available_pe_slots=2729723520 dma_matrix_overlap_cycles=159933993 cpu_instructions=274485688 program_submitted=41373 program_completed=41365 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=740 completion_id=748 group_requant_state=11 group_requant_phase=1 group_requant_accum_cycles=163367570 group_requant_reduce_cycles=19369954 group_requant_final_cycles=66492556 group_requant_profile_cycles=65580831 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=9368165 group_requant_accum_epilogue_cycles=88385685 group_requant_reduce_datapath_cycles=2651674 group_requant_final_datapath_cycles=29969932 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=2515869 plic_irq_high_cycles=2515869 external_irq_trap_entries=10423 dma_ctrl_state=31 dma_ctrl_opcode=32 dma_ctrl_src_space=1 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x80001768 dma_no_req_l1_l1=117133849 dma_no_req_l1_ddr=560575 dma_no_req_ddr_l1=165480665 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=18264759 dma_l1_l1_copy_no_request_cycles=18042955 dma_no_req_state0=600475 dma_no_req_state1=78583 dma_no_req_state2=77035 dma_no_req_state3=2628039 dma_no_req_state4=84587 dma_no_req_state5=84461 dma_no_req_state6=4198750 dma_no_req_state7=2525091 dma_no_req_state8=2525131 dma_no_req_state9=5026605 dma_no_req_state10=35186279 dma_no_req_state11=1067548 dma_no_req_state14=5917064 dma_no_req_state15=41534658 dma_no_req_state17=1220610 dma_no_req_state18=85769 dma_no_req_state19=2902 dma_no_req_state20=1123 dma_no_req_state21=7900 dma_no_req_state22=15498 dma_no_req_state23=31479 dma_no_req_state24=53 dma_no_req_state25=53 dma_no_req_state26=52 dma_no_req_state27=14753983 dma_no_req_state31=165521361 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=3624781 mif_no_req_complex_opcode131=1165417 mif_no_req_complex_opcode133=4997750 mif_no_req_complex_opcode134=2566426 mif_no_req_complex_opcode135=2898406 mif_no_req_complex_opcode136=10600023 mif_no_req_complex_opcode139=2757416 mif_no_req_complex_opcode140=2344954 mif_no_req_complex_opcode144=16975678 mif_no_req_complex_opcode145=3657958 mif_no_req_complex_opcode146=25466795 dma_no_req_opcode0=1 dma_no_req_opcode32=183517877 dma_no_req_opcode35=40094559 dma_no_req_opcode36=46230811 dma_no_req_opcode37=12765523 dma_no_req_opcode40=5743 dma_no_req_opcode41=560575 dma_no_req_op32_space0=18042955 dma_no_req_op32_space2=165474922 dma_no_req_op35_space0=40094559 dma_no_req_op36_space0=46230811 dma_no_req_op37_space0=12765523 dma_no_req_op40_space2=5743 dma_no_req_op41_space1=560575"
+        ],
+        "recent_events": []
+      },
+      "nihao.sim.log.stderr": {
+        "bytes": 1075,
+        "age_s": 2248,
+        "tail": "SOC_QWEN25_CHAT_INPUT_READY index=15\nSOC_QWEN25_CHAT_INPUT_READY index=16\nSOC_QWEN25_CHAT_INPUT_READY index=17\nSOC_QWEN25_CHAT_INPUT_READY index=18\nSOC_QWEN25_CHAT_INPUT_READY index=19\nSOC_QWEN25_CHAT_INPUT_READY index=20\nSOC_QWEN25_CHAT_INPUT_READY index=21\nSOC_QWEN25_CHAT_INPUT_READY index=22\nSOC_QWEN25_CHAT_INPUT_READY index=23\nSOC_QWEN25_CHAT_INPUT_READY index=24"
+      },
+      "nihao.stderr": {
+        "bytes": 159,
+        "age_s": 81426,
+        "tail": "None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used."
+      },
+      "nihao.stdout": {
+        "bytes": 260,
+        "age_s": 81419,
+        "tail": "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪（DDR 时序模型、UART 输入输出、持久 KV 会话）。\n上下文上限: 请求=32768，KV容量=32768，位置程序=1，当前可执行=32768 token。\n输入 /help 查看命令。\n你> Qwen> "
+      },
+      "three_turn_1023.sim.log": {
+        "bytes": 2418093,
+        "age_s": 113,
+        "progress": [
+          "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=478000000 host_wall_seconds=81312.296 accepted=1668203 dma_done=376935 matrix_done=1055755 complex_done=227632 dma_active=301046947 matrix_active=273745205 complex_active=81771598 matrix_complex_overlap_cycles=25463774 complex_requant=11362072 complex_fp32_requant=2465120 complex_norm=0 complex_dynamic_a8=3847555 complex_fp32_scale=29947791 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=2918806 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=17916808 complex_dynamic_a8_opcode=3847555 complex_fp32_mul_scale_opcode=27028985 complex_other=34149060 complex_act=3822569 complex_softmax=0 complex_rope=1240000 complex_f2i=5330226 complex_add_rescale=2705976 complex_mul_rescale=3133480 complex_argmax=0 npu_any_active=455795287 npu_session_active=477708288 axi_read_requests=1713610 axi_read_beats=156843367 axi_write_requests=39680 axi_write_beats=39680 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=156843778 soc_ddr_write_beats=39680 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=5019000896 soc_ddr_write_bytes=1269760 mif_ar=210629 mif_r_beats=843459 mif_ar_stall=418 mif_first_r_wait=4006167 mif_r_gaps=0 mif_r_backpressure=0 mif_active=5683270 mif_inter_request_idle=472006137 mif_dma_requests=39867 mif_program_requests=210161 mif_dma_owner_active=454538 mif_program_owner_active=5472243 mif_dma_wait=266 mif_program_wait=421 mif_dma_valid_idle=39875 mif_program_valid_idle=211056 mif_no_request_idle=471802201 mif_no_req_mask0=22038038 mif_no_req_mask1=124869244 mif_no_req_mask2=80119849 mif_no_req_mask3=163921658 mif_no_req_mask4=48368396 mif_no_req_mask5=7446630 mif_no_req_mask6=24559446 mif_no_req_mask7=498933 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x10000d3680 program_fetched=54088 program_processed=54073 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=4369806 dma_l1_stalls=435 matrix_l1_stalls=15681 complex_l1_stalls=50539 pe_issues=13463380 matrix_perf_contract=3 matrix_compute_window_cycles=22345292 matrix_active_step_cycles=13463380 matrix_active_pe_slots=1226125824 matrix_available_pe_slots=2860197376 dma_matrix_overlap_cycles=167645326 cpu_instructions=287729388 program_submitted=53653 program_completed=53645 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=821 completion_id=824 group_requant_state=17 group_requant_phase=1 group_requant_accum_cycles=171238626 group_requant_reduce_cycles=20312028 group_requant_final_cycles=69728259 group_requant_profile_cycles=68742838 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=9820482 group_requant_accum_epilogue_cycles=92643782 group_requant_reduce_datapath_cycles=2780468 group_requant_final_datapath_cycles=31428172 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=2637082 plic_irq_high_cycles=2637082 external_irq_trap_entries=10923 dma_ctrl_state=31 dma_ctrl_opcode=32 dma_ctrl_src_space=1 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x8000176c dma_no_req_l1_l1=122697715 dma_no_req_l1_ddr=587075 dma_no_req_ddr_l1=173451675 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=19152886 dma_l1_l1_copy_no_request_cycles=18920040 dma_no_req_state0=629406 dma_no_req_state1=82371 dma_no_req_state2=80749 dma_no_req_state3=2754925 dma_no_req_state4=88668 dma_no_req_state5=88532 dma_no_req_state6=4397423 dma_no_req_state7=2644604 dma_no_req_state8=2644647 dma_no_req_state9=5264355 dma_no_req_state10=36850539 dma_no_req_state11=1118046 dma_no_req_state14=6196931 dma_no_req_state15=43499194 dma_no_req_state17=1278347 dma_no_req_state18=89908 dma_no_req_state19=3014 dma_no_req_state20=1174 dma_no_req_state21=8264 dma_no_req_state22=16228 dma_no_req_state23=32988 dma_no_req_state24=55 dma_no_req_state25=55 dma_no_req_state26=54 dma_no_req_state27=15471696 dma_no_req_state31=173494292 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=3802662 mif_no_req_complex_opcode131=1220518 mif_no_req_complex_opcode133=5240812 mif_no_req_complex_opcode134=2687940 mif_no_req_complex_opcode135=3040599 mif_no_req_complex_opcode136=11111369 mif_no_req_complex_opcode139=2887845 mif_no_req_complex_opcode140=2455871 mif_no_req_complex_opcode144=17882639 mif_no_req_complex_opcode145=3833579 mif_no_req_complex_opcode146=26709570 dma_no_req_opcode0=1 dma_no_req_opcode32=192365747 dma_no_req_opcode35=41990927 dma_no_req_opcode36=48417422 dma_no_req_opcode37=13369325 dma_no_req_opcode40=5968 dma_no_req_opcode41=587075 dma_no_req_op32_space0=18920040 dma_no_req_op32_space2=173445707 dma_no_req_op35_space0=41990927 dma_no_req_op36_space0=48417422 dma_no_req_op37_space0=13369325 dma_no_req_op40_space2=5968 dma_no_req_op41_space1=587075"
+        ],
+        "recent_events": []
+      },
+      "three_turn_1023.sim.log.stderr": {
+        "bytes": 1112,
+        "age_s": 2648,
+        "tail": "SOC_QWEN25_CHAT_INPUT_READY index=16\nSOC_QWEN25_CHAT_INPUT_READY index=17\nSOC_QWEN25_CHAT_INPUT_READY index=18\nSOC_QWEN25_CHAT_INPUT_READY index=19\nSOC_QWEN25_CHAT_INPUT_READY index=20\nSOC_QWEN25_CHAT_INPUT_READY index=21\nSOC_QWEN25_CHAT_INPUT_READY index=22\nSOC_QWEN25_CHAT_INPUT_READY index=23\nSOC_QWEN25_CHAT_INPUT_READY index=24\nSOC_QWEN25_CHAT_INPUT_READY index=25"
+      },
+      "three_turn_1023.stderr": {
+        "bytes": 159,
+        "age_s": 81426,
+        "tail": "None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used."
+      },
+      "three_turn_1023.stdout": {
+        "bytes": 260,
+        "age_s": 81418,
+        "tail": "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪（DDR 时序模型、UART 输入输出、持久 KV 会话）。\n上下文上限: 请求=32768，KV容量=32768，位置程序=1，当前可执行=32768 token。\n输入 /help 查看命令。\n你> Qwen> "
+      }
+    },
+    "complex_reset_20261026": {
+      "nihao.exit": {
+        "bytes": 2,
+        "age_s": 48674,
+        "tail": "0"
+      },
+      "nihao.sim.log": {
+        "bytes": 5532585,
+        "age_s": 48675,
+        "progress": [
+          "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=997000000 host_wall_seconds=109165.736 accepted=3011878 dma_done=659619 matrix_done=1940261 complex_done=397467 dma_active=409133047 matrix_active=784780306 complex_active=142233640 matrix_complex_overlap_cycles=43571150 complex_requant=19352485 complex_fp32_requant=4198656 complex_norm=0 complex_dynamic_a8=6585171 complex_fp32_scale=51090604 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=4973678 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=32945472 complex_dynamic_a8_opcode=6585171 complex_fp32_mul_scale_opcode=46116926 complex_other=61006724 complex_act=6498651 complex_softmax=0 complex_rope=2112000 complex_f2i=9080961 complex_add_rescale=4612608 complex_mul_rescale=5337084 complex_argmax=419947 npu_any_active=943559201 npu_session_active=996638907 axi_read_requests=3221946 axi_read_beats=301087652 axi_write_requests=67584 axi_write_beats=67584 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=301088230 soc_ddr_write_beats=67584 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=9634823360 soc_ddr_write_bytes=2162688 mif_ar=379876 mif_r_beats=1520393 mif_ar_stall=438 mif_first_r_wait=4110682 mif_r_gaps=0 mif_r_backpressure=0 mif_active=7092737 mif_inter_request_idle=989399012 mif_dma_requests=67900 mif_program_requests=379278 mif_dma_owner_active=773988 mif_program_owner_active=6759330 mif_dma_wait=444 mif_program_wait=735 mif_dma_valid_idle=67908 mif_program_valid_idle=380188 mif_no_request_idle=988998499 mif_no_req_mask0=52875479 mif_no_req_mask1=58833377 mif_no_req_mask2=403807943 mif_no_req_mask3=332876135 mif_no_req_mask4=84699178 mif_no_req_mask5=13043810 mif_no_req_mask6=42029012 mif_no_req_mask7=853558 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x1000128600 program_fetched=75840 program_processed=75826 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=7442820 dma_l1_stalls=1736 matrix_l1_stalls=38631 complex_l1_stalls=154633 pe_issues=38829408 matrix_perf_contract=3 matrix_compute_window_cycles=54953688 matrix_active_step_cycles=38829408 matrix_active_pe_slots=2343429120 matrix_available_pe_slots=7034072064 dma_matrix_overlap_cycles=335527549 cpu_instructions=599945379 program_submitted=75322 program_completed=75314 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=43 completion_id=49 group_requant_state=0 group_requant_phase=3 group_requant_accum_cycles=542902800 group_requant_reduce_cycles=34600146 group_requant_final_cycles=118784885 group_requant_profile_cycles=117127234 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=45175633 group_requant_accum_epilogue_cycles=157842133 group_requant_reduce_datapath_cycles=4736466 group_requant_final_datapath_cycles=53541113 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=4659085 plic_irq_high_cycles=4659085 external_irq_trap_entries=21236 dma_ctrl_state=31 dma_ctrl_opcode=32 dma_ctrl_src_space=1 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x80001760 dma_no_req_l1_l1=66956895 dma_no_req_l1_ddr=999928 dma_no_req_ddr_l1=337650057 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=32666323 dma_l1_l1_copy_no_request_cycles=32265568 dma_no_req_state0=1101875 dma_no_req_state1=140157 dma_no_req_state2=137260 dma_no_req_state3=4690212 dma_no_req_state4=150960 dma_no_req_state5=150727 dma_no_req_state6=2104365 dma_no_req_state7=200234 dma_no_req_state8=200251 dma_no_req_state9=316167 dma_no_req_state10=2212699 dma_no_req_state11=1904313 dma_no_req_state14=1904374 dma_no_req_state15=13535540 dma_no_req_state17=1907009 dma_no_req_state18=153161 dma_no_req_state19=5080 dma_no_req_state20=2006 dma_no_req_state21=14092 dma_no_req_state22=27600 dma_no_req_state23=10661639 dma_no_req_state24=95 dma_no_req_state25=94 dma_no_req_state26=94 dma_no_req_state27=26364100 dma_no_req_state31=337722776 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=6465915 mif_no_req_complex_opcode131=2078892 mif_no_req_complex_opcode133=8930624 mif_no_req_complex_opcode134=4582151 mif_no_req_complex_opcode135=5182988 mif_no_req_complex_opcode136=18931737 mif_no_req_complex_opcode139=4921797 mif_no_req_complex_opcode140=4182885 mif_no_req_complex_opcode141=326275 mif_no_req_complex_opcode144=32887321 mif_no_req_complex_opcode145=6561139 mif_no_req_complex_opcode146=45573833 dma_no_req_opcode0=1 dma_no_req_opcode32=369905542 dma_no_req_opcode35=7501005 dma_no_req_opcode36=4418876 dma_no_req_opcode37=22771445 dma_no_req_opcode40=10083 dma_no_req_opcode41=999928 dma_no_req_op32_space0=32265568 dma_no_req_op32_space2=337639974 dma_no_req_op35_space0=7501005 dma_no_req_op36_space0=4418876 dma_no_req_op37_space0=22771445 dma_no_req_op40_space2=10083 dma_no_req_op41_space1=999928"
+        ],
+        "recent_events": [
+          "SOC_QWEN25_CHAT_TOKEN turn=1 index=14 token=151645 context=44 program_cycles=26184264 overlapped_with_npu=0 uart_text=1 text_bytes=0 text_hex= text_complete_cycle=971117149 text_interval_cycles=0 text_elapsed_cycles=971066915 serial_complete_cycle=997301642",
+          "SOC_QWEN25_CHAT_TURN_END turn=1 generated_tokens=15 stopped_on_eos=1 retained_context=44 kv_length=44 wall_cycles=997280667 npu_cycles=996964558"
+        ]
+      },
+      "nihao.sim.log.stderr": {
+        "bytes": 2131,
+        "age_s": 48675,
+        "tail": "SOC_QWEN25_CHAT_INPUT_READY index=23\nSOC_QWEN25_CHAT_INPUT_READY index=24\nSOC_QWEN25_CHAT_INPUT_READY index=25\nSOC_QWEN25_CHAT_INPUT_READY index=26\nSOC_QWEN25_CHAT_INPUT_READY index=27\nSOC_QWEN25_CHAT_INPUT_READY index=28\nSOC_QWEN25_CHAT_INPUT_READY index=29\n\u001b]777;Q25T;1;0;108386;30;26089118;1;6\u0007你好\u001b]777;Q25T;1;1;0;31;26094158;1;1\u0007!\u001b]777;Q25T;1;2;6567;32;26101655;1;2\u0007 �\u001b]777;Q25T;1;3;60757;33;26109913;1;2\u0007��\u001b]777;Q25T;1;4;52801;34;26116737;1;3\u0007好\u001b]777;Q25T;1;5;30;35;26121634;1;1\u0007?\u001b]777;Q25T;1;6;220;36;26129170;1;1\u0007 \u001b]777;Q25T;1;7;14880;37;26137482;1;3\u0007请\u001b]777;Q25T;1;8;56007;38;26144204;1;3\u0007问\u001b]777;Q25T;1;9;104139;39;26149367;1;9\u0007有什么\u001b]777;Q25T;1;10;111728;40;26156857;1;12\u0007可以帮助\u001b]777;Q25T;1;11;101214;41;26165448;1;6\u0007您的\u001b]777;Q25T;1;12;101037;42;26171765;1;3\u0007吗\u001b]777;Q25T;1;13;11319;43;26176874;1;3\u0007？\u001b]777;Q25T;1;14;151645;44;26184264;0;0\u0007SOC_QWEN25_CHAT_TURN_END turn=1 generated_tokens=15 stopped_on_eos=1 retained_context=44 kv_length=44 wall_cycles=997280667 npu_cycles=996964558\nSOC_QWEN25_CHAT_READY position_count=32768 retained_context=44 kv_capacity=32768 uart_text=1\nSOC_QWEN25_CHAT_EXIT"
+      },
+      "nihao.stderr": {
+        "bytes": 159,
+        "age_s": 157883,
+        "tail": "None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used."
+      },
+      "nihao.stdout": {
+        "bytes": 461,
+        "age_s": 48675,
+        "tail": "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪（DDR 时序模型、UART 输入输出、持久 KV 会话）。\n上下文上限: 请求=32768，KV容量=32768，位置程序=1，当前可执行=32768 token。\n输入 /help 查看命令。\n你> Qwen> 你好! 您好? 请问有什么可以帮助您的吗？\n[UART文字完成，包含prefill] [SoC] 971066915 cycles, 4.855335 s @200 MHz, 2.883426 token/s, context=44\n[UART decode] 7.651682 token/s\n你> "
+      },
+      "three_turn_1023.sim.log": {
+        "bytes": 7662202,
+        "age_s": 26,
+        "progress": [
+          "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=1378000000 host_wall_seconds=157855.819 accepted=4171933 dma_done=920255 matrix_done=2676797 complex_done=554852 dma_active=561885950 matrix_active=1079339297 complex_active=203345614 matrix_complex_overlap_cycles=61166486 complex_requant=27172929 complex_fp32_requant=5896408 complex_norm=0 complex_dynamic_a8=9236943 complex_fp32_scale=71727301 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=6984863 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=50055222 complex_dynamic_a8_opcode=9236943 complex_fp32_mul_scale_opcode=64742438 complex_other=89312033 complex_act=9126404 complex_softmax=0 complex_rope=2966000 complex_f2i=12748904 complex_add_rescale=6475560 complex_mul_rescale=7490118 complex_argmax=449824 npu_any_active=1303858539 npu_session_active=1377483344 axi_read_requests=4422261 axi_read_beats=411399291 axi_write_requests=94912 axi_write_beats=94912 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=411399902 soc_ddr_write_beats=94912 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=13164796864 soc_ddr_write_bytes=3037184 mif_ar=526138 mif_r_beats=2105407 mif_ar_stall=588 mif_first_r_wait=5531079 mif_r_gaps=0 mif_r_backpressure=0 mif_active=9674638 mif_inter_request_idle=1367642056 mif_dma_requests=95357 mif_program_requests=525411 mif_dma_owner_active=1087194 mif_program_owner_active=9201615 mif_dma_wait=632 mif_program_wait=1027 mif_dma_valid_idle=95365 mif_program_valid_idle=526323 mif_no_request_idle=1367069418 mif_no_req_mask0=73351381 mif_no_req_mask1=80551240 mif_no_req_mask2=554838346 mif_no_req_mask3=457229396 mif_no_req_mask4=122726227 mif_no_req_mask5=18192991 mif_no_req_mask6=59000979 mif_no_req_mask7=1198851 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x10000c5780 program_fetched=50520 program_processed=50510 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=10452330 dma_l1_stalls=2434 matrix_l1_stalls=54353 complex_l1_stalls=216924 pe_issues=49221008 matrix_perf_contract=3 matrix_compute_window_cycles=71529858 matrix_active_step_cycles=49221008 matrix_active_pe_slots=3205160960 matrix_available_pe_slots=9155821824 dma_matrix_overlap_cycles=460758909 cpu_instructions=829203828 program_submitted=50111 program_completed=50103 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=325 completion_id=333 group_requant_state=17 group_requant_phase=1 group_requant_accum_cycles=762158826 group_requant_reduce_cycles=48576709 group_requant_final_cycles=166765348 group_requant_profile_cycles=164432025 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=63425053 group_requant_accum_epilogue_cycles=221590900 group_requant_reduce_datapath_cycles=6650229 group_requant_final_datapath_cycles=75167844 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=6475668 plic_irq_high_cycles=6475668 external_irq_trap_entries=28923 dma_ctrl_state=31 dma_ctrl_opcode=32 dma_ctrl_src_space=1 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x80001764 dma_no_req_l1_l1=94006007 dma_no_req_l1_ddr=1404247 dma_no_req_ddr_l1=461762224 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=45849835 dma_l1_l1_copy_no_request_cycles=45287751 dma_no_req_state0=1535778 dma_no_req_state1=196790 dma_no_req_state2=192756 dma_no_req_state3=6585189 dma_no_req_state4=211931 dma_no_req_state5=211628 dma_no_req_state6=2955190 dma_no_req_state7=281154 dma_no_req_state8=281167 dma_no_req_state9=444003 dma_no_req_state10=3107395 dma_no_req_state11=2674275 dma_no_req_state14=2674371 dma_no_req_state15=19008349 dma_no_req_state17=2678074 dma_no_req_state18=215048 dma_no_req_state19=7174 dma_no_req_state20=2819 dma_no_req_state21=19795 dma_no_req_state22=38744 dma_no_req_state23=14972837 dma_no_req_state24=132 dma_no_req_state25=130 dma_no_req_state26=130 dma_no_req_state27=37013302 dma_no_req_state31=461864317 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=9080462 mif_no_req_complex_opcode131=2919513 mif_no_req_complex_opcode133=12537783 mif_no_req_complex_opcode134=6432899 mif_no_req_complex_opcode135=7274025 mif_no_req_complex_opcode136=26582027 mif_no_req_complex_opcode139=6911972 mif_no_req_complex_opcode140=5874267 mif_no_req_complex_opcode141=349552 mif_no_req_complex_opcode144=49973542 mif_no_req_complex_opcode145=9203046 mif_no_req_complex_opcode146=63979959 dma_no_req_opcode0=1 dma_no_req_opcode32=507035766 dma_no_req_opcode35=10533937 dma_no_req_opcode36=6205738 dma_no_req_opcode37=31978580 dma_no_req_opcode40=14209 dma_no_req_opcode41=1404247 dma_no_req_op32_space0=45287751 dma_no_req_op32_space2=461748015 dma_no_req_op35_space0=10533937 dma_no_req_op36_space0=6205738 dma_no_req_op37_space0=31978580 dma_no_req_op40_space2=14209 dma_no_req_op41_space1=1404247"
+        ],
+        "recent_events": []
+      },
+      "three_turn_1023.sim.log.stderr": {
+        "bytes": 2522,
+        "age_s": 1742,
+        "tail": "SOC_QWEN25_CHAT_INPUT_READY index=37\nSOC_QWEN25_CHAT_INPUT_READY index=38\nSOC_QWEN25_CHAT_INPUT_READY index=39\nSOC_QWEN25_CHAT_INPUT_READY index=40\nSOC_QWEN25_CHAT_INPUT_READY index=41\nSOC_QWEN25_CHAT_INPUT_READY index=42\nSOC_QWEN25_CHAT_INPUT_READY index=43\nSOC_QWEN25_CHAT_INPUT_READY index=44\nSOC_QWEN25_CHAT_INPUT_READY index=45\n\u001b]777;Q25T;1;0;103942;46;26199393;1;6\u0007当然\u001b]777;Q25T;1;1;73670;47;26204534;1;6\u0007可以\u001b]777;Q25T;1;2;3837;48;26211864;1;3\u0007，\u001b]777;Q25T;1;3;35946;49;26220074;1;3\u0007我\u001b]777;Q25T;1;4;44063;50;26226859;1;3\u0007将\u001b]777;Q25T;1;5;11622;51;26232087;1;3\u0007用\u001b]777;Q25T;1;6;104105;52;26239508;1;6\u0007英语\u001b]777;Q25T;1;7;2073;53;26247913;1;3\u0007“\u001b]777;Q25T;1;8;108386;54;26254437;1;6\u0007你好\u001b]777;Q25T;1;9;854;55;26259530;1;3\u0007”\u001b]777;Q25T;1;10;36407;56;26266920;1;3\u0007来\u001b]777;Q25T;1;11;100157;57;26275133;1;6\u0007介绍\u001b]777;Q25T;1;12;99283;58;26282022;1;6\u0007自己\u001b]777;Q25T;1;13;90395;59;26287023;1;6\u0007，并\u001b]777;Q25T;1;14;99957;60;26294533;1;6\u0007告诉\u001b]777;Q25T;1;15;87026;61;26302822;1;3\u0007您"
+      },
+      "three_turn_1023.stderr": {
+        "bytes": 159,
+        "age_s": 157883,
+        "tail": "None of PyTorch, TensorFlow >= 2.0, or Flax have been found. Models won't be available and only tokenizers, configuration and file/data utilities can be used."
+      },
+      "three_turn_1023.stdout": {
+        "bytes": 332,
+        "age_s": 1742,
+        "tail": "Qwen2.5-0.5B-Instruct INT4 SoC 仿真对话终端已就绪（DDR 时序模型、UART 输入输出、持久 KV 会话）。\n上下文上限: 请求=32768，KV容量=32768，位置程序=1，当前可执行=32768 token。\n输入 /help 查看命令。\n你> Qwen> 当然可以，我将用英语“你好”来介绍自己，并告诉您"
+      }
+    }
+  },
+  "compiled_soc_configuration": {
+    "evidence": "native_fma_20261027/build.log --top-module command",
+    "matrix_physical_pe_count": 128,
+    "complex_online_lanes": 4,
+    "npu_axi_bits": 256,
+    "system_axi_bits": 256,
+    "manifest_complex_online_pv_lanes": 8,
+    "manifest_mismatch": true
+  },
+  "l1_critical_path": {
+    "source": "g_client[14].request_head_q",
+    "destination": "g_client[5].request_head_q",
+    "data_path_ns": 10.491,
+    "logic_ns": 1.822,
+    "route_ns": 8.669,
+    "logic_levels": 19
+  }
+}
