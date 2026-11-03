@@ -558,23 +558,40 @@ module npu_matrix_group_requant_controller #(
   assign profile_shift_data[1] = decoded_profile_shift1;
   assign profile_zero_data[0] = decoded_profile_zero0;
   assign profile_zero_data[1] = decoded_profile_zero1;
+  logic profile_write_bank_q;
+  logic [15:0] profile_capture_mask;
+  logic [0:1][46:0] profile_capture_data;
+  logic [0:15][46:0] profile_read_data;
+  // 写 bank 在一组读事务发射前锁存，跨 ACC_PIPE→PROF_ENTRY/换组保持不变。
+  // 不能组合使用 ~group_q[0]，否则换组时尚在途的响应会写入错误 bank。
+  always_ff @(posedge clk_i or negedge reset_n)
+    if(!reset_n)profile_write_bank_q<=0;
+    else if(control_q.state_q==PROF_HEAD)profile_write_bank_q<=0;
+    else if(control_q.state_q==ACC_PREP && control_q.group_q+1'b1<control_q.group_count_q)
+      profile_write_bank_q<=~control_q.group_q[0];
+  for(genvar entry=0;entry<2;entry++)begin:g_profile_payload
+    assign profile_capture_data[entry]={profile_multiplier_data[entry],
+        profile_shift_data[entry],profile_zero_data[entry]};
+  end
   for (genvar profile_column = 0; profile_column < 16; profile_column++) begin : g_profile_column
     wire selected_column = control_q.profile_compact_q
         ? (control_q.profile_rsp_q[2:0] == 3'(profile_column/2) &&
            (profile_column%2 == 0 || compact_has_entry1))
         : control_q.profile_rsp_q[3:0] == 4'(profile_column);
-    always_ff @(posedge clk_i or negedge reset_n) begin
-      if (!reset_n) begin
-        weight_multiplier_q[profile_column] <= '0;
-        weight_shift_q[profile_column] <= '0;
-        weight_zero_q[profile_column] <= '0;
-      end else if (profile_write_valid && selected_column) begin
-        weight_multiplier_q[profile_column] <= profile_multiplier_data[profile_column%2];
-        weight_shift_q[profile_column] <= profile_shift_data[profile_column%2];
-        weight_zero_q[profile_column] <= profile_zero_data[profile_column%2];
-      end
-    end
+    assign profile_capture_mask[profile_column]=profile_write_valid && selected_column;
+    assign weight_multiplier_q[profile_column]=profile_read_data[profile_column][46:16];
+    assign weight_shift_q[profile_column]=profile_read_data[profile_column][15:8];
+    assign weight_zero_q[profile_column]=$signed(profile_read_data[profile_column][7:0]);
   end
+  npu_matrix_group_profile_buffer u_profile_buffer(
+    .clk_i,.reset_n,.read_bank_i(control_q.group_q[0]),.write_bank_i(profile_write_bank_q),
+    .capture_mask_i(profile_capture_mask),.capture_data_i(profile_capture_data),
+    .read_data_o(profile_read_data));
+`ifndef SYNTHESIS
+  always_ff @(posedge clk_i)if(reset_n && control_q.state_q==ACC_PIPE && profile_write_valid)
+    assert(profile_write_bank_q!=control_q.group_q[0])
+      else $fatal(1,"next group profile overwrote the active bank");
+`endif
 
   group_requant_control_state_t control_q, control_base, control_d;
   group_requant_setup_step_req_t setup_req;

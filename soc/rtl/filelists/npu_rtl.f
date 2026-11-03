@@ -204,6 +204,7 @@ rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_control_regist
 rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv
+rtl/engines/matrix/group_requant/memory/npu_matrix_group_profile_buffer.sv
 rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv
 rtl/engines/matrix/npu_matrix_engine.sv
 rtl/engines/matrix/array/npu_matrix_outer_pe.sv

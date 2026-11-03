@@ -236,12 +236,21 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
         ACC_PREP: begin
           rsp_o.profile_prefetch_q = 1'b0;
           rsp_o.profile_complete_q = 1'b0;
+          // 当前/下一组分属两个参数 bank；算术刚启动即可预取，无须等待逐列捕获完毕。
+          if (req_i.group_q+1'b1 < req_i.group_count_q) begin
+            rsp_o.profile_prefetch_q = 1'b1;
+            rsp_o.profile_group_addr_q = req_i.profile_group_addr_q+
+                ({15'd0,req_i.profile_beat_count_q}<<3);
+            rsp_o.profile_req_q = 0;
+            rsp_o.profile_rsp_q = 0;
+            rsp_o.profile_error_q = 1'b0;
+          end
           rsp_o.state_q = ACC_PIPE;
         end
         ACC_PIPE: begin
-          /* All old-group operands are owned by the input pipeline before
-           * multiply issue. Refill profile while prepare/multiply/retirement
-           * proceed; no second profile bank is required. */
+          /* ACC_PREP normally starts the other profile bank immediately.
+           * Retain safe late admission if a restarted phase has not yet
+           * admitted its prefetch; current operands are then input-owned. */
           if (req_i.acc_released && !req_i.profile_prefetch_q &&
               req_i.group_q+1'b1 < req_i.group_count_q) begin
             rsp_o.profile_prefetch_q = 1'b1;

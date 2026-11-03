@@ -69,6 +69,7 @@ MATRIX_SRCS := \
 	matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
   matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv \
+  matrix/group_requant/memory/npu_matrix_group_profile_buffer.sv \
   matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_final_pipeline.sv \
 	matrix/group_requant/datapath/npu_matrix_group_requant_final_rne.sv \
@@ -598,6 +599,7 @@ matrix-group-requant-profile:
 		matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
   matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv \
+  matrix/group_requant/memory/npu_matrix_group_profile_buffer.sv \
   matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		tb/tb_npu_matrix_group_requant_profile_stream.sv
 	$(OBJ_ROOT)/matrix-group-requant-profile/Vtb_npu_matrix_group_requant_profile_stream
@@ -636,6 +638,7 @@ matrix-group-requant-group-pipeline:
 		matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv \
 		matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
   matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv \
+  matrix/group_requant/memory/npu_matrix_group_profile_buffer.sv \
   matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		tb/tb_npu_matrix_group_requant_group_pipeline.sv
 	$(OBJ_ROOT)/matrix-group-requant-group-pipeline/Vtb_npu_matrix_group_requant_group_pipeline

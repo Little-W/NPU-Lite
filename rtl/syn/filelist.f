@@ -111,6 +111,7 @@ rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_contr
 rtl_snapshot/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv
 rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv
 rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv
+rtl_snapshot/engines/matrix/group_requant/memory/npu_matrix_group_profile_buffer.sv
 rtl_snapshot/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv
 rtl_snapshot/engines/matrix/npu_matrix_engine.sv
 rtl_snapshot/engines/context/npu_mv_l1_request_fifo.sv

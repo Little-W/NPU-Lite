@@ -190,6 +190,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_control_registers.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/memory/npu_matrix_group_profile_buffer.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_engine.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/vector/npu_vector_exec_pipeline.sv

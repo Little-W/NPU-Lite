@@ -805,6 +805,7 @@ matrix-stream-test:
 		engines/matrix/group_requant/datapath/npu_matrix_group_requant_high_word_check.sv \
   engines/matrix/group_requant/control/npu_matrix_group_requant_numeric_events.sv \
   engines/matrix/group_requant/control/npu_matrix_group_requant_profile_retire_step.sv \
+  engines/matrix/group_requant/memory/npu_matrix_group_profile_buffer.sv \
   engines/matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
