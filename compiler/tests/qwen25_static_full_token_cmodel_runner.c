@@ -2,6 +2,7 @@
 
 #include "npu_cmodel.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdint.h>
@@ -27,6 +28,47 @@
 #define EXTERNAL_DESCRIPTOR_BYTES 256u
 #define KV_CAPACITY_TOKENS 32768u
 #define KV_RECORD_PAIR_BYTES 512u
+
+/* 测试器显式记录物理规模；不能把旧 16-PE/4-PV 默认值当作宽 SoC 的周期证据。
+ * 外存周期模型仍是 legacy 64 bit，以下配置不伪造 256-bit DDR 的精确时序。 */
+static int hardware_option(const char *name, unsigned fallback, unsigned *result)
+{
+    const char *text = getenv(name);
+    char *tail;
+    unsigned long value;
+    if (text == NULL) { *result = fallback; return 0; }
+    errno = 0;
+    value = strtoul(text, &tail, 10);
+    if (errno != 0 || text == tail || *tail != '\0' || value > 256u)
+        return -1;
+    *result = (unsigned)value;
+    return 0;
+}
+
+static int soc_hardware_config(npu_config_t *config)
+{
+    unsigned pes, pv, banks;
+    npu_config_reference(config);
+    if (hardware_option("NPU_CMODEL_MATRIX_PES", config->matrix_physical_pes, &pes) ||
+        hardware_option("NPU_CMODEL_ONLINE_PV_LANES", config->online_pv_lanes, &pv) ||
+        hardware_option("NPU_CMODEL_L1_BANKS", config->l1_banks, &banks) ||
+        (pes != 4u && pes != 8u && pes != 16u && pes != 128u) ||
+        (pv != 4u && pv != 8u) || banks == 0u || banks > 64u ||
+        (banks & (banks-1u)) != 0u) {
+        fprintf(stderr, "invalid CModel hardware configuration\n");
+        return -1;
+    }
+    config->matrix_physical_pes = (uint8_t)pes;
+    config->online_pv_lanes = (uint8_t)pv;
+    config->l1_banks = (uint16_t)banks;
+    config->l1_bytes = L1_BYTES;
+    config->task_entries = RTL_TASK_ENTRIES;
+    printf("QWEN25_CMODEL_HARDWARE matrix_pes=%u online_pv_lanes=%u l1_banks=%u "
+           "l1_bytes=%u task_entries=%u timing_bus_bits=%u cycle_estimate_only=1\n",
+           pes, pv, banks, (unsigned)config->l1_bytes,
+           (unsigned)config->task_entries, NPU_REF_BUS_DATA_BITS);
+    return 0;
+}
 
 typedef struct {
     uint64_t count;
@@ -797,9 +839,7 @@ static int run_token_sequence(
     bases[3] = (uint64_t)parameter_base;
     bases[4] = (uint64_t)(parameter_base + kv_runtime_offset);
     bases[5] = (uint64_t)parameter_base;
-    npu_config_reference(&config);
-    config.l1_bytes = L1_BYTES;
-    config.task_entries = RTL_TASK_ENTRIES;
+    if (soc_hardware_config(&config) != 0) goto done;
     if (npu_model_init(&model, &config, l1, L1_BYTES, ddr, ddr_bytes) !=
             NPU_STATUS_SUCCESS ||
         npu_model_set_global_address_config(
@@ -950,6 +990,8 @@ int main(int argc, char **argv)
         getenv("QWEN25_CMODEL_TASK_TIMELINE") != NULL;
     int exit_code = 1;
 
+    if (argc == 2 && strcmp(argv[1], "--describe-hardware") == 0)
+        return soc_hardware_config(&config) == 0 ? 0 : 2;
     if (argc != 9 && argc != 11) {
         fprintf(stderr, "usage: runner CMD EMBED WEIGHT PARAM_KV CHECKPOINTS KV_OFFSET TOKEN OUTPUT [STOP_COMMAND L1_OUTPUT]\n");
         return 2;
@@ -1075,12 +1117,10 @@ int main(int argc, char **argv)
     bases[5] = (uint64_t)parameter_base;
     bases[4] = (uint64_t)(parameter_base + kv_runtime_offset);
 
-    npu_config_reference(&config);
-    config.l1_bytes = L1_BYTES;
     /* Match npu_single_core_top's physical task table.  The former 32-entry
      * reference default let compiler schedules pass an unrealistically deep
      * lookahead that blocks the eight-entry RTL scheduler. */
-    config.task_entries = RTL_TASK_ENTRIES;
+    if (soc_hardware_config(&config) != 0) goto cleanup;
     if (npu_model_init(&model, &config, l1, L1_BYTES, ddr, ddr_bytes) !=
             NPU_STATUS_SUCCESS ||
         npu_model_set_global_address_config(
