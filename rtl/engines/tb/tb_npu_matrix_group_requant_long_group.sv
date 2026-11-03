@@ -7,8 +7,9 @@ module tb_npu_matrix_group_requant_long_group #(
   parameter bit W4A8_PROFILE = 1'b0,
   parameter int unsigned PHYSICAL_PE_COUNT = 16
 );
-  // 16 个逻辑步骤各消耗 16 个 PE 槽；窗口另含一次准入拍。
-  localparam int unsigned EXPECTED_WINDOW = 256 / PHYSICAL_PE_COUNT + 1;
+  // 每个 group 共 256 个物理 PE 步骤；宽阵列缩短发射拍数，窗口另含一次准入拍。
+  localparam int unsigned EXPECTED_STEPS = 256 / PHYSICAL_PE_COUNT;
+  localparam int unsigned EXPECTED_WINDOW = EXPECTED_STEPS + 1;
   integer test_k, test_groups;
   logic [63:0] perf_window, perf_steps, perf_active_slots, perf_available_slots;
   longint sum_window=0,sum_steps=0,sum_active_slots=0,sum_available_slots=0;
@@ -145,14 +146,46 @@ module tb_npu_matrix_group_requant_long_group #(
   logic matrix_pe_issue;
   integer expected_dot [0:31];
   integer expected_shift;
+  // 与宽 SoC 使用相同的 4096-bit 原生读取口；旧 testbench 未接此口，128 PE 会永久等待。
+  localparam int FAST_DATA_W=4096;
+  logic fast_valid,fast_ready,fast_response_valid,fast_response_ready;
+  logic [20:0] fast_address;
+  logic [FAST_DATA_W/64-1:0] fast_mask;
+  logic [FAST_DATA_W-1:0] fast_response_data;
+  logic [2:0] fast_response_status;
+  integer native_reads=0;
+  assign fast_ready=!fast_response_valid || fast_response_ready;
+  always_ff @(posedge clk or negedge reset_n) begin
+    if(!reset_n)begin
+      fast_response_valid<=0;fast_response_data<=0;fast_response_status<=0;
+      native_reads<=0;
+    end else if(fast_ready)begin
+      fast_response_valid<=fast_valid;
+      if(fast_valid)begin
+        native_reads<=native_reads+1;
+        fast_response_data<=0;
+        fast_response_status<=fast_address[2:0]!=0 ? 3'd3 : 3'd0;
+        for(integer lane=0;lane<FAST_DATA_W/64;lane++)if(fast_mask[lane])begin
+          if(int'(fast_address)+lane*8>MEM_BYTES-8)fast_response_status<=3'd2;
+          else for(integer b=0;b<8;b++)
+            fast_response_data[lane*64+b*8+:8]<=l1.mem[int'(fast_address)+lane*8+b];
+        end
+      end
+    end
+  end
 
   npu_matrix_engine #(
     .OUTER_ENABLE(1'b1), .SCALAR_ENABLE(1'b0),
     .W4A8_ONLY(W4A8_PROFILE), .PHYSICAL_PE_COUNT(PHYSICAL_PE_COUNT),
+    .FAST_L1_DATA_W(FAST_DATA_W),
     .MQR1_REQUANT_ENABLE(!W4A8_PROFILE),
     .BASE_MUL_ROWS(8), .BASE_MUL_COLS(16)
   ) dut (
     .clk_i(clk), .reset_n(reset_n),
+    .fast_l1_req_valid_o(fast_valid),.fast_l1_req_ready_i(fast_ready),
+    .fast_l1_req_addr_o(fast_address),.fast_l1_req_mask_o(fast_mask),
+    .fast_l1_rsp_valid_i(fast_response_valid),.fast_l1_rsp_ready_o(fast_response_ready),
+    .fast_l1_rsp_data_i(fast_response_data),.fast_l1_rsp_status_i(fast_response_status),
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .opcode_i(opcode), .desc_i(desc),
     .task_outer_supported_o(), .local_psum_valid_o(),
@@ -595,9 +628,9 @@ module tb_npu_matrix_group_requant_long_group #(
         $fatal(1,"long FINAL K=%0d col=%0d got=%0d expected=%0d",test_k,col,
                read_s16(SCRATCH_BASE+col*2),expected);
     end
-    if (direct_task_count!=test_groups || pe_issue_count!=test_groups*16)
+    if (direct_task_count!=test_groups || pe_issue_count!=test_groups*EXPECTED_STEPS)
       $fatal(1,"long group PE count=%0d tasks=%0d",pe_issue_count,direct_task_count);
-    if (sum_window != test_groups*EXPECTED_WINDOW || sum_steps != test_groups*16 ||
+    if (sum_window != test_groups*EXPECTED_WINDOW || sum_steps != test_groups*EXPECTED_STEPS ||
         sum_active_slots != test_groups*256 || sum_available_slots != test_groups*EXPECTED_WINDOW*PHYSICAL_PE_COUNT)
       $fatal(1,"physical counters window=%0d steps=%0d active=%0d available=%0d",
           sum_window,sum_steps,sum_active_slots,sum_available_slots);

@@ -80,7 +80,9 @@ module npu_matrix_group_requant_accum_pipeline (
   assign mul_multiplier_o = prep_multiplier_q;
   assign commit_valid_o = commit_valid_q && !commit_error_q && !failed_q;
   assign error_o = failed_q;
-  assign released_o = running_q && issued_all_q;
+  // 最后一列进入 input_* 寄存器后，所有旧 group 源操作数已归本流水所有。
+  // 不必等其通过 prepare/乘法发射，父控制器即可重填 profile；乘法反压不延迟释放。
+  assign released_o = running_q && captured_all_q;
   assign add_sum = $signed({add_product_q[63],add_product_q}) +
                    $signed({add_existing_q[63],add_existing_q});
   assign aligned_existing = $signed({{16{input_wide_q[63]}},input_wide_q}) <<<

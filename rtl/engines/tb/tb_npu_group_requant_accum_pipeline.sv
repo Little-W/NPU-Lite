@@ -19,16 +19,19 @@ module tb_npu_group_requant_accum_pipeline;
   logic commit_valid, released, done, error_flag;
   integer cycle=0, issued=0, committed=0, previous_issue=-1, first_cycle=0;
   logic checking=0;
+  logic poison_sources=0;
+  integer captured=0,release_cycle=0,issue_cycle=0;
   longint signed expected_value;
   integer expected_shift, wshift, cshift;
 
-  assign partial_value=32'(integer'(column)*19-151);
-  assign activation_sum=32'(integer'(column)*3-17);
-  assign zero_point=8'(integer'(column)%7-3);
-  assign multiplier=31'h40000000;
-  assign weight_shift=bad_shift ? 8'd60 : 8'(40+integer'(column)%4);
-  assign common_shift=8'(40+integer'(column)%3);
-  assign wide_value=64'(integer'(column)*37-233);
+  // released 后立即用非法/不同输入覆盖源端，验证后续计算仅消费已捕获寄存器。
+  assign partial_value=poison_sources ? 32'sh7fffffff : 32'(integer'(column)*19-151);
+  assign activation_sum=poison_sources ? -32'sd123456 : 32'(integer'(column)*3-17);
+  assign zero_point=poison_sources ? 8'sd127 : 8'(integer'(column)%7-3);
+  assign multiplier=poison_sources ? 31'h40000001 : 31'h40000000;
+  assign weight_shift=(bad_shift || poison_sources) ? 8'd60 : 8'(40+integer'(column)%4);
+  assign common_shift=poison_sources ? 8'd1 : 8'(40+integer'(column)%3);
+  assign wide_value=poison_sources ? -64'sd98765 : 64'(integer'(column)*37-233);
   assign mul_ready=real_ready && (!stall || cycle%5 != 1);
   assign shift_result=shift_operand <<< shift_amount;
 
@@ -54,14 +57,17 @@ module tb_npu_group_requant_accum_pipeline;
   always @(posedge clk) begin
     cycle=cycle+1;
     if (checking) begin
+      if (dut.capture_fire) captured=captured+1;
       if (mul_start) begin
         if (!stall && issued>0 && cycle != previous_issue+1)
           $fatal(1,"unexpected issue bubble: %0d after %0d",cycle,previous_issue);
         previous_issue=cycle;
         issued=issued+1;
+        if(issued==integer'(columns))issue_cycle=cycle;
       end
-      if (released && issued != integer'(columns))
-        $fatal(1,"profile released before all columns issued");
+      if (released && captured != integer'(columns))
+        $fatal(1,"profile released before all inputs captured");
+      if (released && release_cycle==0)release_cycle=cycle;
       if (commit_valid) begin
         if (integer'(commit_column) != committed) $fatal(1,"column tag mismatch");
         wshift=40+committed%4;
@@ -82,14 +88,21 @@ module tb_npu_group_requant_accum_pipeline;
   task automatic run_case(input bit first, input bit stalls, input integer count);
     @(negedge clk);
     first_group=first; stall=stalls; columns=5'(count);
-    issued=0; committed=0; previous_issue=-1; checking=1; first_cycle=cycle;
+    issued=0; committed=0; captured=0; poison_sources=0;
+    release_cycle=0;issue_cycle=0;
+    previous_issue=-1; checking=1; first_cycle=cycle;
     start=1;
     @(negedge clk); start=0;
-    while (!done && cycle-first_cycle<150) @(negedge clk);
+    while (!done && cycle-first_cycle<150) begin
+      if(released)poison_sources=1;
+      @(negedge clk);
+    end
     if (!done || error_flag || committed != count || issued != count)
       $fatal(1,"incomplete group done=%b error=%b issued=%0d committed=%0d",done,error_flag,issued,committed);
+    if(release_cycle==0 || release_cycle>=issue_cycle)
+      $fatal(1,"profile release must precede final multiply issue release=%0d issue=%0d",release_cycle,issue_cycle);
     $display("GROUP_SCALE_PIPELINE first=%0d stalls=%0d columns=%0d cycles=%0d",first,stalls,count,cycle-first_cycle);
-    checking=0;
+    checking=0;poison_sources=0;
     repeat (3) @(negedge clk);
   endtask
   initial begin

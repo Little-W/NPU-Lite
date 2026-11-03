@@ -239,9 +239,9 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
           rsp_o.state_q = ACC_PIPE;
         end
         ACC_PIPE: begin
-          /* Every old-group operand and metadata is captured after the last
-           * multiply issue. Refill the same profile registers while those
-           * accepted products retire; no second register bank is required. */
+          /* All old-group operands are owned by the input pipeline before
+           * multiply issue. Refill profile while prepare/multiply/retirement
+           * proceed; no second profile bank is required. */
           if (req_i.acc_released && !req_i.profile_prefetch_q &&
               req_i.group_q+1'b1 < req_i.group_count_q) begin
             rsp_o.profile_prefetch_q = 1'b1;
