@@ -345,13 +345,11 @@ private:
         last_visible_cycle_ = cycle;
         visible_since_control_ = true;
         transcript_.push_back(character);
-        line_.push_back(character);
-        std::cout.put(character);
-        if (character == '\n') {
-            completed_line_ = line_;
-            line_.clear();
+        const auto completed = protocol_lines_.push(character);
+        if (completed) {
+            completed_line_ = *completed;
             line_ready_ = true;
-            std::cout.flush();
+            std::cout << completed_line_ << std::flush;
         }
     }
 
@@ -409,7 +407,7 @@ private:
     unsigned int bit_ = 0;
     unsigned int value_ = 0;
     std::string transcript_;
-    std::string line_;
+    npu_soc_sim::UartProtocolLineBuffer protocol_lines_;
     std::string completed_line_;
     bool line_ready_ = false;
     bool control_ready_ = false;

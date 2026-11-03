@@ -11,6 +11,21 @@
 #include <unordered_map>
 
 namespace npu_soc_sim {
+// UART 控制行逐字节到达，但宿主遥测也写 stdout。只发布完整行，避免进度记录
+// 插入 TURN_END/READY 的字段中。token 文字帧仍按自身长度即时输出，不经过此缓冲。
+class UartProtocolLineBuffer {
+public:
+    std::optional<std::string> push(char byte) {
+        pending_.push_back(byte);
+        if (byte != '\n') return std::nullopt;
+        std::string completed;
+        completed.swap(pending_);
+        return completed;
+    }
+private:
+    std::string pending_;
+};
+
 struct UartTokenTextFrame {
     std::uint32_t turn{}, index{}, token{}, context{}, overlapped{}, count{};
     std::uint64_t program_cycles{}, complete_cycle{};

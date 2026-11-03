@@ -4,6 +4,22 @@
 
 using namespace npu_soc_sim;
 int main() {
+    // 在控制行的每个字节之间插入遥测，宿主仍须读到一条完整 TURN_END。
+    const std::string end = "SOC_QWEN25_CHAT_TURN_END turn=1 generated_tokens=58 "
+        "stopped_on_eos=1 retained_context=103 wall_cycles=2230973283\n";
+    for (std::size_t split=0; split<end.size(); ++split) {
+        UartProtocolLineBuffer lines;
+        std::ostringstream output;
+        for (std::size_t i=0; i<end.size(); ++i) {
+            if (i==split) output << "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=2231000000\n";
+            if (auto completed=lines.push(end[i])) output << *completed;
+        }
+        assert(output.str()=="VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=2231000000\n"+end);
+        // 同一缓冲继续接收第二轮，不能残留上轮字节。
+        for (char byte : std::string("SOC_QWEN25_CHAT_READY position_count=32768\n")) {
+            if (auto completed=lines.push(byte)) assert(*completed=="SOC_QWEN25_CHAT_READY position_count=32768\n");
+        }
+    }
     UartTokenTextCapture capture;
     UartTokenTextTimeline timeline;
     timeline.observe_line("SOC_QWEN25_CHAT_TURN_BEGIN turn=9 input_tokens=30\n", 100);
