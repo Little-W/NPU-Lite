@@ -731,6 +731,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("输入 /help 查看命令。")
             while True:
                 user_text = input("你> ").strip()
+                # 后台用文件喂入时没有终端回显；stdout 仍需保留每轮实际问题，便于核验语义。
+                if not sys.stdin.isatty():
+                    print(user_text, flush=True)
                 if not user_text:
                     continue
                 if user_text == "/exit":

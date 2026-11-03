@@ -1,0 +1,100 @@
+{
+  "schema": "npu.soc_chat_optimization.v1",
+  "recorded_unix": 1793696057.823308,
+  "build": {
+    "build_exit": 0,
+    "source_stable": true,
+    "binary_sha256": "fe639c18f155fd8b62f6cad78bf2957cb5c9a8ec461668afe83b954aa4bbc329",
+    "actual_required_pe": 128,
+    "actual_required_pv": 8,
+    "ddr_model": true,
+    "fixed_prefix_cache": false
+  },
+  "frontend_tests": {
+    "count": 31,
+    "exit": 0
+  },
+  "group_comparison": {
+    "baseline": {
+      "256": {
+        "1": 169,
+        "2": 115,
+        "3": 100
+      },
+      "896": {
+        "1": 294,
+        "2": 117,
+        "3": 100
+      },
+      "4864": {
+        "1": 1069,
+        "2": 119,
+        "3": 100
+      },
+      "log_sha256": "fa78efd0e4908b38ef75cc65b70156cabfa2fa082c17c790e675f93be9df8b8a"
+    },
+    "candidate": {
+      "256": {
+        "1": 167,
+        "2": 115,
+        "3": 100
+      },
+      "896": {
+        "1": 282,
+        "2": 117,
+        "3": 100
+      },
+      "4864": {
+        "1": 995,
+        "2": 119,
+        "3": 100
+      },
+      "log_sha256": "32fa08aaa4d63ea63b440a85ad04a6a94499cdcfe0cba87965be190ba079705a"
+    },
+    "numerical_checks": "exact INT64 group sum and final RNE INT16 output; K256,896,4864; 128 PEs; 4096-bit native read",
+    "release_not_full_token_speedup": true,
+    "double_profile": {
+      "256": {
+        "1": 162,
+        "2": 115,
+        "3": 100
+      },
+      "896": {
+        "1": 252,
+        "2": 117,
+        "3": 100
+      },
+      "4864": {
+        "1": 810,
+        "2": 119,
+        "3": 100
+      },
+      "log_sha256": "4f97a83e7a06f8cd7f52d9c8d6d63d68262cc7f5a83d1cebc4f635044a7866c4"
+    }
+  },
+  "package": {
+    "sha256": "32815bab5f2c880f6598e3e85d9f9e697279bded09a504f05f4f7f1c7e7e5bbd",
+    "capacity": 32768,
+    "release_sampling_executable": false
+  },
+  "runs": {
+    "open_argmax_three_turn_1023": {
+      "pid": 2630047,
+      "stdout": "/media/proj_tmp/Transformer_NPU/.work/logs/chat_double_profile_20261103/open_argmax_three_turn_1023.stdout",
+      "last_progress": "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=1000000 host_wall_seconds=177.998 accepted=4189 dma_done=949 matrix_done=2620 complex_done=601 dma_active=529316 matrix_active=630791 complex_active=213107 matrix_complex_overlap_cycles=88406 complex_requant=27518 complex_fp32_requant=3036 complex_norm=0 complex_dynamic_a8=9667 complex_fp32_scale=89245 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=13220 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=49224 complex_dynamic_a8_opcode=9667 complex_fp32_mul_scale_opcode=76025 complex_other=83641 complex_act=6360 complex_softmax=0 complex_rope=4000 complex_f2i=12448 complex_add_rescale=6552 complex_mul_rescale=5056 complex_argmax=0 npu_any_active=886512 npu_session_active=940315 axi_read_requests=4113 axi_read_beats=366854 axi_write_requests=128 axi_write_beats=128 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=367265 soc_ddr_write_beats=128 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=11752480 soc_ddr_write_bytes=4096 mif_ar=557 mif_r_beats=2300 mif_ar_stall=0 mif_first_r_wait=11504 mif_r_gaps=0 mif_r_backpressure=0 mif_active=16246 mif_inter_request_idle=921021 mif_dma_requests=135 mif_program_requests=530 mif_dma_owner_active=1558 mif_program_owner_active=14859 mif_dma_wait=12 mif_program_wait=14 mif_dma_valid_idle=143 mif_program_valid_idle=648 mif_no_request_idle=962704 mif_no_req_mask0=112866 mif_no_req_mask1=128525 mif_no_req_mask2=159009 mif_no_req_mask3=371990 mif_no_req_mask4=114397 mif_no_req_mask5=9301 mif_no_req_mask6=79387 mif_no_req_mask7=7222 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x1000010b00 program_fetched=4240 program_processed=4231 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=14049 dma_l1_stalls=13 matrix_l1_stalls=9111 complex_l1_stalls=307 pe_issues=34888 matrix_perf_contract=3 matrix_compute_window_cycles=59245 matrix_active_step_cycles=34888 matrix_active_pe_slots=2867200 matrix_available_pe_slots=7583360 dma_matrix_overlap_cycles=388924 cpu_instructions=587575 program_submitted=4189 program_completed=4188 program_state=8 program_outstanding=1 task_occupancy=1 completion=0/1 ack=0/0 ack_id=133 completion_id=134 group_requant_state=0 group_requant_phase=3 group_requant_accum_cycles=376051 group_requant_reduce_cycles=50826 group_requant_final_cycles=164742 group_requant_profile_cycles=106661 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=24483 group_requant_accum_epilogue_cycles=217712 group_requant_reduce_datapath_cycles=6962 group_requant_final_datapath_cycles=74320 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=6276 plic_irq_high_cycles=6276 external_irq_trap_entries=30 dma_ctrl_state=0 dma_ctrl_opcode=32 dma_ctrl_src_space=0 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x80001014 dma_no_req_l1_l1=109938 dma_no_req_l1_ddr=1898 dma_no_req_ddr_l1=405202 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=44882 dma_l1_l1_copy_no_request_cycles=44275 dma_no_req_state0=1571 dma_no_req_state1=213 dma_no_req_state2=210 dma_no_req_state3=7008 dma_no_req_state4=229 dma_no_req_state5=229 dma_no_req_state6=3927 dma_no_req_state7=325 dma_no_req_state8=325 dma_no_req_state9=596 dma_no_req_state10=4159 dma_no_req_state11=3602 dma_no_req_state14=3603 dma_no_req_state15=25605 dma_no_req_state17=3608 dma_no_req_state18=233 dma_no_req_state19=112 dma_no_req_state20=5 dma_no_req_state21=35 dma_no_req_state22=65 dma_no_req_state23=20147 dma_no_req_state24=2 dma_no_req_state25=2 dma_no_req_state26=2 dma_no_req_state27=36135 dma_no_req_state31=405090 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=6001 mif_no_req_complex_opcode131=3923 mif_no_req_complex_opcode133=12180 mif_no_req_complex_opcode134=6470 mif_no_req_complex_opcode135=4989 mif_no_req_complex_opcode136=26873 mif_no_req_complex_opcode139=13029 mif_no_req_complex_opcode140=3010 mif_no_req_complex_opcode144=49120 mif_no_req_complex_opcode145=9617 mif_no_req_complex_opcode146=75094 dma_no_req_opcode0=1 dma_no_req_opcode32=449252 dma_no_req_opcode35=14209 dma_no_req_opcode36=8338 dma_no_req_opcode37=43115 dma_no_req_opcode40=225 dma_no_req_opcode41=1898 dma_no_req_op32_space0=44275 dma_no_req_op32_space2=404977 dma_no_req_op35_space0=14209 dma_no_req_op36_space0=8338 dma_no_req_op37_space0=43115 dma_no_req_op40_space2=225 dma_no_req_op41_space1=1898",
+      "diagnostic_only": true
+    },
+    "memory_argmax_three_turn_1023": {
+      "pid": 2630048,
+      "stdout": "/media/proj_tmp/Transformer_NPU/.work/logs/chat_double_profile_20261103/memory_argmax_three_turn_1023.stdout",
+      "last_progress": "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=1000000 host_wall_seconds=187.230 accepted=4188 dma_done=949 matrix_done=2619 complex_done=601 dma_active=529311 matrix_active=630761 complex_active=213107 matrix_complex_overlap_cycles=88406 complex_requant=27518 complex_fp32_requant=3036 complex_norm=0 complex_dynamic_a8=9667 complex_fp32_scale=89245 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=13220 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=49224 complex_dynamic_a8_opcode=9667 complex_fp32_mul_scale_opcode=76025 complex_other=83641 complex_act=6360 complex_softmax=0 complex_rope=4000 complex_f2i=12448 complex_add_rescale=6552 complex_mul_rescale=5056 complex_argmax=0 npu_any_active=886477 npu_session_active=940008 axi_read_requests=4113 axi_read_beats=366854 axi_write_requests=128 axi_write_beats=128 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=367265 soc_ddr_write_beats=128 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=11752480 soc_ddr_write_bytes=4096 mif_ar=557 mif_r_beats=2300 mif_ar_stall=0 mif_first_r_wait=11504 mif_r_gaps=0 mif_r_backpressure=0 mif_active=16246 mif_inter_request_idle=921026 mif_dma_requests=135 mif_program_requests=530 mif_dma_owner_active=1558 mif_program_owner_active=14859 mif_dma_wait=0 mif_program_wait=18 mif_dma_valid_idle=150 mif_program_valid_idle=649 mif_no_request_idle=962704 mif_no_req_mask0=112900 mif_no_req_mask1=128520 mif_no_req_mask2=158980 mif_no_req_mask3=371990 mif_no_req_mask4=114397 mif_no_req_mask5=9301 mif_no_req_mask6=79387 mif_no_req_mask7=7222 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x1000010b00 program_fetched=4240 program_processed=4230 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=14049 dma_l1_stalls=13 matrix_l1_stalls=9111 complex_l1_stalls=307 pe_issues=34888 matrix_perf_contract=3 matrix_compute_window_cycles=59245 matrix_active_step_cycles=34888 matrix_active_pe_slots=2867200 matrix_available_pe_slots=7583360 dma_matrix_overlap_cycles=388924 cpu_instructions=587445 program_submitted=4188 program_completed=4187 program_state=7 program_outstanding=1 task_occupancy=1 completion=0/1 ack=0/0 ack_id=132 completion_id=132 group_requant_state=4 group_requant_phase=3 group_requant_accum_cycles=376051 group_requant_reduce_cycles=50826 group_requant_final_cycles=164712 group_requant_profile_cycles=106661 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=24483 group_requant_accum_epilogue_cycles=217712 group_requant_reduce_datapath_cycles=6962 group_requant_final_datapath_cycles=74314 npu_irq=0 plic_irq=0 npu_irq_mask=0 npu_irq_status=0 npu_irq_high_cycles=6113 plic_irq_high_cycles=6113 external_irq_trap_entries=29 dma_ctrl_state=0 dma_ctrl_opcode=32 dma_ctrl_src_space=0 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x8000176c dma_no_req_l1_l1=109938 dma_no_req_l1_ddr=1898 dma_no_req_ddr_l1=405197 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=44882 dma_l1_l1_copy_no_request_cycles=44275 dma_no_req_state0=1571 dma_no_req_state1=213 dma_no_req_state2=210 dma_no_req_state3=7008 dma_no_req_state4=229 dma_no_req_state5=229 dma_no_req_state6=3927 dma_no_req_state7=324 dma_no_req_state8=324 dma_no_req_state9=595 dma_no_req_state10=4159 dma_no_req_state11=3602 dma_no_req_state14=3603 dma_no_req_state15=25605 dma_no_req_state17=3608 dma_no_req_state18=233 dma_no_req_state19=113 dma_no_req_state20=5 dma_no_req_state21=35 dma_no_req_state22=65 dma_no_req_state23=20147 dma_no_req_state24=1 dma_no_req_state25=1 dma_no_req_state26=1 dma_no_req_state27=36135 dma_no_req_state31=405090 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=6001 mif_no_req_complex_opcode131=3923 mif_no_req_complex_opcode133=12180 mif_no_req_complex_opcode134=6470 mif_no_req_complex_opcode135=4989 mif_no_req_complex_opcode136=26873 mif_no_req_complex_opcode139=13029 mif_no_req_complex_opcode140=3010 mif_no_req_complex_opcode144=49120 mif_no_req_complex_opcode145=9617 mif_no_req_complex_opcode146=75094 dma_no_req_opcode0=1 dma_no_req_opcode32=449252 dma_no_req_opcode35=14209 dma_no_req_opcode36=8338 dma_no_req_opcode37=43115 dma_no_req_opcode40=220 dma_no_req_opcode41=1898 dma_no_req_op32_space0=44275 dma_no_req_op32_space2=404977 dma_no_req_op35_space0=14209 dma_no_req_op36_space0=8338 dma_no_req_op37_space0=43115 dma_no_req_op40_space2=220 dma_no_req_op41_space1=1898",
+      "diagnostic_only": true
+    },
+    "nihao_int16": {
+      "pid": 2630049,
+      "stdout": "/media/proj_tmp/Transformer_NPU/.work/logs/chat_double_profile_20261103/nihao_int16.stdout",
+      "last_progress": "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=1000000 host_wall_seconds=171.110 accepted=4197 dma_done=949 matrix_done=2620 complex_done=601 dma_active=529389 matrix_active=630819 complex_active=213107 matrix_complex_overlap_cycles=88406 complex_requant=27518 complex_fp32_requant=3036 complex_norm=0 complex_dynamic_a8=9667 complex_fp32_scale=89245 complex_fp32_add=0 complex_fp32_sum=0 complex_fp32_mac=13220 complex_fp32_reduce_mac=0 complex_mixed_fma=0 complex_online_softmax_pv=49224 complex_dynamic_a8_opcode=9667 complex_fp32_mul_scale_opcode=76025 complex_other=83641 complex_act=6360 complex_softmax=0 complex_rope=4000 complex_f2i=12448 complex_add_rescale=6552 complex_mul_rescale=5056 complex_argmax=0 npu_any_active=886585 npu_session_active=940451 axi_read_requests=4114 axi_read_beats=366858 axi_write_requests=128 axi_write_beats=128 axi_read_write_overlap_cycles=0 soc_ddr_read_beats=367269 soc_ddr_write_beats=128 soc_ddr_read_write_overlap_cycles=0 soc_ddr_read_bytes=11752608 soc_ddr_write_bytes=4096 mif_ar=558 mif_r_beats=2304 mif_ar_stall=0 mif_first_r_wait=11509 mif_r_gaps=0 mif_r_backpressure=0 mif_active=16257 mif_inter_request_idle=923242 mif_dma_requests=135 mif_program_requests=531 mif_dma_owner_active=1558 mif_program_owner_active=14871 mif_dma_wait=12 mif_program_wait=14 mif_dma_valid_idle=143 mif_program_valid_idle=649 mif_no_request_idle=962691 mif_no_req_mask0=112779 mif_no_req_mask1=128570 mif_no_req_mask2=159009 mif_no_req_mask3=372019 mif_no_req_mask4=114397 mif_no_req_mask5=9301 mif_no_req_mask6=79387 mif_no_req_mask7=7222 program_rsp_ready=0 program_rsp_valid=0 control_rsp_ready=0 control_rsp_valid=0 descriptor_rsp_ready=0 descriptor_rsp_valid=0 program_fetch_state=0 program_error_status=0 program_error_addr=0x0 program_cursor=0x1000010b80 program_fetched=4248 program_processed=4239 program_fetch_beats_remaining=0 program_mif_responses_remaining=0 control_mif_responses_remaining=0 descriptor_mif_responses_remaining=0 control_mif_state=2 descriptor_mif_state=0 mif_response_count=0 axi_read_beats_remaining=0 axi_read_count=0 axi_read_issued=0 panel_stalls=14049 dma_l1_stalls=13 matrix_l1_stalls=9111 complex_l1_stalls=307 pe_issues=34888 matrix_perf_contract=3 matrix_compute_window_cycles=59245 matrix_active_step_cycles=34888 matrix_active_pe_slots=2867200 matrix_available_pe_slots=7583360 dma_matrix_overlap_cycles=388952 cpu_instructions=587645 program_submitted=4197 program_completed=4189 program_state=6 program_outstanding=8 task_occupancy=8 completion=0/1 ack=0/0 ack_id=134 completion_id=135 group_requant_state=4 group_requant_phase=3 group_requant_accum_cycles=376051 group_requant_reduce_cycles=50826 group_requant_final_cycles=164769 group_requant_profile_cycles=106674 group_requant_activation_cycles=0 group_requant_direct_wait_cycles=24483 group_requant_accum_epilogue_cycles=217712 group_requant_reduce_datapath_cycles=6963 group_requant_final_datapath_cycles=74321 npu_irq=1 plic_irq=1 npu_irq_mask=0 npu_irq_status=1 npu_irq_high_cycles=6387 plic_irq_high_cycles=6380 external_irq_trap_entries=30 dma_ctrl_state=27 dma_ctrl_opcode=32 dma_ctrl_src_space=0 dma_ctrl_dst_space=0 mcause=0x800000000000000b pc=0x80004e08 dma_no_req_l1_l1=110012 dma_no_req_l1_ddr=1898 dma_no_req_ddr_l1=405202 dma_no_req_ddr_ddr=0 dma_l1_l1_copy_active_cycles=44955 dma_l1_l1_copy_no_request_cycles=44349 dma_no_req_state0=1572 dma_no_req_state1=214 dma_no_req_state2=211 dma_no_req_state3=7040 dma_no_req_state4=230 dma_no_req_state5=230 dma_no_req_state6=3928 dma_no_req_state7=326 dma_no_req_state8=326 dma_no_req_state9=596 dma_no_req_state10=4159 dma_no_req_state11=3602 dma_no_req_state14=3603 dma_no_req_state15=25605 dma_no_req_state17=3608 dma_no_req_state18=233 dma_no_req_state19=112 dma_no_req_state20=5 dma_no_req_state21=35 dma_no_req_state22=65 dma_no_req_state23=20147 dma_no_req_state24=2 dma_no_req_state25=2 dma_no_req_state26=2 dma_no_req_state27=36169 dma_no_req_state31=405090 mif_no_req_complex_opcode0=1 mif_no_req_complex_opcode128=6001 mif_no_req_complex_opcode131=3923 mif_no_req_complex_opcode133=12180 mif_no_req_complex_opcode134=6470 mif_no_req_complex_opcode135=4989 mif_no_req_complex_opcode136=26873 mif_no_req_complex_opcode139=13029 mif_no_req_complex_opcode140=3010 mif_no_req_complex_opcode144=49120 mif_no_req_complex_opcode145=9617 mif_no_req_complex_opcode146=75094 dma_no_req_opcode0=1 dma_no_req_opcode32=449326 dma_no_req_opcode35=14209 dma_no_req_opcode36=8338 dma_no_req_opcode37=43115 dma_no_req_opcode40=225 dma_no_req_opcode41=1898 dma_no_req_op32_space0=44349 dma_no_req_op32_space2=404977 dma_no_req_op35_space0=14209 dma_no_req_op36_space0=8338 dma_no_req_op37_space0=43115 dma_no_req_op40_space2=225 dma_no_req_op41_space1=1898",
+      "diagnostic_only": true
+    }
+  }
+}
