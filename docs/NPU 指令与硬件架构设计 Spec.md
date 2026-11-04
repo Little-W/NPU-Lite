@@ -1,11 +1,11 @@
 # NPU 指令与硬件架构设计 Spec
 
 > [!abstract] 文档目的
-> 本文定义面向 Transformer、RNN、GRU 和 LSTM 整数推理的 NPU 设计规格，规定 128-bit 指令、模块划分、模块连接、片上存储、模块级接口、状态转换和功能时序。软件可见模型张量只使用 INT8、INT16 和 INT32；复杂数学函数在专用单元内部按照 `INT → FP32 → INT` 的次序计算。本文是硬件设计、模型编译器、软件驱动、运行时、固件及 SoC 集成共同遵循的设计依据。
+> 本文定义面向 Transformer、RNN、GRU 和 LSTM 整数推理的 NPU 设计规格，规定 128-bit 指令、模块划分、模块连接、片上存储、模块级接口、状态转换和功能时序。张量和参数按指令选择INT4、INT8、INT16、INT32存储或raw binary16/binary32位型；整数主干、分组缩放和复杂数学连续流按各自明确的数值规则执行。本文是硬件设计、模型编译器、软件驱动、运行时、固件及 SoC 集成共同遵循的设计依据。
 
 | 项目   | 内容                                                                                     |
 | ---- | -------------------------------------------------------------------------------------- |
-| 文档状态 | NPU 设计规格                                                              |
+| 文档状态 | VU13P 200 MHz 目标配置；功能与物理时序分别验收的 NPU 设计规格                                                              |
 | 适用对象 | 架构、硬件设计、编译器、运行时、固件、软件驱动、SoC 集成                                                |
 | 基准结构 | NPU 顶层包含 AXI Slave Frontend、CFE、TaskScheduler、执行单元、L1BUF、MIF、LSC、WDT 和 CRG |
 | 参考文档 | [[NPU 设计 spec 总结]]、[[T100 NPU TOP Architecture Spec]]、[[面向Transformer和LSTM加速的NPU设计目标]] |
@@ -30,8 +30,8 @@
 | ----- | -------------------------------------------- |
 | DSA   | Domain-Specific Accelerator，专用计算加速器          |
 | TS    | TaskScheduler，任务调度器                          |
-| ME    | Matrix Engine，矩阵计算单元，也称 Tensor               |
-| VE    | Vector Engine，向量计算单元，也称 VA                   |
+| ME    | Matrix Engine，矩阵计算单元；当前与 Vector 控制路径集成在 Matrix-Vector 包装内 |
+| VE    | Vector Engine，整数向量控制及轻量 ALU；MUL/FMA 复用 Matrix PE |
 | CME   | Complex Math Engine，完成复杂函数、Softmax、Norm 和按指定维度统计 |
 | L1BUF | NPU 内的共享片上 SRAM                         |
 | MIF   | NPU 内部模块到系统总线的 AXI Master 接口桥                    |
@@ -45,19 +45,36 @@
 
 本文覆盖：
 
-1. NPU 的顶层接口与内部连接；
+1. NPU的顶层接口、配置差异、层级归属与内部请求/返回关系；
 2. 外部主控 CPU 经 SoC AXI Fabric 访问 NPU AXI Slave 的命令、控制和 L1BUF 接口；
 3. TaskScheduler、DMA、Matrix、Vector、CME、L1BUF、MIF 和 LSC；
 4. 由两个 64-bit beat 组成的 128-bit 指令，以及各操作的 80 bit payload；
 5. INT8、INT16、INT32 的 GEMM、BMM、逐元素运算、按维度统计、特殊函数和多维 DMA；
 6. Event、完成通知和错误传播；
 7. 上电、复位、初始化、任务启动、任务完成和低功耗时序；
-8. 模块级接口、状态转换、功能时序和异常处理要求。
+8. 模块级接口、状态转换、功能时序和异常处理要求；
+9. 可选功能裁剪、公共接口容量与实际物理执行速率的对应关系。
+
+本规格以当前可综合 RTL 为准；接口与功能说明的主要核对点如下。参数取值分为模块默认值、`npu_single_core_top` 集成值和 SoC 顶层覆盖值，阅读参数表时必须同时看清作用层级。
+
+| 设计部分 | 主要 RTL 定义 | 本文对应内容 |
+| --- | --- | --- |
+| 公共命令编码与状态 | `rtl/npu_rtl_pkg.sv` | 第 2、4、6、15 章 |
+| 引擎任务、操作码与矩阵基本类型 | `rtl/engines/npu_engine_pkg.sv` | 第 3、6、11～14 章 |
+| AXI Slave 命令、CSR 与本地窗口 | `rtl/top/axi/npu_axi_slave_frontend.sv`、`rtl/top/npu_single_core_top.sv` | 第 5、7 章 |
+| 命令接收、程序取指、描述符装载 | `rtl/control/frontend/npu_cmd_frontend.sv`、`npu_program_sequencer.sv`、`npu_external_desc_loader.sv` | 第 6～8 章 |
+| 任务和事件调度 | `rtl/control/scheduler/npu_task_scheduler.sv` 及 `scheduler/` 子目录 | 第 8 章 |
+| L1 bank 与客户端 fabric | `rtl/memory/npu_l1buf.sv`、`rtl/top/interconnect/npu_l1_client_fabric.sv` | 第 10 章 |
+| Matrix/Vector 共享 PE 和任务路由 | `rtl/engines/matrix/`、`rtl/engines/vector/`、`rtl/engines/context/npu_matrix_vector_engine.sv` | 第 11、12 章 |
+| Complex 流、算术共享与裁剪 | `rtl/engines/complex/` | 第 13 章 |
+| 系统总线 MIF、LSC、CRG、WDT | `rtl/top/interconnect/`、`rtl/control/system/` | 第 14、15 章 |
+
+架构图的可编辑源为同名 Draw.io 文件，SVG/PNG 是发布预览。图中兼容小配置不作为 SoC 的物理参数表：128 PE、64 bank、在线八路和原生宽端口按第 2、5、10、11、13 章定义。图源保存在 [_assets](./_assets/)，几何检查不能替代 RTL 端口核对。
 
 下列物理参数由硬件配置确定，第 2.2 节给出本设计采用的固定值：
 
-- Matrix 的物理阵列规模、逻辑 tile 大小与标量分支计算速率；
-- Vector 标量分支每次处理的元素数与 Vector Multiply Unit 每次请求的乘积数；
+- Matrix 的 4/8/16/128 物理 PE 配置、plane/列掩码、上下文容量与兼容控制路径；
+- Vector功能开关、轻量逐元素运算，以及经 Matrix 共享 PE 执行的 MUL/FMA；
 - L1BUF 总容量、bank 数和每个 bank 的端口数；
 - AXI outstanding 深度；
 - 具体工艺下的 SRAM 和乘法器实现；
@@ -69,68 +86,142 @@
 
 ### 2.1 顶层设计目标
 
-NPU 子系统必须满足以下要求：
+NPU 子系统遵循下列执行和存储约束：
 
-1. Matrix、Vector、CME 和 DMA 通过 L1BUF 交换张量；Matrix、Vector 与 CME 不直接读取 DDR。
-2. TaskScheduler 只调度已经由编译器生成的有限长度任务，不解析完整模型图。
-3. 每条异步任务都具有命令编号和明确的成功或失败状态；完成事件可选，`signal=8'hff` 时只保留可查询的终态记录。
-4. 地址引用、尺寸、数据格式和操作选项由指令直接给出，同一套 硬件 可执行不同 Batch Size、序列长度、Head 数和 Feature 宽度。
-5. NPU 可启动、复位、改变工作频率和关闭电源。
-6. 任务只使用本 NPU 的计算结果和 L1BUF 数据。
-7. DDR Channel 选择或交织方式由 SoC 配置决定，NPU 指令不因该配置变化而改变。
-8. 地址错误、命令字段错误、数据格式不被接受、依赖任务失败和看门狗超时必须产生可读取的错误状态。
-9. DDR 和 L1BUF 中的软件可见模型张量采用 INT4、INT8、INT16 或 INT32；packed INT4 每字节保存两个元素，低半字节为偶数元素，高半字节为奇数元素。FP32 可以作为只读 scale、$\epsilon$、函数系数或查找表参数，也可以用于复杂数学函数的内部计算过程，但不能作为软件可见的模型张量格式。
-10. Matrix 与 Vector 是两类调度任务，由矩阵向量执行单元统一接收。公开 `GEMM`、`BMM` 和带部分和的 Matrix 指令进入标量矩阵控制/存储/后处理通路；专用 `DIRECT_GEMM` 进入直接矩阵控制通路。两条 Matrix 控制通路的乘法都复用同一套 16×16 物理 PE 阵列，不能同时运行。Vector MUL/FMA 使用独立 Vector Multiply Unit，可与 Matrix PE 阵列同周期接收计算请求。标量矩阵通路与 Vector 通过两路独立的普通内部存储通道访问 L1BUF；直接矩阵通路使用专用面板端口读取 A、B 面板并写回 C tile。
-11. 外部主控处理器通过软件驱动发起 AXI 访问，不属于 NPU 硬件，也不使用 NPU 内部取指端口或自定义指令端口。
-12. NPU 对外提供 AXI Slave 和 AXI Master：AXI Slave 接收指令、CSR 与 L1BUF 窗口访问；AXI Master 由 DMA/MIF 发起全局内存访问。
+1. 系统存储器由原生宽 DMA 和控制侧 MIF 共用外部 AXI Master 访问；MIF 服务程序、描述符和兼容 DMA，原生 DMA 数据不必逐字经过 MIF。Matrix、Vector 和 Complex 的张量访问以 L1BUF 为目标，不能把程序读取或描述符装载视为张量复制。
+2. AXI Slave 接收主控命令、寄存器访问和 L1 Host 窗口访问。主控直接提交命令与自主取指共享同一 CFE、命令编号检查和调度器，不能同时作为独立命令源交错提交。
+3. 指令为 128 bit，在 64-bit 接口上依次提交低字和高字。一般指令内联展开；分组缩放重量化及完整动态 A8 也接受外部描述符，续接与紧凑内联编码减少重复的外存参数读取。
+4. 每条任务具有命令编号、事件依赖、成功或失败状态。CFE 接收成功表示完整命令已经入队，不等于描述符读取、引擎检查或计算已经成功；最终结果由任务完成和程序状态给出。
+5. TaskScheduler 调度有限的任务记录，不解析模型图。编译器预先确定分块、常量、参数布局和依赖；运行时 token、位置、有效长度和动态尺度由明确的数据区或程序状态传递。
+6. Direct、Scalar 兼容控制和分组缩放共用由物理配置确定的一组 PE。SoC 为八个 plane、每 plane 十六列，共 128 PE；传统模式只使用 plane 0，并行模式支持多行或 split-K，模式切换前排空计算与结果。十六列逻辑结果不等于 16×16 个物理 PE。
+7. 每个物理 PE 复用八个 4×8 乘法叶，组成 W4A8、W8A8/W6A8 或 W16A16 运算。W4A4 不属于当前 Matrix 支持模式；INT4 仍作为权重存储编码和部分通用算子的存储格式存在。
+8. 通用 Vector 为独立可选执行路径，轻量 ADD/SUB/MAX/MIN/CMP/SELECT/CLAMP/ReLU 使用 Vector ALU；MUL/FMA 没有独立乘法阵列，而是经 Matrix 引擎请求同一组物理 PE。关闭 Vector 路径的配置不能执行其指令；独立任务接口不代表独立乘法硬件。
+9. Complex 由连续流前端、共享算术 fabric、同步 RAM/FIFO 和兼容控制器组成。公共混合精度后端保留两条物理 FMA，在线 Softmax/PV 在 SoC 中选择八路 FP32 FMA，其中两路复用公共后端、六路补充在线计算。不同指令的读口、归约和返回格式限制各自吞吐；不能把在线八路能力套用到全部 Complex 指令。
+10. L1BUF 为多 bank、单读单写的同步 RAM。容量、bank 数与可选执行路径由综合参数确定；地址分配、bank 使用次序和数据驻留由指令及编译器决定。不得用编译器地址安排暗示存在硬件未实现的读端口。
+11. 全局地址内部使用 48 bit，AXI Master 默认只连接 40 bit。访问必须同时满足配置的物理地址范围和端口可表示范围，超出时报告地址错误，不静默截取高位。外部描述符指针另有 40-bit 编码限制。
+12. 完成、异常和错误中断为由状态位产生的电平，状态保持到软件显式清除或受控复位。系统可合并三类电平后送往 PLIC，处理程序读取状态判断原因；不能把清除 PLIC pending 当作清除 NPU 状态。
+13. DVFS、停止、软复位和断电准备均等待已接受的请求按各自协议排空。功能复位、AXI 响应、描述符缓存和任务终态的寿命分别规定；复位 RAM 的有效位不表示 RAM 内容被清零。
+14. 综合配置可以关闭 Scalar、Vector 或部分 Complex 流；关闭后应按该配置的错误路径完成不支持的任务。编译器目标能力必须与实际综合参数一致，不能把通用配置全部操作码作为面积裁剪配置的默认能力。
 
 ### 2.2 基准配置
 
-| 参数 | 设计值 | 约束说明 |
+#### 2.2.1 固定协议与内部表示
+
+| 参数或表示 | 定义 | 约束说明 |
 | --- | ---: | --- |
-| 系统总线与 L1BUF 普通端口数据宽度 | 64 bit | 每个传输拍为 8 B |
-| 全局物理地址宽度 | 40 bit | DMA 与系统存储接口使用该地址宽度 |
-| 指令地址字段宽度 | 48 bit | 高于物理地址宽度的位必须为 0 |
-| 指令宽度 | 128 bit | 在 64-bit 接口上先传低 64 bit，再传高 64 bit |
-| 每条指令的传输拍数 | 2 | 两拍不得与其他指令交错 |
-| 事件表项数 | 255 | Event ID 为 0～254，每项保存状态和 4-bit 代次 |
-| 任务槽数 | 8 | 终态记录在软件确认前继续占用任务槽 |
-| 命令队列深度 | 8 | 每项保存一条完整的 128-bit 指令 |
-| 第二传输拍等待上限 | 32 cycles | 收到低 64 bit 后开始计数 |
-| DMA 连续复制最大元素数 | 1048575 | 由 COPY 与 FILL 的 20-bit `count` 字段限定 |
-| DDR 交织粒度 | 256 B | 由 SoC 存储系统配置，指令格式不随其变化 |
-| 目标工作频率 | 100 MHz | 标称时钟周期为 10 ns |
-| L1BUF 容量 | 1 MiB | 地址范围为 `0x00000`～`0xFFFFF` |
-| L1BUF bank 数 | 16 | 每个 bank 具有 64-bit 专用读口与专用写口（1R1W） |
-| L1BUF 读延迟 | 2 cycles | 从读请求完成握手后的下一周期开始计数 |
-| Matrix 控制通路数 | 2 | 直接矩阵通路处理 `DIRECT_GEMM`；标量矩阵通路处理公开 GEMM、BMM 和部分和任务；二者复用一套 PE 阵列 |
-| Matrix 物理 PE 阵列数 | 1 | Direct 和 Scalar 控制通路的所有矩阵乘法共同使用 16×16 PE |
-| Vector Multiply Unit 组数 | 1 | packed 单元按 INT4/INT8/INT16 每请求产生 16/4/1 个有符号乘积，仅供 Vector MUL/FMA 使用 |
-| 普通 L1 请求队列深度 | 2 | 每项保存写标志、20-bit 地址、64-bit 数据和 8-bit 字节写使能 |
-| 普通 L1 旁路缓存项数 | 2 | 每项保存一个 64-bit 数据拍的地址标签、数据和逐字节有效位 |
-| 共享矩阵阵列规模 | 16×16 PE | INT4、INT8、INT16 每个 PE 每拍分别完成 16 个 4×4、4 个 8×8、1 个 16×16 乘法 |
-| 直接矩阵 B 面板 | 16×8 | B 按连续 K 位置和 8 列小块保存；16 列输出 tile 使用两个 B 小块 |
-| 标量矩阵临时累加宽度 | signed 64 bit | 直接矩阵 PE 的局部累加宽度为 signed 48 bit |
-| 标量矩阵计算速率 | 1 个乘积/计算步骤 | 每次把一个逐元素乘法转换为共享 PE 阵列的 `array_uop` |
-| Vector 标量通路处理数 | 1 个元素/计算步骤 | 每个源读请求和目的写请求均等待对应响应 |
-| Vector 连续 MUL 每次请求乘积数 | INT4 为 16，INT8 为 4，INT16 为 1 | 对一个 64-bit 输入拍分别提交 1、2、4 次请求 |
-| CME 同时处理的数学请求数 | 1 | 顺序数学单元完成一项后再接受下一项 |
-| CME 私有 FP32 数组 | 无 | 仅设置标量和每行统计寄存器 |
-| DMA 未完成存储请求数 | 1 | 收到 L1BUF 或系统存储响应后再发下一项请求 |
-| 系统存储接口未完成事务数 | 1 | 完成当前 AXI 事务后再接收下一项请求 |
-| 系统存储接口 AXI burst 长度 | 读 1～256 beat，写 1 beat | 正常 DMA 对齐读覆盖 AXI4 的完整 8-bit ARLEN 范围；内部任务信息允许 1～256 beat |
-| 软件可见模型张量格式 | INT4、INT8、INT16、INT32 | DMA、L1BUF 和相应执行单元共同遵循；各操作码仍需检查其格式支持集合 |
-| Matrix 部分和格式 | INT32 | `GEMM_ACCUM` 和 `GEMM_ZERO` 使用 L1BUF 中的 INT32 部分和 |
-| 内部浮点工作格式 | FP32 | 只存在于复杂数学单元的运算和统计寄存器中 |
+| AXI Slave 数据宽度 | 64 bit | CPU 命令、CSR 和 Host 窗口保持 RV64 访问方式 |
+| AXI Master 数据宽度 | 64/128/256 bit | `AXI_M_DATA_W` 参数；SoC 为 256 bit，每拍 32 B、32-bit WSTRB |
+| 普通 L1 客户端数据宽度 | 64 bit | 读写握手与返回状态按客户端分别处理 |
+| 外部命令宽度 | 128 bit | 低 64 bit 在前，高 64 bit 在后 |
+| 公共操作码字段 | 6 bit | `CMD[127:122]`，不等于内部 8-bit opcode |
+| 外部命令编号字段 | 10 bit | `CMD[121:112]`；内部编号端口扩展为 12 bit |
+| 内部全局地址 | 48 bit | 描述符、引擎完成错误地址、MIF 请求统一使用 |
+| AXI Master 默认地址宽度 | 40 bit | 参数 `AXI_M_ADDR_W`；不承诺任意 64-bit CPU 地址可达 |
+| AXI Slave 默认局部地址宽度 | 24 bit | SoC 译码后的 NPU 局部窗口 |
+| 外部描述符指针 | 40 bit | `CMD[39:0]` 为绝对物理地址，低六位为零；不与基地址相加 |
+| 完整内部描述符接口 | 2048 bit | 公共任务端口容量为 256 B；并非每次都从 DDR 读取256 B |
+| DMA/L1内部地址总线 | 21 bit | 2 MiB 字节地址；端地址检查至少使用 22 bit，防止回绕 |
+| 普通算术与 Host L1 地址 | 21 bit | 覆盖 `0x000000..0x1fffff`；紧凑指令另受原字段范围约束 |
+| 原生 Matrix 连续读返回 | 参数化，SoC 为 4096 bit | 64 个 64-bit word，逐 lane mask；不是 64 个任意地址端口 |
+| Direct A/B 根操作数字 | 各1024 bit | 十六个64-bit逻辑根；物理执行分相位消费 |
+| Direct 面板读响应 | 2048 bit | 32个64-bit逻辑lane的打包结果，多bank分阶段收集 |
+| Direct 面板写载荷 | 1024 bit | 十六个64-bit字；与读响应容量不同 |
+| 兼容阵列结果 | 768 bit | 十六个 signed48 逻辑累加结果 |
+| 并行阵列结果 | 6144 bit | 八 plane×十六列×48 bit；私有归约后为十六列 INT32 |
+| 每PE输入容量 | A为64 bit，B为32 bit | 八个4×8叶的输入切片总宽为96 bit |
+| 每PE叶乘积总宽 | 96 bit | 八个完整12-bit部分积；后续按模式组合位权 |
 
-> [!note] 参数化边界
-> 本节参数是本设计的固定配置，不是软件可写参数。软件不得根据其他容量、任务槽数、阵列规模或端口宽度生成命令。若产品配置发生变化，必须形成新的设计规格和对应的软件目标描述。
+#### 2.2.2 通用 NPU 顶层默认参数
 
-> [!important] 64-bit 总线要求
-> 所有软件可见总线均以 64 bit 为一个 beat。一条指令固定使用两个 beat，传送顺序为低 64 bit 在前、高 64 bit 在后。Matrix 的 Scalar 控制通路把逐元素乘法请求转换为共享矩阵阵列的 `array_uop`；Vector Multiply Unit 是独立计算资源。Scalar 与 Vector 的普通 L1BUF 访问分别经深度为 2 的寄存请求 FIFO。Direct Matrix 通路使用共享 PE 阵列和 L1BUF 的 32-lane 面板端口；该端口只在片上使用，不改变 AXI Slave、AXI Master 或软件可见 L1 窗口的 64-bit beat 定义。
+| 参数 | 默认值 | 实际含义 |
+| --- | ---: | --- |
+| `L1_BYTES` | 2097152 | 2 MiB，有效字节地址为 `0x000000..0x1fffff` |
+| `L1_BANKS` | 16 | 通用顶层默认；SoC 为 64，独立 L1 模块默认仍为 4 |
+| `MATRIX_PHYSICAL_PE_COUNT` | 16 | 支持 4/8/16/128；SoC 为 128 |
+| `MATRIX_L1_DATA_W` | 256 | SoC 为 4096 bit；与外存拍宽独立 |
+| `AXI_M_DATA_W` | 64 | 支持 64/128/256，SoC 为 256 |
+| `COMPLEX_ONLINE_LANES` | 4 | SoC 为 8；只限定在线 PV 组织 |
+| `TASK_SLOTS` | 8 | 调度任务容量，不是物理PE数量 |
+| `EVENT_COUNT` | 255 | 有效事件ID为0..254，`0xFF`表示没有事件 |
+| `BASE_MUL_ROWS` | 16 | 兼容接口参数，不决定实际物理 PE 数量 |
+| `BASE_MUL_COLS` | 16 | 同上，不能按两参数乘积计算物理PE数量 |
+| `MATRIX_SCALAR_ENABLE` | 1 | 保留GEMM/BMM等兼容控制与局部部分和 |
+| `MATRIX_W4A8_ONLY` | 0 | 通用阵列保留较高整数精度模式 |
+| `MATRIX_MQR1_REQUANT_ENABLE` | 1 | 保留Direct静态重量化；与分组缩放路径不同 |
+| `VECTOR_ENABLE` | 1 | 保留独立 Vector 控制与轻量 ALU；MUL/FMA 请求 Matrix 共享 PE |
+| `COMPLEX_GENERIC_SUM_STREAMS` | 1 | 保留通用归约流 |
+| `COMPLEX_GENERIC_SOFTMAX_STAT` | 1 | 保留通用Softmax/STAT相关流 |
+| `COMPLEX_FP16_MIXED_PIPELINE` | 1 | 允许共享混合精度流水的FP16模式 |
+| `COMPLEX_MIXED_FMA_STREAM` | 1 | 保留显式MIXED_FMA命令流 |
+| `COMPLEX_LEGACY_SLOW_CONTROLLER` | 1 | 保留兼容复杂函数控制 |
+| `COMPLEX_QWEN_NORM_ONLY_CONTROLLER` | 0 | 不把兼容控制器限定为NORM |
+| `COMPLEX_RMS_A8_CACHE_DEPTH` | 2048 | 融合归一化私有缓存深度；不是L1容量或最大上下文 |
+| `DESC_CACHE_ENTRIES` | 512 | 外部描述符缓存的直接索引项数 |
+| `DESC_CONTEXT_W` | 2048 | 内部保存的描述符位数；外部记录仍为256 B |
+| `MIF_READ_OUTSTANDING` | 8 | MIF读环的未完成读事务容量 |
+| `MIF_DMA_WINDOW_WHILE_PROGRAM_WAITS` | 4 | 程序读等待期间的DMA窗口约束；不新增AXI主口 |
 
-> [!note] L1BUF bank 的 RAM 结构
-> L1BUF 的每个 bank 是一个 64-bit、同步读取的伪双端存储体，专用读口和专用写口共用一份阵列。同 bank 不同地址可一读一写并行；同地址读写以及同方向访问必须按第 10 章仲裁。存储内容没有复位值，复位后的数据只有在被有效写入后才能使用。
+CFE默认保存八条完整命令，第二拍等待上限为32个时钟。Program Sequencer默认预取八条命令，并使用两批命令缓冲，最大任务在途数为八。命令缓冲、调度任务槽和MIF读环属于不同资源，各自满时分别反压，不能把它们统一称为一个八项FIFO。
+
+#### 2.2.3 SoC 部署配置
+
+| 功能组 | SoC 默认选择 | 软件能力约束 |
+| --- | --- | --- |
+| 目标器件与周期 | `xcvu13p-fhgb2104-2-i`，5 ns | 目标 200 MHz；仿真和构建成功不证明布线时序通过 |
+| L1 | 2 MiB、64 个 64-bit 1R1W bank | 地址分配及数据生命周期由编译器决定 |
+| Matrix | 128 PE，Scalar 默认关闭，W4A8-only 默认关闭 | 保留 W4A8、W8A8/W6A8、W16A16；不支持 W4A4 |
+| Matrix 读口 | 4096 bit、64-bit lane mask | 私有 group 使用全宽；通用 tile 目前每请求消费低 256 bit |
+| 原生外存 | NPU 256 bit、系统 256 bit | 6.4 GB/s 是 200 MHz 单方向原始拍带宽 |
+| Vector | 默认关闭 | 不能把通用 Vector 指令作为该部署的默认可执行后处理 |
+| Complex 在线 PV | 八路 FP32 FMA | 公共两路加六路在线补充；scalar math 可反压相关请求 |
+| Complex 通用功能 | SUM、Softmax/STAT、FP16 mixed、MIXED_FMA、兼容控制均保留 | 不因单个模型未使用就宣称该功能被裁剪 |
+| 描述符 | 缓存 512 项，内部上下文默认保存 1728 bit | 外部记录长度仍为 256 B；高位保留字段继续检查 |
+| MIF | 读环八项、程序等待时 DMA 窗口四 | 只描述控制/兼容子通路，原生 bulk DMA 另有队列 |
+
+通用模块、普通 NPU 顶层、SoC 顶层和具体测试命令可以使用不同默认值。能力必须从
+参数逐级传递和构建清单核对，不能只读取某个叶模块的 `parameter`。CPU XLEN 保持 64，
+CPU Cache、系统互连和板级 DDR 的独立配置不由模型指令改写。
+
+#### 2.2.4 计算速率与端口容量
+
+| 模式 | 每 PE 的 MAC/拍 | 十六 PE 的 MAC/拍 | 128 PE 的 MAC/拍 | 128 PE、200 MHz 理论 GOPS |
+| --- | ---: | ---: | ---: | ---: |
+| W4A8 | 8 | 128 | 1024 | 409.6 |
+| W8A8 / W6A8 | 4 | 64 | 512 | 204.8 |
+| W16A16 | 1 | 16 | 128 | 51.2 |
+
+一次 MAC 计两次运算。只有实际使能的 PE 与有效乘积计入算力，掩码、K/M/N 尾部、
+供数、归约、缩放和结果等待均影响持续速度。M=1 私有分组可以通过 split-K 使用多个
+plane，但满阵列的两拍执行不能证明完整 group 的时间利用率为 100%。
+
+公共 `npu_complex_fma_pair_pipeline` 使用两条独立物理流水，每条公共 word 为 64 bit，
+`FP16_ELEMENTS=4`。在供数和返回无阻塞时可接收两个 FP32 或八个 FP16 运算/拍。
+在线 PV 的八路配置通过 `npu_complex_fma_pair_share` 补充六条 FP32 流水；四路兼容配置
+仍需核对实际 `PHYSICAL_PIPELINES`，不能把四个逻辑请求恒等于四条物理 FMA。
+
+ADD、MUL 和 MAC 分别使用 `A×1+C`、`A×B+0` 和三操作数 FMA。公共 lane 0 的 scalar math
+由 `shared_alu_flight_q` 保持请求归属，相关在线请求被反压；该标量接口不能视为独立 II=1。
+Mixed-FMA 的定点出口仍按一个 64-bit word/拍转换，八个 FP16 的输入块需两拍输出。
+RMSNorm、Softmax/PV 的归约依赖及普通 L1 读写不能用算术峰值代替。
+
+分组重量化的 `ACCUM_LANES=4`、`SCALE_LANES=1` 分别限定组内缩放和 REDUCE/FINAL，
+与物理 PE 数独立。它们的任务服务时间须连同 profile 和输出流量核算。
+
+#### 2.2.5 L1 bank 与队列条件
+
+2 MiB 共 262144 个 64-bit word。4/8/16/64 bank 对应每 bank 65536/32768/16384/4096 行。
+一个 bank 始终只有一个读口和一个写口；同 bank 不同行可 1R1W，同一行读写拆拍。
+RAM 数据不复位，valid、计数、返回状态和仲裁状态共同隔离旧内容。
+
+普通客户端有两项请求存储和八项端到端返回额度，额度包含在途流水与响应缓存，不能只数
+FIFO 中可见项。七路基础接口为 Host、DMA 主口、两个 MV 普通口、Complex 主口、
+DMA 本地复制写口和 Complex 写口。原生 256-bit DMA 再增加四读、四写 lane，PV 增加
+两个 64-bit 读 lane；SoC 的普通客户端合计十七路，Matrix 原生宽读不扩成六十四路普通客户端。
+
+原生宽读使用共享入口 FIFO、八项返回额度、bank mask 和两段旋转返回，连续有效读峰值
+为 512 byte/拍。全 mask 读取占用全部 bank 读口，此时 Complex 读依靠公平让拍和内部
+缓冲推进；不同行的普通写仍可与读并行。DDR 256-bit 与 L1 4096-bit 是不同层次的能力，
+不能把前者空闲解释成后者也空闲。
 
 ### 2.3 整数推理与内部浮点计算
 
@@ -140,18 +231,18 @@ NPU 子系统必须满足以下要求：
 
 | 格式 | 数值范围 | 典型用途 | 存储方式 |
 | --- | ---: | --- | --- |
-| INT4 | $[-8,7]$ | 低位宽激活与权重、Integer Vector 输入 | 每字节两个元素；偶数下标在低半字节，奇数下标在高半字节 |
+| INT4 | $[-8,7]$ | Direct Matrix 的 W4 权重、启用时的 packed Vector 逐元素张量及指定量化输出；部分兼容路径也使用 byte-contained INT4 | 由 opcode 定义 packed-nibble 或 byte-contained 布局；packed 行每字节两个元素，偶数下标在低半字节 |
 | INT8 | $[-128,127]$ | 激活、权重、门值、Softmax 或 Norm 的整数输出 | 每个元素一个字节 |
 | INT16 | $[-32768,32767]$ | 循环层输入、循环层权重、需要更细数值间隔的中间张量或输出 | 每个元素两个字节，低地址保存低 8 bit |
 | INT32 | $[-2^{31},2^{31}-1]$ | Matrix 累加结果、bias、需要较大数值范围的中间结果 | 每个元素四个字节 |
 
-模型整数采用有符号二进制补码。INT4 的偶数逻辑元素保存在低半字节，奇数逻辑元素保存在高半字节；每行独立补齐到字节边界，奇数长度行的最后一个高半字节必须为 0。INT16 和 INT32 均按小端字节次序保存。例如，INT16 数值 `0x1234` 在较低地址保存 `0x34`，在下一地址保存 `0x12`。完整 packed 规则见 [Packed INT4 存储 ABI](./INT4存储ABI.md)。
+模型整数采用有符号二进制补码。Packed INT4 的偶数逻辑元素保存在低半字节，奇数逻辑元素保存在高半字节；每行独立补齐到字节边界，奇数长度行的最后一个高半字节必须为 0。byte-contained INT4 则每元素占一个 byte，由指令合同定义高半字节的处理方式。INT16 和 INT32 均按小端字节次序保存。例如，INT16 数值 `0x1234` 在较低地址保存 `0x34`，在下一地址保存 `0x12`。完整 packed 规则与指令支持边界见 [Packed INT4 存储 ABI](./INT4存储ABI.md)。
 
 > [!important] 数据格式编码 0 的处理
-> 指令中的 2-bit 数据格式编码为 `0=INT4`、`1=INT8`、`2=INT32`、`3=INT16`。编码 0 不再是全局保留值；接收端必须按 opcode 检查能力。当前 Integer Vector 接受 packed INT4；Matrix `DIRECT_GEMM` 接受 A/B 同为 packed INT4 的 W4A4，也接受 A 为 INT8、B 为 packed INT4 的 W4A8；Complex 的普通算术路径不读取 packed INT4，但 `COMPLEX_REQUANTIZE` 和 `COMPLEX_FP32_REQUANTIZE` 可直接写 packed INT4；普通 Matrix Scalar 路径仍拒绝 INT4。DMA 只按 INT8 原始字节视图搬运 packed 缓冲区。
+> 指令中的 2-bit 数据格式编码为 `0=INT4`、`1=INT8`、`2=INT32`、`3=INT16`。编码 0 不再是全局保留值；接收端必须按 opcode 检查能力。Integer Vector 的轻量逐元素 ALU和存储格式可接受 packed INT4；Vector MUL/FMA 的共享 PE 合同仅接受同类型 INT8 或 INT16。Matrix `DIRECT_GEMM`接受A为INT8、B为packed INT4的W4A8低位宽权重模式、同类型INT8/INT16及Q6，不接受W4A4；Complex 的普通算术路径不读取 packed INT4，但 `COMPLEX_REQUANTIZE` 和 `COMPLEX_FP32_REQUANTIZE` 可直接写 packed INT4；普通 Matrix Scalar 路径仍拒绝 INT4。DMA 只按 INT8 原始字节视图搬运 packed 缓冲区。
 
-> [!important] FP 不是模型张量格式
-> 通用量化指令的 FP32 中间结果只允许存在于 Complex Engine 的状态寄存器和每行统计寄存器。FP32 scale、$\epsilon$、函数系数和查找表可以由指令中的字段确定，或保存在任务指定的 L1BUF 参数区。显式 FP32_ADD、FP32_SUM、FP32_MAC、FP32_REQUANTIZE 和 raw-binary32 ARGMAX 可以通过 INT32 dtype 容器在 L1BUF 保存或消费 binary32 位型；这不会新增浮点 dtype 编码，CPU 也不得把这些位型交给软件浮点运算。
+> [!important] 浮点位型与整数dtype容器
+> 普通量化指令按自己的输入/输出整数格式执行。显式浮点流可将binary32位型保存在INT32容器中，packed binary16使用相应命令的格式标志；这些位型不是signed INT32数值，也不新增2-bit dtype枚举。Complex私有行RAM、流水寄存器与L1工作区均可承载具体指令定义的浮点中间值。FP32 scale、$\epsilon$、函数系数和查找表可以由指令中的字段确定，或保存在任务指定的 L1BUF 参数区。显式 FP32_ADD、FP32_SUM、FP32_MAC、FP32_REQUANTIZE 和 raw-binary32 ARGMAX 可以通过 INT32 dtype 容器在 L1BUF 保存或消费 binary32 位型；这不会新增浮点 dtype 编码，CPU 也不得把这些位型交给软件浮点运算。
 
 #### 2.3.2 整数值所表示的实数
 
@@ -203,9 +294,19 @@ Sigmoid、Tanh、GELU、SiLU、Exp、Reciprocal、ReciprocalSqrt、Softmax、Lay
 
 #### 2.3.4 Matrix 的整数计算
 
-Matrix 子系统的共享 PE 阵列支持 A/B 同为 packed INT4 的 W4A4、INT8 和 INT16 同类型输入，并支持 A 为 INT8、B 为 INT4 的 W4A8 以及 A 为 INT8、B 为 byte-contained signed Q6 的 W6A8 混合精度输入。packed INT4 和 Q6 只对专用 `DIRECT_GEMM` 开放，公开 `GEMM`、BMM 和其他 Scalar 控制路径仍只接受同类型 INT8/INT16。每条 `DIRECT_GEMM` 命令编码 `M=1～16`、`N=1～16`；W4A4 的 `K` 为 1～511，W4A8 为 1～4864，W6A8 为 1～2048，同类型 INT8/INT16 的上限为 16384。W6A8 固定为 M=1、紧凑 A/C、每 16-K 输出一行 INT32 部分和。A、B、C 的 L1 基址均小于 `0x100000`。Direct 默认写 INT32；非零 Matrix requant profile 选择 `MQR1` 或 `MQR2` 参数后，由 Matrix epilogue 决定并写出量化 dtype；W4A4 M=1 使用 MQR1。Direct 任务不包含 bias。`accumulate_c=0` 时从零开始累加；`accumulate_c=1` 时必须先读入当前 INT32 C 面板，再加入本命令的乘累加结果。发射展开单元在命令接收和发射时生成这些固定字段，并拒绝数据格式、尺寸、参数地址或保留位不符合要求的指令。实际面板访问由 L1BUF 返回状态；控制器收到失败状态后提交 `BUS_SLVERR` 完成消息。
+Matrix的通用精度包括W4A8、W6A8、同类型INT8和INT16，实际可用集合还受`MATRIX_W4A8_ONLY`限制。W4A8的A为INT8、B为packed signed INT4；W6A8的B以byte-contained signed Q6保存。没有A/B同为INT4的W4A4执行模式，packed INT4的存储能力不能用于推导该模式存在。普通GEMM/BMM兼容控制只接受相应的同类型整数输入；packed W4和Q6由Direct路径解释。
 
-Direct 通路把最多 16×16 的逻辑输出映射到 4 个物理 PE，以四个物理发射相位覆盖 16 个逻辑位置：`M=1` 使用 `1×16`，`M=2` 使用 `2×8`，其他尺寸使用 `4×4` 拓扑和多个累加上下文。兼容模式的 C 采用固定 1024B 物理 tile；`M=1` 可设置 `compact_c=1`，把 16 个 INT32 结果保存为连续 64B 行，后继 Complex 或 NPU DMA 可直接消费，不需要软件还原面板。编译器对所有进入 Direct 路径的模型默认启用紧凑 A 面板，并在编译期对常量 B 做 K/N 尾部补零和 bank 友好的分组重排；紧凑 A 字节数等于自然行布局的 `M=1` 计划同时启用紧凑 C。A/B 输入和 partial 在 L1BUF 中的基址、跨度和生存期只由指令及编译器调度决定，不使用随模型改变的 RTL cache 参数；每条 M=1 命令仅装载其 K 段实际需要的 A 数据。更大的逻辑 M、N 或 K 由多条命令覆盖，K 分段使用 `accumulate_c` 或后继 Complex 浮点归约。公开 Matrix 指令由 Scalar 控制器完成逐元素寻址、signed64 临时累加、局部部分和和后处理；其乘法请求转为 `array_uop`，送入同一套 PE 阵列。Direct W4A4、W4A8、W6A8、同类型 INT8、同类型 INT16 每个 PE 每拍分别完成 16、8、4、4、1 个 MAC；输出时先归一化求和，再独立加入由旧 INT32 C 符号扩展得到的 signed48 seed，并显式饱和为 INT32。W4A4 的四条 signed16 K 累加 lane 在结果边界归并；K 上限 511 保证每条 lane 不溢出。M=1 重量化把 16 个输出列一次映射到现有 32-lane epilogue，避免输出缩放低于计算吞吐。先定义不含 bias 的乘累加结果：
+Direct命令的M、N分别为1..16。W4A8的K上限为4864，W6A8为2048；普通同类型Direct编码的K字段允许更大的分块长度，执行时必须同时检查地址范围、面板组计数与所选输出模式。W6A8使用M=1、紧凑A/C与16-K部分和输出。Direct任务没有独立bias字段，带bias的完整模型按编译后的后处理次序执行，不能将bias提前加入会影响整行输出尺度的阶段。
+
+兼容 4/8/16 PE 路径将十六条逻辑 lane 分成 4/2/1 个物理 phase，A/B 队首在最后一个 phase 后按 advance 释放。128 PE 使用八 plane 的并行 packet，支持多行及 split-K；传统兼容请求仍只使用 plane 0。各模式复用八个 4×8 叶/PE，缓冲保证已接受操作数稳定，但不能补偿长期平均供数不足。
+
+兼容输出tile为固定1024 B排列，M=1可选择连续64 B的紧凑INT32结果。结果存储与控制器按列对提交；Direct静态重量化的实际默认并行度为两列，不是通用重量化叶默认的最大lane数。静态profile确定目标dtype、系数、移位和饱和范围；输出能力受计算完成频率、归约、列对准备和写口共同约束。
+
+`accumulate_c=0`从零开始，`accumulate_c=1`先读取旧INT32结果并符号扩展到累加seed。Direct局部状态和公开逻辑出口为signed48；普通Scalar控制保留signed64累计和部分和处理，乘法仍通过同一阵列。不同任务不能并行占用这套Matrix阵列。
+
+编译器确定紧凑A、重排B、K/N填充、工作区和事件次序。A/B/部分和在L1中的地址与驻留范围由指令决定，不存在根据模型层大小改变硬件cache根数的配置。较大的M/N/K通过多条命令覆盖，K段续算使用明确的C、局部部分和或分组宽域状态。
+
+下式先定义普通有符号、零点为零且不含bias的乘累加结果。原生affine W4不能在本式中省略零点：分组缩放任务另执行`P=sum(qA*cW)-zW*sum(qA)`的组校正，再按该组静态权重尺度加入宽和。组校正与最终重量化在同一Matrix子系统处理，不以Complex逐组FP32缩放代替。
 
 $$
 p_{m,n}
@@ -224,7 +325,7 @@ $$
 | \(q^W_{k,n}\) | B 或权重矩阵第 \(k\) 行、第 \(n\) 列的有符号整数 |
 | \(p_{m,n}\) | 尚未加入 bias 的临时累加结果 |
 
-Matrix 整数路径要求输入 zero point 固定为 0，因此公式中不再写减 zero point。Scalar 路径的 `GEMM` 可以加入形状为 \([N]\) 的 INT32 bias；`DIRECT_GEMM` 没有 bias 字段：
+上述普通Matrix公式采用零点为0的整数定义，因此不写零点减法；分组affine W4按前述组校正规则处理。Scalar 路径的 `GEMM` 可以加入形状为 \([N]\) 的 INT32 bias；`DIRECT_GEMM` 没有 bias 字段：
 
 $$
 a_{m,n}=p_{m,n}+b^{\mathrm{acc}}_n.
@@ -312,118 +413,225 @@ Softmax 等复合函数的中间 `I2F`/`F2I` 仍属于单条任务内部阶段�
 
 ### 3.1 NPU 子系统结构
 
-外部主控处理器不包含在 NPU 子系统内。处理器上运行的模型运行时和软件驱动负责配置寄存器、装载数据、提交指令、等待完成状态以及执行需要软件处理的模型操作。主控处理器与 NPU 都连接 SoC AXI Fabric：主控处理器从 Master 端口发起访问；NPU 的控制前端作为 Slave 接收访问；NPU 的 MIF 作为 Master 发起 DMA 全局内存访问。DDR 是 SoC AXI Fabric 上的存储目标。
+主控CPU、PLIC、系统互连和DDR均位于NPU外部。CPU经SoC AXI Fabric访问NPU的AXI Slave；NPU的AXI Master经同一系统互连访问DDR或授权的系统存储目标。NPU不是CPU流水线的执行级，不接收CPU取指、Cache或WFI控制信号。
 
-下图只描述 SoC 级连接，不在同一张图中展开 Core 内部单元。外部主控 CPU 和系统存储分别连接 SoC AXI Fabric；NPU 通过 64-bit AXI Slave 接收命令、CSR 和 L1BUF 外部窗口访问，通过 MIF 的 64-bit AXI Master 发起 DMA 全局存储访问。青色表示主控访问，蓝色表示命令与控制，紫色表示全局存储与张量数据。
+![NPU在SoC中的控制、存储与中断连接](./_assets/npu_system_architecture.svg)
 
-![NPU 在 SoC 中的系统连接](./_assets/npu_system_architecture.svg)
+AXI Slave的局部窗口区分命令、接收响应、控制请求、CSR和L1 Host访问。软件可直接写入一对命令beat，也可向LSC设置程序地址、记录数、运行位置和有效历史长度，由Program Sequencer自主取指。程序路径和主控路径在CFE之前选择，不能把它们作为两个互不相关的调度器。
 
-系统连接必须遵守以下规则：
+系统 AXI 读取包括原生 DMA、兼容 DMA、静态程序和外部描述符。控制侧 MIF 仲裁后三类请求，原生 bulk DMA 保持独立的宽数据队列；两者在 NPU 外部 Master 前按 ID 区分返回。Matrix、Vector 和 Complex 仍通过 L1 读取张量，不直接读取 DDR。
 
-- 外部主控处理器属于 SoC 主控系统，不属于 NPU 顶层，也不出现在 NPU 端口中。
-- 外部主控处理器通过 SoC AXI Fabric 访问 NPU 的 `s_axi_*`。命令、CSR 和 L1BUF 外部窗口共用该 AXI Slave 接口。
-- 指令写入固定 CMD FIFO 地址，采用 64 bit FIXED burst；主控先写低 word，再写高 word。
-- NPU 的 `m_axi_*` 由 MIF 驱动，经 SoC AXI Fabric 访问 DDR 或系统允许的其他存储目标。
-- DMA 是 NPU 发起全局内存访问的执行单元。
-- Matrix-Vector Engine 和 CME 的张量操作数均从 L1BUF 读取。
-- TaskScheduler 直接解码指令，并在片上生成内部 Task Context；MIF 不读取外部任务参数块。
-- Matrix-Vector Engine 和 Complex Math Engine 不连接 MIF。
+Ethernet RX可通过独立AXI-Stream旁带接口进入DMA。板级模块解析传输头，提供目的物理地址与字节数；NPU端负责按TKEEP/TLAST消费payload并向系统存储写入。旁带DMA不经过计算指令译码，完成脉冲与LSC保持型中断是不同接口。
 
-### 3.2 NPU 内部结构
+NPU保留完成、异常和错误三个电平输出。SoC对三者逻辑或后送入PLIC；软件处理时读取NPU状态，清除相应保持位，再完成中断控制器处理。系统连接不要求CPU每条算子发起一次中断或重新装载模型。
 
-下图展开 NPU Core 内部的模块层次和主要内置单元。模块卡片的标题表示顶层功能模块，卡片内的单元表示该模块承担的控制、数据、计算或存储职责；蓝色向下箭头表示任务发射，绿色向上箭头表示完成和系统状态，青色表示主控访问，紫色表示 L1BUF 或全局存储数据。图中所有连接均采用水平或垂直的正交路径。
+### 3.2 命令、配置与存储控制
 
-![NPU Core 模块层次、内置单元与连接](./_assets/npu_internal_architecture.svg)
+![NPU控制兼容子通路：命令、程序和描述符](./_assets/npu_command_storage_architecture.svg)
 
-图中 DMA、Matrix-Vector Engine 和 Complex Math Engine 是三个物理执行模块。TaskScheduler 仍保留 DMA、Matrix、Vector 和 Complex 四类任务接口；其中 Matrix 与 Vector 两类任务都进入 Matrix-Vector Engine，但使用彼此独立的任务握手、发射暂存、active 记录和完成接口。
+图示控制 MIF 及兼容 DMA；原生 bulk DMA 的宽数据队列与 Master 仲裁另见第 5.2、9.8 节。
 
-### 3.3 模块职责
+#### 3.2.1 主控直接提交
 
-| 模块                       | 输入                      | 输出                               | 主要动作                                                 |
-| ------------------------ | ----------------------- | -------------------------------- | ---------------------------------------------------- |
-| AXI Slave Frontend       | 外部主控发起的 `s_axi_*` AW/W/B/AR/R | CSR 请求、CMD beat、L1 Host 请求、AXI 响应 | 检查 AXI 属性，接收固定地址 CMD burst，处理 CSR 和 L1BUF 外部窗口 |
-| Command Front End        | 64-bit 指令 beat、Task 表编号查询结果 | 完整指令、每条命令的接收响应 | 组合低高两个 word，检查操作码和重复 `command_id`，保存完整指令 |
-| Command FIFO             | 完整指令             | 排队后的完整指令                       | 吸收前端突发提交，维持接收顺序                                      |
-| Command Admission        | CFE 队首指令、当前基地址、Event Table 和任务状态 | 一项接纳寄存记录 | 保存检查结果、事件引用、前序任务位图、目标槽、完整指令和基地址；下一周期写任务表 |
-| Event Table / Scoreboard | CMD 中的依赖事件、各单元完成消息      | 可发射任务、事件状态、错误状态                  | 检查依赖、保存任务状态、传播错误                                     |
-| Inline Decode            | 指令、任务表保存的基地址快照       | 接收检查结果或内部展开的 Task Context | 接收检查实例判断字段是否合法；共享发射实例根据窄快照生成 Task Context，均不访问全局内存 |
-| Task Decode / Dispatch   | 任务表中的指令与基地址快照   | 各执行单元任务 | 每周期检查一个非 Control 任务槽；轮末复查后保存发射窄快照。Control 获胜项保存槽号和提交序号，下一周期复查并执行 |
-| Matrix-Vector Engine 顶层 | Matrix 与 Vector Task Context、普通 L1 数据和面板数据 | 矩阵和向量结果、两组完成消息 | 矩阵向量执行单元是物理集成层，连接 Matrix 路径选择、共享 16×16 Matrix PE 阵列、Matrix Scalar、Vector、Vector Multiply Unit、内部存储通道和旁路缓存；不保存逐元素操作数、乘加值或结果 RAM |
-| Matrix 路径选择          | Matrix 任务和操作码 | Direct 或 Scalar 任务握手、带 `command_id` 的完成消息 | 矩阵任务控制器先保存任务；已经由 Inline Decode 展开并检查通过的 `DIRECT_GEMM` 选择 Direct，公开 Matrix 指令选择 Scalar；两条路径一次只运行一项 Matrix 任务 |
-| Direct Matrix Array 顶层 | Direct Task Context、L1 面板响应、Scalar `array_uop` | 面板读写请求、完成消息、`array_uop` 结果 | 直接矩阵控制/数据通路计算完整 16×16 tile；空闲时同一物理 PE 阵列接收 Scalar 控制器的单点 `array_uop` |
-| Direct Matrix 控制器     | Direct Task Context、L1 ready/valid、数据通路进度 | 数据通路配置和操作信号、请求阶段、完成消息 | 直接矩阵阵列控制器负责任务接收、tile 与 K 步调度、连续 L1 请求发起和响应计数、PE 发射次序、结果写回次序、错误处理及 done/status。它依赖 Inline Decode 已完成的 Direct 指令字段检查，不重复比较整条 2048-bit Task Context |
-| Direct Matrix 数据通路   | 控制器配置与操作信号、L1 读返回 | PE 操作数、读写地址与数据字段、累加值及写回数据 | 直接矩阵阵列数据通路 保存 A 行缓存和 B 行缓存，组织 16×16 PE 的操作数，维护 PE 累加器；写回时按 `output_pair` 从每一行读取对应的两列，形成 L1BUF 写数据与 byte strobe |
-| Matrix Scalar 控制器     | Scalar Task Context、L1 与共享 Matrix `array_uop` ready/valid | 数据通路操作信号、请求阶段、完成消息 | 标量矩阵通路的控制层入口保存任务状态、描述符检查、矩阵游标、地址游标和完成状态，推进源读、共享阵列请求、后处理与写回阶段 |
-| Matrix Scalar 数据通路   | 控制器操作信号、L1 读数据、共享 Matrix `array_uop` 返回 | `array_uop` 操作数、部分和、写数据与写 strobe | 标量矩阵数据通路保存 A/B 操作数、signed64 整数累加值、局部部分和 RAM、后处理寄存器和写回数据，完成局部部分和读写与结果格式化 |
-| Matrix-Vector L1 请求 FIFO | 内部存储通道输出的 L1 请求 | 排队后的 L1 请求 | 保存两项 93-bit 请求，按接收次序送到 L1BUF；响应不经过该 FIFO |
-| 共享 Matrix PE 阵列 | Direct 行列广播或 Scalar 单点 `array_uop`、输入格式和有效掩码 | 16×16 累加结果或 Scalar 单点结果 | 由 Direct 与 Scalar 控制通路互斥使用；W4A4、W4A8、W6A8、同类型 INT8/INT16 分别完成 16/8/4/4/1 MAC/PE/cycle |
-| Matrix `array_uop` 桥接 | Scalar 逐元素请求、共享阵列 ready/valid | Scalar signed32 乘积、授予和等待计数 | 只启用阵列 `(row0,col0)`，把结果返回 Scalar signed64 累加通路，不复制乘法器 |
-| Vector Multiply Unit | Vector MUL/FMA 请求 | 逐元素 INT32 乘积、授予和等待计数 | 只接收 Vector 乘法请求，按发射间隔完成 ready/valid 握手，不执行 Matrix/Vector 请求仲裁 |
-| Vector Multiply Unit 返回登记 | Vector tag、数据格式、4-bit group 使能与两组 256-bit 操作数 | 返回 tag、格式、group 使能和有效结果数 | 只接受 `group_enable=0001`，使用操作数低 64 bit；保存请求信息直到乘法结果返回 |
-| Vector packed 乘法数据通路 | 两组 64-bit 有效操作数和 beat 内分组位置 | 最多 16 个逐元素 INT32 乘积 | INT4/INT8/INT16 同时计算 16/4/1 项，结果均为 signed32 |
-| Vector 顶层              | Vector Task Context、L1 返回、Vector Multiply Unit 返回 | L1/乘法请求、完成消息 | 整数向量通路只连接 Vector 控制器、数据通路和整数流水级，保持外部接口；顶层不保存源操作数、mask 或运算结果 |
-| Vector 控制器            | Vector Task Context、L1 请求/返回状态、Vector Multiply Unit ready/valid | 数据通路控制信号、完成消息 | 锁存并检查任务字段，推进读源、计算、写回和完成状态；保存元素游标与 L1 地址游标 |
-| Vector 数据通路          | 控制器操作信号、L1 读数据、Vector Multiply Unit 返回 | 乘法请求、L1 写数据与写 strobe、计算状态 | 保存源操作数、mask、结果、快速 MUL beat 和乘法累加值；接收逐元素流水级结果，形成 MUL/FMA 返回处理和写回数据 |
-| Vector 整数流水级        | 操作码、源操作数、标量与数据格式 | 逐元素整数结果与数值错误标志 | ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 使用两级寄存流水；MUL/FMA 的乘法部分送入 Vector Multiply Unit |
-| Complex 顶层          | Complex Task Context、L1 返回 | L1 请求、完成消息 | 复杂数学执行单元连接控制器、数据通路和流式前端，并集中实例化两条共享 FP32 加法流水与两条共享 FP32 乘法流水；顶层不保存行级源值或复合函数中间值 |
-| Complex 控制器        | Complex Task Context、L1 请求/返回状态、数学单元 ready/valid | 数据通路控制信号、完成消息 | 复杂数学控制器锁存并检查任务字段，推进按行统计、读源、数学操作、写回和完成状态；保存行列游标、统计控制值和数学动作编号 |
-| Complex 数据通路      | 控制器访存和数学动作信号、L1 读数据 | L1 写数据与写 strobe、数学请求/返回、源操作数 | 复杂数学数据通路格式化 L1BUF 访问，保存源操作数和 mask，解析读返回，并连接 顺序数学单元的请求和返回接口 |
-| CME 数学序列与共享算术流水 | 数据通路或流式前端给出的 FP32 请求 | 函数或流式结果 | 两条五级 FP32 加法流水和两条八级 FP32 乘法流水由 ADD、SUM、MAC 与复合函数互斥复用；复合函数的微状态顺序执行 Exp、Reciprocal、ReciprocalSqrt、Sigmoid、Tanh、GELU、SiLU |
-| DMA 顶层                 | DMA Task Context、L1BUF/AXI 返回 | L1BUF/AXI 请求、完成消息 | DMA 与布局转换单元只连接 DMA 控制器和数据通路；顶层不保存传输游标、读返回值或写数据 |
-| DMA 控制器               | DMA Task Context、L1BUF/AXI ready/valid 与返回状态 | 数据通路操作信号、存储请求、完成消息 | DMA 控制器锁存并检查任务字段，推进形状检查、读写请求、响应、错误处理和完成状态；它控制 L1BUF 与 AXI 的 valid/ready 握手和请求次序 |
-| DMA 数据通路             | 控制器操作信号、读返回数据与 Task Context | 当前地址、区域检查结果、写数据与写 strobe、进度 | DMA 数据通路保存形状和地址游标，执行形状位串计算、类型转换、RMW 数据合并和快速传输计数；L1BUF/AXI 访问的地址、写数据和 byte strobe 在此处形成 |
-| L1BUF Controller         | 各客户端读写请求                | 读返回、写完成                          | 轮询仲裁，请求先寄存再访问 bank，逐客户端保存响应                   |
-| MIF                      | DMA 物理地址请求              | `m_axi_*` 请求与返回                  | 物理地址范围检查、AXI 请求生成、返回状态处理                                |
-| LSC                      | 配置访问、中断状态、各模块状态         | 控制信号、中断                          | 启停、基地址、功能查询、错误记录、性能计数                                |
+AXI Slave把固定地址的两个64-bit命令beat及first/last交给CFE。CFE检查分拍、保留字段和编号冲突，将完整128-bit命令写入同步命令存储，并形成接收响应。下游是否就绪不会把一个已接受的命令改写为另一条命令。
 
-#### 3.3.1 执行单元的控制通路、数据通路与功能时序
+接收响应与任务执行状态分开：命令可以已经进入CFE队列，而描述符仍在装载、任务仍在等事件、执行单元仍未接受。软件检查最终状态不能只依据AXI写响应或CFE接收成功。
 
-Vector、Direct Matrix、Scalar Matrix、Complex 和 DMA 采用顶层、控制器、数据通路三层组织。具备独立顶层的 `*_engine` 模块只完成端口连接以及控制器和数据通路之间的信号传递；顶层不新增任务状态机、操作数或结果寄存器、算术单元或本地 RAM 状态。Direct 与 Scalar Matrix 控制通路共用一套 16×16 PE 阵列，Scalar 逐元素乘法经 `array_uop` 桥接；Vector Multiply Unit 只保留发射间隔、请求信息登记和独立 packed 乘法数据通路，不复制矩阵求和树。标量矩阵通路作为 Scalar 的控制层入口，数值处理和局部 RAM 读写由标量矩阵数据通路承担。
+#### 3.2.2 自主程序取指
 
-控制通路负责接收任务、保存任务状态、管理 ready/valid 握手、安排读写和计算阶段、记录错误并提交完成消息。指令字段的通用检查由 Inline Decode 在任务进入表项前完成；执行单元只检查运行期间才能确定的返回状态、资源状态和地址访问错误。数据通路负责操作数和结果寄存器、地址计算、数据整理、算术、结果格式化以及本地 RAM 与 L1BUF 访问的数据字段。PE 阵列、整数流水级、部分和流水、FP32 数学序列和各类算术叶模块均属于数据通路；它们不接收 Task Context，也不独立产生完成消息。
+LSC保存48-bit程序地址、32-bit记录数、32-bit运行位置和有效历史长度。Program Sequencer以burst方式预取命令，在两批缓冲中保存命令与原程序索引；发射路径与MIF读取路径分别推进，调度反压不要求丢弃已取到的命令。
 
-| 阶段 | 控制通路 | 数据通路 | 进入下一阶段的条件 |
+Sequencer将普通命令按低字、高字送入同一CFE，跟踪任务完成并向TaskScheduler发ACK以回收终态。事件换代和地址窗口切换等屏障在提交前排空相关旧任务，屏障完成后再继续提交。
+
+上下文guard、patch及有界loop是Sequencer内部消费的程序控制记录，不作为普通算术任务下发。控制记录修改本次命令的展开字段或程序游标，不能据此认为模型权重、量化参数或整段DDR程序被CPU逐token重写。
+
+#### 3.2.3 描述符装载与内联续接
+
+CFE完整命令先经过外部描述符装载器再进入TaskScheduler。一般指令不需要外部读取，调度器在派发时按其指令字段和基地址形成任务上下文。field48和field50使用绝对描述符指针，装载器读取完整记录并随命令提供到调度器。
+
+描述符缓存保存完整指针tag、操作码与同步RAM载荷。命中可以减少DDR读取，但仍需按字恢复内部记录；未命中时按burst读取，并在记录成功完成后才发布有效项。abort或复位使有效项失效，静态描述符不依赖普通CPU写缓存的硬件一致性。
+
+field54复用最近的分组缩放模板并推进tile列；field55显式选择阶段、从第零列开始；两者替换tile局部L1地址。field56直接提供动态A8的源、状态、目的和长度，不在指令中携带运行时计算出的scale。模板有效性、地址范围和阶段检查失败时不能使用旧模板继续计算。
+
+### 3.3 执行集群与存储层次
+
+![NPU执行集群与兼容基础客户端通路示意](./_assets/npu_internal_architecture.svg)
+
+图中基础通路之外，原生宽 DMA、PV 读口和 Matrix 宽读按第 10 章连接；物理宽度与客户端数量以该章接口表为准。
+
+执行集群接收DMA、Matrix、Vector、Complex四类任务请求。Matrix与Vector属于同一外围访存包装中的不同任务接口；DMA和Complex分别是另外两个物理引擎包装。任务接口数量不等于乘法阵列或浮点单元数量。
+
+Direct、Scalar和分组缩放重量化在Matrix内部选择并互斥占用共享PE阵列。Direct使用独立的A/B输入FIFO和结果存储；Scalar在启用时把单点乘法转换为array_uop；分组路径利用Direct形成组部分和，再执行零点校正、尺度对齐、宽累加、行归约和最终写出。
+
+Complex 各流前端分别维护输入/输出计数与缓存。公共两路物理 FMA 由带 tag 请求驱动，在线八路配置另补六条流水；scalar math 仍会与公共 lane 0 竞争。归一化、A8、SiLU、RoPE 和在线 Attention 各自维护状态，独立请求口不等于多项 Complex 任务可同时执行。Matrix 与 Complex 可以在任务依赖和 L1 条件允许时并行。
+
+### 3.4 模块职责
+
+| 模块或功能组 | 输入 | 输出 | 主要职责与限制 |
 | --- | --- | --- | --- |
-| 任务接收 | 以 `task_valid/task_ready` 接收任务，保存描述符和任务状态，完成初始检查并选择执行阶段 | 初始化操作数、结果和局部 RAM 的工作寄存器；装载数据格式和固定参数 | 任务字段有效，或控制器已形成错误完成状态 |
-| 请求发出 | 选择 L1BUF 读写、AXI 读写、对应计算单元或数学单元请求，维持 valid 直到对方接受 | 根据游标给出地址、读写数据、byte strobe、PE 操作数、tag 和数据格式 | 请求 ready/valid 握手完成，或地址检查失败 |
-| 返回捕获 | 检查返回状态和 tag，决定重试、错误处理或下一状态 | 保存读返回值，提取元素或 mask，更新操作数、部分和或结果寄存器 | 返回 valid 被接收且状态正确，或转入错误完成状态 |
-| 计算 | 安排 PE、整数流水级或数学序列的发射次序，并等待对应返回 | 执行乘加、逐元素运算、部分和累加、函数计算和结果格式化 | 当前计算结果有效，且所需流水级或 PE 返回已经捕获 |
-| 写回与完成 | 发出写请求，等待写确认，更新进度并在全部元素完成后提交 `done_valid` | 形成写数据与 byte strobe，写入本地部分和 RAM 或输出数据字段 | 最后一项写确认完成，或任务不需要写回 |
+| AXI Slave Frontend | 五通道AXI、接收/控制/寄存器/L1返回 | 内部命令beat、CSR、控制事务、Host L1请求 | 检查访问属性，分别保持AXI响应 |
+| 命令源选择 | 主控命令、程序命令 | 一路命令beat及接收响应 | 程序活动期间隔离主控直接提交 |
+| CFE | 两个命令beat、编号查询结果 | 128-bit队首命令、接收结果 | 分拍、等待超时、操作码合法性与重复编号检查 |
+| Program Sequencer | 程序地址/数量、运行位置、完成返回 | burst读取、命令beat、终态ACK | 两批预取、在途管理、屏障与上下文记录 |
+| 外部描述符装载器 | 完整命令、MIF返回 | 命令及描述符存在/有效标志 | 缓存、记录恢复、内联模板和错误记录 |
+| 调度接纳 | 命令、外部记录、基地址配置 | 任务记录、事件登记 | 保存提交时需要的参数，拒绝错误字段 |
+| 任务表与描述符RAM | 接纳写入、扫描和回收 | 当前任务状态、命令与上下文 | 状态小寄存、成组数据同步存储 |
+| Event Table | 等待/发布/换代 | 事件状态及代次 | 防止旧代完成被误当成新依赖 |
+| 派发扫描 | 就绪任务、引擎ready | 四类任务快照 | 依赖检查与资源选择，不解释模型结构 |
+| 完成生命周期 | 引擎done、查询、ACK | 事件结果、终态、LSC通知 | 记录完成，软件或Sequencer ACK后回收 |
+| 内联展开 | 指令及已保存的基地址 | 公共2048-bit任务记录 | 组合字段生成，不读取DDR参数 |
+| DMA控制 | 任务与访存返回 | 地址/数据请求及完成 | 形状、转换、错误排空和进度 |
+| DMA连续流 | DDR/L1数据及额度 | 连续读写beat | 在缓冲容量内交叠供给与消费 |
+| DMA本地复制流 | L1读数据和复制配置 | 独立L1写请求 | 不经过DDR回写再载入 |
+| Ethernet DMA流 | AXI-Stream与旁带命令 | 系统存储写请求与旁带状态 | 与命令任务仲裁，协议错误单独保持/报告 |
+| Matrix选择 | Matrix任务 | Direct/Scalar/分组任务 | 同一时刻选择一个控制上下文 |
+| Direct几何与配置 | 形状、类型、地址、参数 | topology、面板与累加控制 | 验证合法尺寸和位宽组合 |
+| Direct输入与面板 | L1面板返回 | A/B根操作数FIFO | 两侧独立接受，兼容配置按实际 phase 执行；并行流另有 packet FIFO |
+| 共享 PE bank | 带 plane/列掩码的操作数与上下文 | signed48 部分和 | SoC 为 128 PE；传统与并行模式互斥；无 W4A4 |
+| Direct结果存储 | 逻辑结果与列号 | 列对、普通/紧凑结果 | 同步分bank存储与前部读出缓冲 |
+| Direct重量化 | INT32结果及静态profile | 目标格式列对 | 与实际两列提交容量配合 |
+| Scalar兼容控制 | 普通Matrix任务 | array_uop与L1请求 | 仅在功能开启时存在；不复制PE |
+| 分组缩放上下文 | 外部/内联任务记录 | 各阶段控制与地址 | 解析PREP/ACCUM/REDUCE/FINAL及缓存参数 |
+| 分组缩放数据通路 | 部分和、激活和、系数、旧宽和 | 宽域结果、行摘要和最终整数 | 零点校正、共享乘法、指数对齐和最终RNE |
+| Vector控制及整数流水 | 通用Vector任务与操作数 | 整数结果或乘法请求 | 独立可选的控制/轻量 ALU；MUL/FMA 请求进入共享 PE 仲裁 |
+| Vector共享 PE 接口 | Vector MUL/FMA请求 | signed32逐元素乘积 | 复用 Matrix PE 的兼容入口；支持 INT8/INT16 乘数 |
+| Matrix/Vector访存包装 | 两引擎普通请求 | 两路普通L1及Direct面板 | 请求FIFO、旁路缓存、返回目标与写冲突控制 |
+| Complex流选择 | Complex任务与描述符 | 选中流的ready/valid | 一个任务占据引擎上下文，不承诺多算子并行启动 |
+| Complex共享算术 | 带 tag 请求 | 对应请求的乘加、转换和函数结果 | 公共物理两路，在线 PV 可扩为八路；支持配置裁剪 |
+| Complex行RAM/FIFO | 输入与中间值 | 连续元素及统计 | 保存归约所需整行，不使用宽复位FF表代替RAM |
+| Complex独立写口 | 可并行的写回beat | L1写请求和写确认 | 单独返回额度，不保证同bank无冲突 |
+| L1客户端fabric | 七路基础口、宽 DMA/PV lane、面板及 Matrix 原生读 | bank读写与各自返回 | SoC 普通口共十七路；共享实际 bank，不额外复制存储器 |
+| L1BUF仲裁与bank | 请求、字节使能 | 同步读返回和写确认 | 单读单写bank、请求队列与响应额度 |
+| MIF请求仲裁 | DMA、程序、描述符请求 | 单一内部MIF请求序列 | 保存读写响应归属，程序等待期间限制DMA窗口 |
+| AXI Master | 48-bit内部请求 | 参数化地址宽度的系统AXI | 范围检查、读环与独立写上下文 |
+| LSC | CSR、任务/程序终态、错误 | 启停、配置、保持型状态和中断 | 不把IRQ ACK转换成自动丢失状态 |
+| CRG | 两时钟、复位、使能与准备请求 | 功能复位和时钟状态 | 当前系统事务仍按core时钟推进，无异步FIFO声明 |
+| WDT | 启动、kick及进度 | 超时与复位请求 | 进度判定和错误恢复不由CPU轮询替代 |
 
-### 3.4 主要数据路径
+#### 3.4.1 控制与数据分离
 
-| 数据路径 | 发起模块 | 经过模块 | 目的模块 | 用途 |
-| --- | --- | --- | --- | --- |
-| 命令提交 | 外部主控 CPU | SoC AXI Fabric、AXI Slave Frontend、CFE | TaskScheduler | 向固定 CMD FIFO 地址提交 128-bit 指令 |
-| 配置与状态 | 外部主控 CPU | SoC AXI Fabric、AXI Slave Frontend | LSC | 写配置、读取状态、查询完成和 ACK |
-| L1BUF 外部访问 | 外部主控 CPU | SoC AXI Fabric、AXI Slave Frontend、L1 Host 端口 | L1BUF | 装载输入与权重，读取输出或调试数据 |
-| 激活/权重加载 | DMA | MIF、SoC AXI Fabric、L1BUF Controller | L1BUF | 计算前预取 |
-| Matrix 请求 | Matrix-Vector Engine | Matrix 路径选择、Direct 或 Scalar、MV Memory Path、L1 Request FIFO、L1BUF Controller | L1BUF bank | Direct 读取 A、B 并写回 C；Scalar 还可读取 bias、旧 C 和 residual |
-| Vector 请求 | Matrix-Vector Engine | MV Memory Path、L1 Request FIFO、L1BUF Controller | L1BUF bank | 读取逐元素或行级输入，或写回 Vector 结果；旁路命中时不提交 L1 请求 |
-| Matrix / Vector 响应 | L1BUF Controller | MV Memory Path；Matrix 响应还经过 Matrix context 路由 | Matrix-Vector Engine | 响应不经过 L1 Request FIFO，返回原请求方 |
-| CME 请求与响应 | CME | CME L1 端口、L1BUF Controller | L1BUF bank | 读取行级输入并写回结果 |
-| DDR 输出 | DMA | L1BUF Controller、MIF、SoC AXI Fabric | DDR | 回写最终结果 |
-| 完成通知 | 三个物理执行模块的四类完成接口 | Event Table、LSC | 外部主控 CPU | 更新事件、产生中断 |
+控制记录包含操作码、命令编号、任务阶段、有效位与计数；张量、面板、完整命令、描述符和部分和保存在独立RAM/FIFO中。公共package记录定义跨层字段，ready信号独立传递，不能把一个大结构体当作每个周期全部写回的寄存器组。
 
-### 3.5 模块连接与位宽
+数据路径持续发射的前提是输入有效、结果有容量且不存在必须完成的归约。完整行absmax、平方和、在线Attention末片归一化和输出尺度发布属于真实数据依赖；它们不因控制器流水化而消失。
 
-| 发送模块 | 接收模块 | 接口 | 数据位宽 | 控制方式 |
+Direct输入FIFO用于吸收A/B供给偏差，在四phase完成前保持队首；不能用有限FIFO证明同bank持续带宽不足时PE仍然永不等待。吞吐分析同时记录物理PE有效槽、输入空窗、流水排空和结果提交时间。
+
+### 3.5 主要数据路径与位宽
+
+| 发送模块 | 接收模块 | 接口内容 | 载荷容量 | 控制方式 |
 | --- | --- | --- | ---: | --- |
-| 外部主控 CPU | SoC AXI Fabric | CPU AXI Master | 64 bit | 主控发起 NPU 与系统内存访问 |
-| SoC AXI Fabric | AXI Slave Frontend | `s_axi_*` | 64 bit | AW/W/B/AR/R；CMD 使用 FIXED burst |
-| AXI Slave Frontend | CFE | CMD beat | 64 bit | 每对 beat 依次携带低 word 和高 word，并产生内部 `first/last` |
-| CFE | TaskScheduler | 完整 CMD | 128 bit | ready/valid |
-| TaskScheduler | DMA / Matrix-Vector Engine / CME | Task Context | 2048 bit | ready/valid；Matrix 与 Vector 保留两组任务接口，该宽总线只存在于 NPU 内部 |
-| DMA / Matrix-Vector Engine / CME | TaskScheduler | 完成字段 | status 8 bit、fault address 48 bit、progress 64 bit；Matrix 另返回 command ID 12 bit | ready/valid；执行时间和完成等待时间随任务变化 |
-| DMA | MIF | global memory data | 64 bit | 物理地址 request/response |
-| DMA / Matrix-Vector Engine / CME | L1BUF Controller | L1 read/write | 每端口 64 bit | ready/valid；Matrix 与 Vector 在合并单元外共用一组客户端端口 |
-| MIF | SoC AXI Fabric | `m_axi_*` AXI4 Master | 64 bit | AW/W/B/AR/R |
-| AXI Slave Frontend | LSC | register | 64 bit | request/response |
-| AXI Slave Frontend | L1BUF Controller | L1 Host read/write | 64 bit | request/response |
+| 主控CPU | AXI Slave Frontend | 配置、命令与L1窗口 | 64 bit/beat | 系统AXI五通道 |
+| AXI Slave或Sequencer | CFE | 命令分拍 | 64 bit | valid/ready加first/last |
+| CFE | 描述符装载器 | 完整命令 | 128 bit | 队首保持到下游接受 |
+| 描述符装载器 | TaskScheduler | 命令、存在/有效标志、记录 | 128+2048 bit接口容量 | 成对提交；配置可窄化内部存储 |
+| TaskScheduler | 引擎集群 | opcode、ID、descriptor | 8+12+2048 bit/任务 | 四类独立ready/valid |
+| 引擎集群 | TaskScheduler | ID、status、fault、progress | 12+8+48+64 bit | done载荷保持到握手 |
+| 普通引擎客户端 | L1fabric | 地址、写数据、byte strobe | 20或21+64+8 bit | 每客户端独立请求和返回 |
+| Direct | L1面板 | A/B/C基址、组/列对、写数据 | 写1024 bit | 面板独立握手，不能按普通端口时延理解 |
+| L1面板 | Direct | A/B或C读取结果 | 2048 bit | 多phase收集后一次逻辑返回 |
+| 兼容 Direct | 阵列 | 两组根操作数 | 各1024 bit | 独立弹性 FIFO，逻辑 step 配对 |
+| 并行 Direct | 128 PE bank | plane/列 mask、A/B、context/tag | A 为 8×64 bit，B 为 8×16×32 bit | 首尾与操作数共同接受；结果 context 有界 |
+| 阵列 | 结果存储 | 十六个逻辑累加结果 | 16×48 bit | 上下文与流水有效共同确定可读时间 |
+| Complex公共请求 | 两条物理 FMA | A/B/C、格式、tag | 每源3×64 bit | 独立握手与响应 FIFO；在线另补六路 |
+| DMA/Sequencer/描述符 | MIF | 地址、写数据、strobe、burst | 48+64+8+8 bit | 独立归属；经仲裁后共用Master |
+| NPU Master 仲裁 | SoC互连 | AXI Master | 参数化 64/128/256-bit 数据、默认 40-bit 地址 | 控制 MIF 与原生 bulk DMA 独立返回归属 |
+| LSC | SoC中断汇聚 | 完成、异常、错误 | 三个1-bit电平 | 状态保持，SoC可或成一个PLIC源 |
 
-64 bit 是每个 AXI、普通 L1 客户端端口以及 Direct 面板 lane 的单 beat 数据宽度。DMA、Scalar、Vector 和 CME 各使用普通 64-bit L1 请求与响应端口，并在时间上复用该端口完成各类读写。Scalar 与 Vector 的请求随后进入深度为 2 的寄存 FIFO。响应目标信息在内部存储通道接受请求时已经记录，请求 FIFO 只保存读写标志、地址、写数据和写 strobe。L1 响应直接返回内部存储通道，并由响应目标 FIFO 送给原请求方。Direct Matrix Array 不使用该 FIFO，而是通过每次最多 24 个 64-bit lane 的面板端口访问 L1。外部主控在 AXI W 通道先发送 `CMD[63:0]`，再发送 `CMD[127:64]`；AXI Slave Frontend 为这两个 beat 产生内部 `first/last` 标志，CFE 组合出完整指令后再交给 TaskScheduler。
+48-bit内部地址、40-bit外部地址、40-bit描述符指针和AREF28基址引用属于不同编码层次。地址转换先解析指令引用，再验证每次实际访问；不能因为CPU为RV64而推导NPU具有64-bit物理地址总线。
 
----
+L1普通响应返回原客户端；MV内部按请求目标顺序交回Matrix或Vector。Direct面板绕过普通请求FIFO，Complex独立写回和DMA本地复制使用各自客户端槽。返回通路不需要重新从地址猜测请求属于哪一个引擎。
+
+### 3.6 跨层记录与请求寿命
+
+#### 3.6.1 引擎任务与完成记录
+
+引擎集群的任务入口按DMA、Matrix、Vector、Complex排列为四项记录。每项含valid、8-bit opcode、12-bit command ID和2048-bit descriptor，packed总宽为2069 bit；对应ready独立存在。valid是记录有效性，不是描述符第一个字节，也不是软件写入256 B记录时的字段。
+
+完成记录每项含valid、12-bit command ID、8-bit status、48-bit fault address和64-bit progress，packed总宽为133 bit。外层跟踪任务归属，内部单任务流不必重复保存命令编号，但包装返回的编号必须仍与被接受的任务一致。关闭的引擎配置也不能让合法握手后的任务永远没有完成记录。
+
+任务只有在valid与ready同时为1时被引擎接受。调度器尚未被ready接受的记录必须保持，不能依据引擎内部组合状态提前改变descriptor；引擎只有在done_valid与done_ready同时为1后才允许释放本次完成载荷。任务接收、运算结束、L1写请求提交和最后写确认分别属于不同条件。
+
+公共packed记录用于RTL连线，不作为DDR记录的布局依据。外部描述符使用按byte偏移定义的格式，片上任务记录按字段解释，不能用SystemVerilog结构体的位拼接顺序替代外部二进制ABI。内部保存1728 bit时仍通过2048-bit公共接口提供已定义字段，其余部分按照该配置的记录规则处理。
+
+#### 3.6.2 普通L1客户端
+
+普通请求含valid、write、地址、64-bit写数据和8-bit字节使能；返回含valid、64-bit读数据与3-bit状态，接收方单独给ready。写请求的响应不携带新的有效读数据，读请求的写数据不能被当作隐式更新。
+
+Host、两个 MV 普通口、Complex、DMA 和面板基址均使用 21-bit 字节地址。SoC 容量为 2 MiB，范围检查使用至少 22-bit 中间值；不得在检查前截掉 bit20 或地址加法的进位。较小物理容量配置仍按实际 L1_BYTES 拒绝越界请求。
+
+七个普通客户端在L1中各有请求存储、返回计数和容量预留，跨客户端可以返回不同周期的数据，同一客户端仍按自己的已接受次序返回。请求被接受后，地址与写数据已经成为L1队列中的载荷，不要求上游一直保持到RAM完成；但上游仍要保存足够的归属信息直到响应被消费。
+
+MV包装在Matrix和Vector逻辑请求与两个普通口之间保存返回目标，Direct面板则具有独立的请求/响应。Complex普通口与独立写口各自完成握手，不能用普通口的ready代替独立写口的确认。DMA本地复制读后经专用写客户端完成L1到L1复制，不占系统AXI的DDR写事务。
+
+字节写使能限定实际修改的byte。输出不足一拍时只写有效元素对应的字节；地址、格式与strobe必须共同保证相邻有效数据不被覆盖。不同格式共享同一bank不产生自动格式转换，转换由执行该任务的DMA或算术流明确完成。
+
+#### 3.6.3 面板、根操作数与结果
+
+Direct 面板请求含 21-bit A/B/C 基址、15-bit K 组索引、3-bit 列对、dtype、compact-A 和 B-only。2048-bit 返回是兼容面板容量，分段数由 bank 数与 dtype 决定；128 PE 私有分组另使用原生宽读，不能混用两种端口的时序。
+
+兼容面板返回进入 A/B 各自的弹性 FIFO，默认深度随物理配置确定。A、B入队独立握手，队首配对和逻辑step接受是后续条件。逻辑step锁存上下文、A/B组号、使能mask和advance，小配置按对应 phase 使用逻辑 lane，末 phase 后才按 advance 弹出所需队首。某侧继续复用时可以不advance，避免重复从L1读取同一组根操作数。
+
+每个PE把精度组合后的贡献加入对应上下文。逻辑结果为十六个signed48值，但计算过程中不同phase和流水中的数据尚未全部提交；seed加载、结果读取和下一次覆盖必须服从pipeline_pending及各控制器的就绪条件。不能把组合accums总线存在当作整tile已经完成。
+
+结果存储按行和列对服务普通、紧凑及重量化输出。普通输出的物理tile与紧凑行的地址公式不同，写回模块按本次模式形成地址和strobe。两列重量化的结果可以与后续准备交叠，但参数读取、最终行尺度和结果容量仍可能限制其持续接受频率。
+
+### 3.7 系统存储请求与参数分工
+
+#### 3.7.1 三类全局访问
+
+MIF前端为DMA、Program Sequencer、描述符装载器保存独立的请求/返回归属。每次内部请求带48-bit地址、write、64-bit写数据、strobe和8-bit burst长度。长度采用AXI LEN含义，零表示一个beat，不是零字节访问。
+
+程序读取与描述符读取也是系统读流量，但不写入Matrix张量面板。程序返回填充命令缓冲；描述符返回填充记录缓存和当前任务上下文；只有DMA复制任务把系统张量写入L1。性能计数中必须区分这些用途，不能把每次Master读都称作权重DMA。
+
+读环保存尚未完成的burst地址和剩余beat。多个读请求可在规定额度内等待，返回顺序仍按同ID规则处理；读数据通过有界响应缓冲传给原客户端。下游暂时不接受时，返回容量最终使AXI RREADY回落，数据不允许丢弃后靠下一次fetch补回。
+
+系统写入有独立上下文，AW与W分别等待各自ready，并在B响应确认后完成内部写请求。读环仍可在这个写上下文活动期间推进。读写重叠减少互相串行等待，但不能绕过DDR读写转换开销、互连仲裁或RAMbank冲突。
+
+#### 3.7.2 四类参数和状态
+
+| 对象 | 位置和寿命 | 更新者 | 消费方式 |
+| --- | --- | --- | --- |
+| 静态命令记录 | 系统存储中的程序区，整个部署期间稳定 | 模型编译器/装载软件 | Sequencer以burst读取，必要时片上修补下一条命令 |
+| 完整描述符 | 系统只读记录区，可被片上缓存 | 编译器确定形状、区域与指针 | field48/50装载；field54/55复用模板 |
+| 数值profile与常量 | DDR镜像并按调度搬至L1参数窗口 | 编译器生成，DMA搬入 | Matrix/Complex从L1读取，不随描述符命中自动驻留 |
+| token/归约状态 | 指令绑定的L1或DDR工作区 | NPU相应生产任务 | 等事件后读取或续算，最终阶段发布结果 |
+
+描述符缓存只减少记录读取，不包含其所引用的全部权重、profile或激活。一个描述符命中后，其引用的数据仍可能需要DMA；反过来，数据已经驻留L1也不表示完整外部描述符曾被装载过。缓存命中率、参数重读和张量重读分别统计。
+
+动态A8使用同一套静态任务地址，但写出的scale、reciprocal和A8码随输入变化。分组Matrix消费发布的状态，完成后再生成自己的行摘要与最终输出尺度。这种变化属于数据内容，不要求每token重编译或重写DDR指令。
+
+#### 3.7.3 地址与容量检查
+
+48-bit引擎地址先经过允许范围检查，再缩到默认40-bit AXI地址。burst首地址、末beat地址和加法溢出均要检查。外部描述符指针只有40 bit；AREF28则由selector、offset和已配置的基址组成，二者不能共用同一“加parameter_base”的公式。
+
+L1地址还有独立容量限制。一个 21-bit 基址本身在范围内，不表示`base+length`或按stride计算的末元素仍合法。Matrix输入、输出、profile、宽和、行统计及shift数组分别按实际byte跨度检查；只验证最大的一个缓冲区不能替代其他区域检查。
+
+编译器的生存期控制防止正在被消费的数据被下一次预取覆盖。硬件请求仲裁解决物理端口竞争，不负责从任意地址推断完整模型依赖。跨Linear复用状态或工作区时，程序必须用事件、阶段标志和必要屏障明确所有最后使用者。
+
+### 3.8 完成、错误与受控排空
+
+#### 3.8.1 接收结果与执行结果
+
+主控提交时的AXI响应、CFE接收响应、TaskScheduler任务终态和Sequencer程序终态分别存在。AXI正常写入并不承诺数值任务成功；CFE成功入队也不承诺外部描述符合法。软件和程序控制只把对应最终status为成功的结果发布给下一阶段。
+
+调度器等待两个事件、全局先后关系和执行资源，符合条件才派发。依赖任务失败时，后续任务按依赖错误结束，不向引擎发射。正常完成更新事件及终态记录，并根据IRQ选项通知LSC；命令编号只有在相应ACK回收后才可重新使用。
+
+Sequencer消费自动完成通知并发送ACK，维持有限在途窗口。完整程序记录数可以超过10-bit命令编号空间，原因是编号按窗口安全复用，不是命令头实际扩展到了32 bit。控制记录不占任务槽，也不能通过一个虚构的完成事件参与普通算子依赖。
+
+#### 3.8.2 错误保持与中断
+
+数值、字段、范围、总线和依赖错误分别保留原始分类与故障地址。引擎收到错误后仍须消费已接受请求的必要返回，不能让MIF或L1因无人接收而永远非空闲。错误任务不能写出看似成功的最后标志来释放下游消费者。
+
+LSC的IRQ状态和首错记录独立于PLIC内部状态。IRQ mask只控制电平输出，不表示已记录事件被清除。CPU处理程序读状态、执行必要的数据可见性处理并写清除位；清除与新错误/完成同拍的优先级按LSC实现规定。IRQ是电平，内部活动统计脉冲和Ethernet旁带done不是外部PLIC的脉冲中断源。
+
+#### 3.8.3 停止与软复位
+
+停止新的命令接纳不意味着可以立即丢弃CFE队列、描述符读取或AXI返回。受控复位先阻止新工作，向相关引擎提供abort，排空已接受事务，再完成内部复位及确认。时钟/电源请求也必须等待相应空闲与返回条件。
+
+描述符缓存、续接模板和程序预取缓冲的valid在abort或复位后失效。RAM物理内容可保留，但未被新valid确认的旧内容不参与任务。恢复运行时重新设置需要的软件配置、装入首个有效模板并重新建立事件代次，不能依赖复位前的隐式队首状态。
+
+
+存储访问的接收、RAM 或 AXI 提交、响应返回与客户端消费分别发生在不同流水级。受控排空必须同时覆盖执行单元内部队列、L1 普通与面板返回、MIF 已发读事务和独立写上下文，不能只根据一次请求握手或单个 bank 当前没有使能判断整个 NPU 已空闲。
 
 ## 4. 接口通用规则
 
@@ -483,84 +691,130 @@ Vector、Direct Matrix、Scalar Matrix、Complex 和 DMA 采用顶层、控制�
 
 下表的方向以 NPU 顶层为参照。外部主控处理器的取指、数据 Cache、WFI 和处理器流水控制信号不属于 NPU 顶层端口。
 
-| 信号 | 方向 | 位宽 | 复位值 | 说明 |
-| --- | --- | ---: | ---: | --- |
-| `core_clk_i` | Input | 1 | — | CFE、TaskScheduler、执行单元、L1BUF 和 LSC 使用的时钟 |
-| `noc_clk_i` | Input | 1 | — | 送入 CRG 产生 NoC 域门控与复位观测信号；MIF 使用 `core_clk_i` |
-| `reset_n` | Input | 1 | 0 | 顶层低有效复位；内部 CRG 分别产生计算域和 NoC 域复位 |
-| `dvfs_prepare_req_i` | Input | 1 | 0 | SoC 请求改变计算时钟频率 |
-| `dvfs_prepare_ack_o` | Output | 1 | 0 | DVFS 请求有效，且 NPU 与两个 AXI 接口都空闲 |
-| `soft_reset_req_i` | Input | 1 | 0 | 请求受控软复位 |
-| `soft_reset_done_o` | Output | 1 | 0 | 排空请求并完成模块复位后置 1 |
-| `power_down_req_i` | Input | 1 | 0 | 请求进入断电准备状态 |
-| `power_down_ack_o` | Output | 1 | 0 | NPU 已满足断电条件 |
-| `accept_new_cmd_o` | Output | 1 | 0 | LSC 已启动且未停止时为 1；AXI Slave Frontend 还要同时检查 FIFO 空间 |
-| `core_idle_o` | Output | 1 | 1 | 命令队列、执行单元、L1 写队列和 AXI 请求均为空 |
-| `module_clk_active_o` | Output | 8 | `8'hFF` | CRG 计算出的模块时钟使能状态 |
-| `irq_done_o` | Output | 1 | 0 | 完成中断，高电平保持到软件清除 |
-| `irq_exception_o` | Output | 1 | 0 | 数值异常或任务超时中断 |
-| `irq_error_o` | Output | 1 | 0 | 地址、协议、ECC 或命令字段错误中断 |
-| `wdt_reset_req_o` | Output | 1 | 0 | 看门狗复位请求 |
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停、错误与复位行为 |
+| --- | --- | ---: | --- | --- | --- |
+| `core_clk_i` | input | 1 | CFE、TaskScheduler、执行单元、L1BUF 和 LSC 使用的时钟 | NPU工作期间连续运行 | 不得在未排空任务时无协议停钟 |
+| `noc_clk_i` | input | 1 | 送入 CRG 产生 NoC 域门控与复位观测信号；MIF 使用 `core_clk_i` | NoC复位与时钟观测 | 当前MIF仍使用core_clk_i，不构成独立CDC传输保证 |
+| `reset_n` | input | 1 | 顶层低有效复位；内部 CRG 分别产生计算域和 NoC 域复位 | 低有效异步置位复位 | 释放按CRG条件同步；RAM内容不清零 |
+| `dvfs_prepare_req_i` | input | 1 | SoC 请求改变计算时钟频率 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
+| `dvfs_prepare_ack_o` | output | 1 | DVFS 请求有效，且 NPU 与两个 AXI 接口都空闲 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
+| `soft_reset_req_i` | input | 1 | 请求受控软复位 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
+| `soft_reset_done_o` | output | 1 | 排空请求并完成模块复位后置 1 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
+| `power_down_req_i` | input | 1 | 请求进入断电准备状态 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
+| `power_down_ack_o` | output | 1 | NPU 已满足断电条件 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
+| `accept_new_cmd_o` | output | 1 | LSC 已启动且未停止时为 1；AXI Slave Frontend 还要同时检查 FIFO 空间 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
+| `core_idle_o` | output | 1 | 命令队列、执行单元、L1 写队列和 AXI 请求均为空 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
+| `module_clk_active_o` | output | 8 | CRG 计算出的模块时钟使能状态 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
+| `irq_done_o` | output | 1 | 完成中断，高电平保持到软件清除 | 对应IRQ_STATUS位与IRQ_MASK位均为1 | 电平保持至软件W1C或复位；屏蔽不清除状态 |
+| `irq_exception_o` | output | 1 | 数值异常或任务超时中断 | 对应IRQ_STATUS位与IRQ_MASK位均为1 | 电平保持至软件W1C或复位；屏蔽不清除状态 |
+| `irq_error_o` | output | 1 | 地址、协议、ECC 或命令字段错误中断 | 对应IRQ_STATUS位与IRQ_MASK位均为1 | 电平保持至软件W1C或复位；屏蔽不清除状态 |
+| `wdt_reset_req_o` | output | 1 | 看门狗复位请求 | 相应控制请求或状态有效时 | 按LSC/CRG的受控排空及复位次序；不可当作普通命令ready |
 
 外部主控停止提交命令时，不需要控制处理器取指。软件先停止新的命令提交，再写 `CORE_CONTROL.stop`，随后等待 `core_idle_o`；通过 AXI 轮询时，软件读取 `CORE_STATUS.idle`，该字段使用不包含当前 CSR 读事务的功能空闲条件。`accept_new_cmd_o=0` 后，AXI Slave Frontend 不再接受新的 CMD burst，但已经接收的命令继续执行或按软复位规则结束。
 
 `soft_reset_req_i/soft_reset_done_o` 与 `power_down_req_i/power_down_ack_o` 均采用请求与确认握手，详细次序见第 15.8、15.9 节。`power_down_ack_o` 只能在 `core_idle_o=1`、MIF 无未完成事务且 LSC 已进入停止状态后置 1。外部主控 CPU 自身的运行状态由 SoC 电源管理单元处理，不计入 NPU 的 `core_idle_o`。
 
-### 5.2 64-bit AXI4 Master 接口
+#### 5.1.1 Ethernet RX旁带DMA
 
-NPU 顶层提供一组 `m_axi_*` AXI4 Master，由 MIF 驱动并连接 SoC AXI Fabric。DMA 通过该接口按物理地址访问 DDR 或 SoC 允许访问的其他存储目标。DDR 不直接连接 NPU，而是作为 SoC AXI Fabric 上的 AXI Slave 接收访问。
+该接口是内部集成扩展，不属于AXI4五通道。系统先在`external_axis_dma_ready_o=1`时提交目的地址与字节数，再连续提供payload。NPU端不解释以太网/IP/UDP帧头；帧解析位于板级包装。未连接该功能时，输入valid/start置0，其他输入给确定值。
 
-| 信号 | 方向 | 位宽 | 说明 |
-| --- | --- | ---: | --- |
-| `m_axi_awid` | Output | 8 | 写事务 ID |
-| `m_axi_awaddr` | Output | 40 | MIF 检查后的物理字节地址 |
-| `m_axi_awlen` | Output | 8 | 固定为 0，每次写一个 64-bit beat |
-| `m_axi_awsize` | Output | 3 | 每个 beat 的字节数；64-bit 满 beat 时为 3 |
-| `m_axi_awburst` | Output | 2 | 固定使用 INCR |
-| `m_axi_awlock` | Output | 1 | 固定为 0，不产生独占访问 |
-| `m_axi_awcache` | Output | 4 | 写事务存储属性，默认值见下文 |
-| `m_axi_awprot` | Output | 3 | 权限和指令/数据属性 |
-| `m_axi_awqos` | Output | 4 | 服务质量值固定为 0 |
-| `m_axi_awvalid` | Output | 1 | 写地址有效 |
-| `m_axi_awready` | Input | 1 | 接收方可接收写地址 |
-| `m_axi_wdata` | Output | 64 | 写数据 |
-| `m_axi_wstrb` | Output | 8 | 每个字节一个有效位 |
-| `m_axi_wlast` | Output | 1 | 当前 burst 的最后一个 beat |
-| `m_axi_wvalid` | Output | 1 | 写数据有效 |
-| `m_axi_wready` | Input | 1 | 接收方可接收写数据 |
-| `m_axi_bid` | Input | 8 | 写响应 ID |
-| `m_axi_bresp` | Input | 2 | `OKAY`、`SLVERR` 或 `DECERR` |
-| `m_axi_bvalid` | Input | 1 | 写响应有效 |
-| `m_axi_bready` | Output | 1 | NPU 可接收写响应 |
-| `m_axi_arid` | Output | 8 | 读事务 ID |
-| `m_axi_araddr` | Output | 40 | MIF 检查后的物理字节地址 |
-| `m_axi_arlen` | Output | 8 | 读 burst 的 beat 数减 1；支持 0～15 |
-| `m_axi_arsize` | Output | 3 | 每个 beat 的字节数 |
-| `m_axi_arburst` | Output | 2 | 固定使用 INCR |
-| `m_axi_arlock` | Output | 1 | 固定为 0，不产生独占访问 |
-| `m_axi_arcache` | Output | 4 | 读事务存储属性，默认值见下文 |
-| `m_axi_arprot` | Output | 3 | 权限和指令/数据属性 |
-| `m_axi_arqos` | Output | 4 | 服务质量值固定为 0 |
-| `m_axi_arvalid` | Output | 1 | 读地址有效 |
-| `m_axi_arready` | Input | 1 | 接收方可接收读地址 |
-| `m_axi_rid` | Input | 8 | 读返回 ID |
-| `m_axi_rdata` | Input | 64 | 读返回数据 |
-| `m_axi_rresp` | Input | 2 | 读返回状态 |
-| `m_axi_rlast` | Input | 1 | 当前 burst 的最后一个 beat |
-| `m_axi_rvalid` | Input | 1 | 读返回有效 |
-| `m_axi_rready` | Output | 1 | NPU 可接收读返回 |
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停、错误与复位行为 |
+| --- | --- | ---: | --- | --- | --- |
+| `s_axis_eth_rx_tdata_i` | input | 64 | 接收payload数据 | tvalid有效 | tvalid且tready为0时源端保持 |
+| `s_axis_eth_rx_tkeep_i` | input | 8 | 各字节有效位 | 与tdata同拍 | 与数据保持；有效字节数计入剩余长度 |
+| `s_axis_eth_rx_tlast_i` | input | 1 | payload末拍 | 与tdata同拍 | 必须与声明字节数的最终beat一致 |
+| `s_axis_eth_rx_tvalid_i` | input | 1 | 接收数据有效 | 有待提交payload | 源端保持至握手；复位后不发送旧包 |
+| `s_axis_eth_rx_tready_o` | output | 1 | 当前能接受一个payload beat | DMA已启动且输入缓存空、有写额度 | 可因等待写响应而反压，非永久高电平 |
+| `external_axis_dma_start_i` | input | 1 | 提交一条旁带复制命令 | ready为1时给启动脉冲 | 活动期间不得重复启动或替换参数 |
+| `external_axis_dma_dst_addr_i` | input | 48 | 系统存储目的物理地址 | start被接受时 | 同次启动参数稳定，后续由内部游标递增 |
+| `external_axis_dma_byte_count_i` | input | 21 | 期望payload总字节数 | start被接受时 | 非零；不等于21-bit L1地址 |
+| `external_axis_dma_ready_o` | output | 1 | 旁带命令可启动 | 普通DMA控制空闲且无竞争流 | 忙时为0；启动与任务仲裁共同约束 |
+| `external_axis_dma_active_o` | output | 1 | 旁带复制正在处理 | 启动后至完成或错误 | 不用作LSC任务完成IRQ |
+| `external_axis_dma_done_o` | output | 1 | 最后一次写响应成功 | 完成的单拍通知 | 下一周期清零；与保持型irq不同 |
+| `external_axis_dma_protocol_error_o` | output | 1 | 长度、零有效字节或TLAST错误 | 发生输入协议错误 | 保留至下一次启动或复位 |
+| `external_axis_dma_bus_error_o` | output | 1 | 系统写响应失败 | MIF返回非成功状态 | 保留至下一次启动或复位 |
+| `external_axis_dma_bus_error_status_o` | output | 3 | 原始MIF错误分类 | bus_error为1 | 随错误记录保持；复位为0 |
+| `external_axis_dma_fault_addr_o` | output | 48 | 发生错误的当前写地址 | protocol_error或bus_error有效 | 下一次启动更新；不是CPU虚拟地址 |
+
+一个beat在`tvalid&&tready`时计入。输入有效字节数不能为0，不能超过剩余长度；TLAST必须恰在剩余字节被消费时出现。接收后保存数据与strobe，MIF写响应返回成功后才递减剩余字节。该实现具有输入保持和写等待控制，不能把64-bit Stream端口直接换算为每拍一个DDR写beat的稳态性能。
+
+#### 5.1.2 Matrix物理槽统计
+
+下列为顶层观测端口，不是AXI标准信号，也不直接定义软件CSR偏移。
+
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停、错误与复位行为 |
+| --- | --- | ---: | --- | --- | --- |
+| `matrix_compute_window_cycles_o` | output | 64 | Direct计算窗口累计周期 | 对应计算窗口推进 | 功能复位清零，任务间累计；不能当完整token周期 |
+| `matrix_active_step_cycles_o` | output | 64 | 逻辑step接受数 | step有效且ready | 一步跨四phase，不等于物理PE active周期 |
+| `matrix_active_pe_slots_o` | output | 64 | 有效物理PE槽累计 | 物理计算phase有效 | 按使能PE计数，尾块不假作满载 |
+| `matrix_available_pe_slots_o` | output | 64 | 计算窗口可用物理PE槽累计 | 计算窗口统计有效 | 与有效槽作同一区间差值；复位清零 |
+
+利用率使用同一测量区间内 `active_pe_slots/available_pe_slots`，其中分母为实际物理 PE 数乘计算窗口拍数。contract 3 包含首个并行 packet 出现后至末次物理执行之间的 FIFO 空泡，不能只统计有发射的拍。MAC 数还需按 dtype 换算；最终重量化、参数访问及 L1 等待不记作 PE 乘法。组件内窗口、整个引擎 busy 和完整 token 的利用率必须分别报告。
+
+### 5.2 可配置 64/128/256-bit AXI4 Master 接口
+
+NPU 顶层提供一组参数化 `m_axi_*` AXI4 Master，由控制 MIF 与原生 bulk DMA 仲裁后连接系统。通用默认数据宽度 64 bit，SoC 为 256 bit；CPU 侧 `s_axi_*` 仍为 64 bit。DMA、程序及描述符访问保持独立的返回归属。DDR 经 SoC 互连接入，NPU 不直接假定板卡 DDR 引脚速率。
+
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停、错误与复位行为 |
+| --- | --- | ---: | --- | --- | --- |
+| `m_axi_awid_o` | Output | AXI_M_ID_W，默认8 | 写事务 ID | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awaddr_o` | Output | AXI_M_ADDR_W，默认40 | MIF 检查后的物理字节地址 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awlen_o` | Output | 8 | 原生 DMA 为 burst 拍数减一；兼容 MIF 写为零 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awsize_o` | Output | 3 | 原生 64/128/256-bit 满拍分别为 3/4/5 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awburst_o` | Output | 2 | 固定使用 INCR | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awlock_o` | Output | 1 | 固定为 0，不产生独占访问 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awcache_o` | Output | 4 | 写事务存储属性，默认值见下文 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awprot_o` | Output | 3 | 权限和指令/数据属性 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awqos_o` | Output | 4 | 服务质量值固定为 0 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awvalid_o` | Output | 1 | 写地址有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_awready_i` | Input | 1 | 接收方可接收写地址 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `m_axi_wdata_o` | Output | `AXI_M_DATA_W` | 写数据 | `m_axi_wvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_wstrb_o` | Output | `AXI_M_DATA_W/8` | 每个字节一个有效位 | `m_axi_wvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_wlast_o` | Output | 1 | 当前 burst 的最后一个 beat | `m_axi_wvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_wvalid_o` | Output | 1 | 写数据有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_wready_i` | Input | 1 | 接收方可接收写数据 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `m_axi_bid_i` | Input | AXI_M_ID_W，默认8 | 写响应 ID | `m_axi_bvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_bresp_i` | Input | 2 | `OKAY`、`SLVERR` 或 `DECERR` | `m_axi_bvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_bvalid_i` | Input | 1 | 写响应有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_bready_o` | Output | 1 | NPU 可接收写响应 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `m_axi_arid_o` | Output | AXI_M_ID_W，默认8 | 读事务 ID | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_araddr_o` | Output | AXI_M_ADDR_W，默认40 | MIF 检查后的物理字节地址 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arlen_o` | Output | 8 | 读burst的beat数减1；0..255对应1..256个beat | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arsize_o` | Output | 3 | 每个 beat 的字节数 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arburst_o` | Output | 2 | 固定使用 INCR | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arlock_o` | Output | 1 | 固定为 0，不产生独占访问 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arcache_o` | Output | 4 | 读事务存储属性，默认值见下文 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arprot_o` | Output | 3 | 权限和指令/数据属性 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arqos_o` | Output | 4 | 服务质量值固定为 0 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arvalid_o` | Output | 1 | 读地址有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_arready_i` | Input | 1 | 接收方可接收读地址 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `m_axi_rid_i` | Input | AXI_M_ID_W，默认8 | 读返回 ID | `m_axi_rvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_rdata_i` | Input | `AXI_M_DATA_W` | 读返回数据 | `m_axi_rvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_rresp_i` | Input | 2 | 读返回状态 | `m_axi_rvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_rlast_i` | Input | 1 | 当前 burst 的最后一个 beat | `m_axi_rvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_rvalid_i` | Input | 1 | 读返回有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_rready_o` | Output | 1 | NPU 可接收读返回 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
 
 AXI 接口必须满足：
 
-1. 读事务使用 `ARLEN=req_burst_len_i`，支持 1～256 个 64-bit beat；写事务固定 `AWLEN=0`。`AWSIZE=ARSIZE=3`，`AWBURST=ARBURST=INCR`。
-2. 读 burst 的首地址必须按 8B 对齐，首 beat 与末 beat 的起始地址都必须位于允许的地址范围内，并且整个 burst 不得跨越 4KiB 段。写请求同样按 8B 对齐。
-3. 写入一个 beat 中的部分字节时使用 `WSTRB`；读取普通元素时，DMA 根据原始字节地址和数据格式选择有效部分。对齐整 beat COPY 直接传送全部 64 bit。
-4. `AWLOCK=ARLOCK=0`，`AWQOS=ARQOS=0`；`AWCACHE/ARCACHE=4'b0011`，`AWPROT/ARPROT=3'b000`。
-5. AXI ID 固定为 0，并对每个 R beat 检查 `RID=0`。仅在剩余 beat 数为 1 时要求 `RLAST=1`，其他 beat 要求 `RLAST=0`；写响应检查 `BID=0`。
-6. 每个 R beat 分别形成一次 DMA 内部响应。该响应被 DMA 接收后，MIF 才重新进入读数据状态接收下一 beat。
-7. 对写任务，收到对应 `BVALID` 之前不得报告任务成功；`WLAST` 固定为 1。
-8. `RRESP` 或 `BRESP` 不是 `OKAY` 时，DMA 保存首次错误。多 beat 读已经开始后，DMA 继续接收并丢弃剩余返回，再结束当前任务。
-9. MIF 保存首次错误的请求地址和内部存储状态，直到软件清除。
+1. 地址单位为 byte，AxLEN 为实际物理拍数减一。原生数据拍的 AxSIZE 为
+   $\log_2(\texttt{AXI\_M\_DATA\_W}/8)$；控制/兼容访问经宽度转换，不凭空复制窄请求。
+2. 每个 burst 不跨越 4 KiB，首尾物理拍都在授权范围。尾部无效 byte 用 WSTRB 屏蔽，
+   但读尾拍的物理范围也须合法，不能靠软件只使用部分 byte 来允许越界读取。
+3. AW、W、B、AR、R 分别握手。读窗口、数据 FIFO、写地址和 B 计数独立推进；
+   同一 DDR→DDR 搬运可读写同时在途，不代表两项独立 DMA 任务已可同时接受。
+4. ID 保留控制与 bulk 请求来源。控制兼容 master 的局部 ID=0 检查只适用于其子通路；
+   NPU 外部 ID 还包含归属位，SoC 再扩展系统来源。不得把所有响应 ID 强制当零或截掉来源。
+5. RLAST 与对应已接受 burst 的长度一致；WLAST 只在末拍置位。收到对应 B 之前不得
+   报告写成功；非 OKAY 返回保存首个错误，并排空已发出的事务后结束任务。
+6. 下游反压时请求、数据和标签保持。读环、返回队列和写队列有各自信用，只有真正接受的
+   事务才能占用或回收信用；无错误的连续数据拍不需要等整项 DMA 完成后才能接收。
+7. 控制 MIF 的窄字访问、原生 DMA 的宽拍和程序 cmd128 的分组宽度不同，必须分别统计
+   有效 byte 和物理 beat。256-bit fetch 一拍含两条指令，不表示 scheduler 每拍派发两任务。
+8. CSR `M_AXI_ADDR_LIMIT` 保持“最后一个允许访问 64-bit word 的首地址”的既有定义，
+   原生端以 `limit | 7` 形成包含最后 byte 的范围；不能把许可范围向 32-byte 拍额外放宽。
+9. 默认存储属性与权限由各主口设置；普通任务不得产生独占访问。错误地址和状态保持到
+   软件清除或受控复位，不能把单拍错误通知当作完整状态。
 
 #### 5.2.1 外部主控处理器的总线位置
 
@@ -577,52 +831,52 @@ AXI 接口必须满足：
 
 `s_axi_*` 是 NPU 面向 SoC AXI Fabric 的 Slave 接口。外部主控处理器或其他获准主控通过该接口提交指令、访问 LSC CSR、发起 WAIT/QUERY/FENCE 控制请求，并访问 L1BUF 外部窗口。地址宽度为 24 bit，数据宽度为 64 bit，信号组与标准 AXI4 一致。
 
-| 信号 | 方向 | 位宽 | 说明 |
-| --- | --- | ---: | --- |
-| `s_axi_awid` | Input | 8 | 写事务 ID |
-| `s_axi_awaddr` | Input | 24 | 本地字节地址 |
-| `s_axi_awlen` | Input | 8 | burst beat 数减 1 |
-| `s_axi_awsize` | Input | 3 | 每个 beat 的字节数 |
-| `s_axi_awburst` | Input | 2 | CMD FIFO 接受 FIXED；CSR、控制和 L1BUF 接受 INCR |
-| `s_axi_awlock` | Input | 1 | 独占属性；只接受 0 |
-| `s_axi_awcache` | Input | 4 | 存储属性；Frontend 忽略该字段 |
-| `s_axi_awprot` | Input | 3 | 权限属性；Frontend 忽略该字段 |
-| `s_axi_awqos` | Input | 4 | 服务质量值；Frontend 忽略该字段 |
-| `s_axi_awvalid` | Input | 1 | 写地址有效 |
-| `s_axi_awready` | Output | 1 | NPU 可接收写地址 |
-| `s_axi_wdata` | Input | 64 | 写数据 |
-| `s_axi_wstrb` | Input | 8 | 每个字节一个写使能 |
-| `s_axi_wlast` | Input | 1 | 当前 burst 最后一拍 |
-| `s_axi_wvalid` | Input | 1 | 写数据有效 |
-| `s_axi_wready` | Output | 1 | NPU 可接收写数据 |
-| `s_axi_bid` | Output | 8 | 写响应 ID |
-| `s_axi_bresp` | Output | 2 | OKAY 或 SLVERR |
-| `s_axi_bvalid` | Output | 1 | 写响应有效 |
-| `s_axi_bready` | Input | 1 | 发起方可接收写响应 |
-| `s_axi_arid` | Input | 8 | 读事务 ID |
-| `s_axi_araddr` | Input | 24 | 本地字节地址 |
-| `s_axi_arlen` | Input | 8 | burst beat 数减 1 |
-| `s_axi_arsize` | Input | 3 | 每个 beat 的字节数 |
-| `s_axi_arburst` | Input | 2 | 接受 INCR |
-| `s_axi_arlock` | Input | 1 | 独占属性；只接受 0 |
-| `s_axi_arcache` | Input | 4 | 存储属性；Frontend 忽略该字段 |
-| `s_axi_arprot` | Input | 3 | 权限属性；Frontend 忽略该字段 |
-| `s_axi_arqos` | Input | 4 | 服务质量值；Frontend 忽略该字段 |
-| `s_axi_arvalid` | Input | 1 | 读地址有效 |
-| `s_axi_arready` | Output | 1 | NPU 可接收读地址 |
-| `s_axi_rid` | Output | 8 | 读返回 ID |
-| `s_axi_rdata` | Output | 64 | 读返回数据 |
-| `s_axi_rresp` | Output | 2 | OKAY 或 SLVERR |
-| `s_axi_rlast` | Output | 1 | 当前 burst 最后一拍 |
-| `s_axi_rvalid` | Output | 1 | 读返回有效 |
-| `s_axi_rready` | Input | 1 | 发起方可接收读返回 |
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停、错误与复位行为 |
+| --- | --- | ---: | --- | --- | --- |
+| `s_axi_awid_i` | Input | AXI_S_ID_W，默认8 | 写事务 ID | `s_axi_awvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_awaddr_i` | Input | AXI_S_ADDR_W，默认24 | 本地字节地址 | `s_axi_awvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_awlen_i` | Input | 8 | burst beat 数减 1 | `s_axi_awvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_awsize_i` | Input | 3 | 每个 beat 的字节数 | `s_axi_awvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_awburst_i` | Input | 2 | CMD FIFO 接受 FIXED；CSR、控制和 L1BUF 接受 INCR | `s_axi_awvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_awlock_i` | Input | 1 | 独占属性；只接受 0 | `s_axi_awvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_awcache_i` | Input | 4 | 存储属性；Frontend 忽略该字段 | `s_axi_awvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_awprot_i` | Input | 3 | 权限属性；Frontend 忽略该字段 | `s_axi_awvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_awqos_i` | Input | 4 | 服务质量值；Frontend 忽略该字段 | `s_axi_awvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_awvalid_i` | Input | 1 | 写地址有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `s_axi_awready_o` | Output | 1 | NPU 可接收写地址 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `s_axi_wdata_i` | Input | 64 | 写数据 | `s_axi_wvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_wstrb_i` | Input | 8 | 每个字节一个写使能 | `s_axi_wvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_wlast_i` | Input | 1 | 当前 burst 最后一拍 | `s_axi_wvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_wvalid_i` | Input | 1 | 写数据有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `s_axi_wready_o` | Output | 1 | NPU 可接收写数据 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `s_axi_bid_o` | Output | AXI_S_ID_W，默认8 | 写响应 ID | `s_axi_bvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_bresp_o` | Output | 2 | OKAY 或 SLVERR | `s_axi_bvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_bvalid_o` | Output | 1 | 写响应有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `s_axi_bready_i` | Input | 1 | 发起方可接收写响应 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `s_axi_arid_i` | Input | AXI_S_ID_W，默认8 | 读事务 ID | `s_axi_arvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_araddr_i` | Input | AXI_S_ADDR_W，默认24 | 本地字节地址 | `s_axi_arvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_arlen_i` | Input | 8 | burst beat 数减 1 | `s_axi_arvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_arsize_i` | Input | 3 | 每个 beat 的字节数 | `s_axi_arvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_arburst_i` | Input | 2 | 接受 INCR | `s_axi_arvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_arlock_i` | Input | 1 | 独占属性；只接受 0 | `s_axi_arvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_arcache_i` | Input | 4 | 存储属性；Frontend 忽略该字段 | `s_axi_arvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_arprot_i` | Input | 3 | 权限属性；Frontend 忽略该字段 | `s_axi_arvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_arqos_i` | Input | 4 | 服务质量值；Frontend 忽略该字段 | `s_axi_arvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_arvalid_i` | Input | 1 | 读地址有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `s_axi_arready_o` | Output | 1 | NPU 可接收读地址 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `s_axi_rid_o` | Output | AXI_S_ID_W，默认8 | 读返回 ID | `s_axi_rvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_rdata_o` | Output | 64 | 读返回数据 | `s_axi_rvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_rresp_o` | Output | 2 | OKAY 或 SLVERR | `s_axi_rvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_rlast_o` | Output | 1 | 当前 burst 最后一拍 | `s_axi_rvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `s_axi_rvalid_o` | Output | 1 | 读返回有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `s_axi_rready_i` | Input | 1 | 发起方可接收读返回 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
 
 | 访问对象 | 地址区段 | 访问宽度 | 行为 |
-| --- | --- | --- | --- |
+| --- | --- | ---: | --- | --- | --- |
 | LSC CSR | `0x000000～0x00FFFF` | 8、16、32 或 64 bit | 对齐的单 beat 访问；支持读写、W1C 和只读属性 |
 | Debug / Performance | `0x010000～0x01FFFF` | 8、16、32 或 64 bit | 对齐的单 beat 访问；有意义的读要求 Core 空闲或调试数据已冻结 |
 | CMD FIFO 数据 | `0x020000` | 64 bit × 2～16 beat | FIXED burst；每两个 beat 组成一条 128-bit 指令 |
-| CMD 接收响应 | `0x020008` | 64 bit | 读取 `command_id`、接收状态和 FIFO 剩余项数 |
+| CMD 接收响应 | `0x020008` | 64 bit | 读取 `command_id`、接收状态和 FIFO 空闲项数 |
 | CMD FIFO 状态 | `0x020010` | 64 bit | 读取接收端状态 |
 | 控制参数 0 | `0x020020` | 64 bit | WAIT/QUERY/FENCE 的第一个参数 |
 | 控制参数 1 | `0x020028` | 64 bit | WAIT/QUERY/FENCE 的第二个参数 |
@@ -649,11 +903,12 @@ AXI Slave 对窄访问和 burst 使用以下固定规则：
 > [!note] 为什么地址是 24 bit
 > NPU Slave 本地空间使用低 24 bit 地址。SoC 集成时，系统地址译码根据分配给 NPU 的物理地址选择该 Slave，并向前端提供低 24 bit 本地地址；NPU 的 MIF 不参与外部主控到 `s_axi_*` 的访问。
 
+
 #### 5.3.1 AXI Slave Frontend
 
 ![AXI Slave Frontend 与内部子模块连接](./_assets/npu_axi_slave_frontend_submodules.svg)
 
-AXI Slave Frontend 终止 `s_axi_*`，并产生 LSC 寄存器请求、CMD beat、控制请求或 L1BUF Host 请求。`wr_state_q` 和 `rd_state_q` 分别保存写事务与读事务状态，但接收条件会检查另一个方向是否空闲：读事务或未接收的 R response 存在时不接收新的 AW，写事务或未接收的 B response 存在时不接收新的 AR；AW 和 AR 同时有效时写地址优先。由此，两个方向各有自己的状态寄存器，却不会同时推进两个 AXI 事务。写通道先接收 AW，随后才对对应的 W 数据拉高 `s_axi_wready`；Frontend 固定接收 `AWLEN+1` 个 W beat，全部内部处理完成后产生一次 B response。
+AXI Slave Frontend 终止 `s_axi_*`，并产生 LSC 寄存器请求、CMD beat、控制请求或 L1BUF Host 请求。`wr_state_q` 和 `rd_state_q` 分别保存写事务与读事务状态，但接收条件会检查另一个方向是否空闲：读事务或未接收的 R response 存在时不接收新的 AW，写事务或未接收的 B response 存在时不接收新的 AR；AW 和 AR 同时有效时写地址优先。由此，两个方向各有自己的状态寄存器，却不会同时推进两个 AXI 事务。写通道先接收 AW，随后才对对应的 W 数据拉高 `s_axi_wready_o`；Frontend 固定接收 `AWLEN+1` 个 W beat，全部内部处理完成后产生一次 B response。
 
 `s_axi_idle_o` 必须由下式生成：
 
@@ -693,7 +948,7 @@ Debug / Performance 读访问要求 `core_idle_i=1` 或 `debug_frozen_i=1`。NPU
 
 AXI Slave Frontend 到 LSC 的对应端口名为 `reg_req_space_o`，位宽为 1；它与第 15.2 节的 `reg_req_space_i` 直接连接，并与 `reg_req_valid`、地址、写数据和 strobe 在同一周期完成请求握手。对 1B、2B 或 4B 的寄存器访问，`reg_req_addr_o` 必须向下对齐到 8B；`reg_req_wdata_o` 和 `reg_req_wstrb_o` 保留 AXI 原始 lane 位置，LSC 按 strobe 更新对应字节。
 
-L1BUF 外部窗口大小固定为 1MiB，与 `L1_BYTES=1MiB` 一致。实现不得截断 L1BUF 地址高位；如需改变容量，必须同步重新定义外部窗口和软件接口。
+L1BUF Host 窗口长度随 `L1_BYTES`，当前为 2 MiB。NPU 局部窗口从 `0x100000` 起，Host 请求使用 21-bit L1 地址，不能把高半区折回低 1 MiB。软件地址、范围检查与实际容量必须一致。
 
 Frontend 到 L1BUF Controller 的 Host 接口保持 64 bit：
 
@@ -845,25 +1100,26 @@ FENCE 在控制请求握手时保存当时被执行单元选择值选中的全�
 
 ### 6.1 执行模型
 
-软件可见指令固定为 128 bit。每条指令由 48 bit 公共命令头和 80 bit 操作专有载荷组成。执行所需的地址引用、尺寸、数据格式、等待事件、完成事件和操作选项都直接放在指令中，不再使用外部任务参数块。
+软件可见命令记录固定为 128 bit，由 48 bit 公共命令头和 80 bit 操作载荷组成。多数操作的地址、尺寸、数据格式、事件依赖和控制选项直接编码在载荷中；分组重量化与完整动态 A8 操作另有 256-byte 外部静态参数记录，命令携带其绝对物理地址。缓存续接和紧凑内联变体可复用已装载模板或直接在命令中提供本次变化字段。外部记录只保存编译期确定的配置和 L1 工作区地址，随 token 更新的激活、部分和及状态仍位于其独立数据区。
 
 一条命令的处理过程如下：
 
 1. 外部主控 CPU 作为 AXI Master，把命令写入 NPU AXI Slave 的固定 CMD FIFO 地址。
 2. AXI Slave 前端把连续两个 64 bit beat 组成一条完整指令，低 64 bit 先到，高 64 bit 后到。
 3. Command Front End 检查操作码、命令编号和两拍格式。检查通过后，完整命令进入命令 FIFO。
-4. TaskScheduler 在 CFE 握手周期完成字段检查，读取 Event Table 的当前事件代次，并把命令中的 8 bit Event ID 扩展成内部事件引用。
-5. 第一个时钟沿把检查结果、事件引用、前序任务位图、目标 FREE 槽、完整指令、五个 48 bit 基地址和 20 bit L1 参数区基址保存到命令接纳寄存级；下一个时钟沿再写任务表并分配 `submit_seq`。
-6. WAIT_EVENT 检查器每周期读取一个任务槽的两个事件引用并寄存结果；下一周期复查任务状态和 `submit_seq` 后，依赖失败的任务进入错误终态，依赖成功且前序任务位图不再指向运行中任务的项目进入 READY。发射扫描器每周期检查一个非 Control 任务槽，在 `TASK_SLOTS` 项检查中保存 `submit_seq` 最小的可发射候选；最后一项检查结束时复查候选状态和目标执行单元，再把获胜任务的指令、提交时基地址和任务编号保存到发射窄快照寄存器。
-7. 共享发射解码器解释 `payload[79:0]`，生成内部 Task Context 并写入目标执行单元的发射暂存；发射暂存从下一周期给出任务，执行单元接收后开始运行。
-8. 执行单元完成后返回状态；TaskScheduler 保存终态，普通 signal Event 经发布暂存写入 Event Table，再把完成持有槽中的稳定终态送到 LSC，由 LSC 按指令选项产生中断。
+4. CFE 通过独立的 10-bit command ID 查询检查编号占用情况。通过本地操作码检查和编号查询后，完整命令进入 CFE FIFO；CFE 的接收响应只确认入 FIFO。
+5. CFE 队首随后交给外部描述符装载器。普通命令和内联命令按其编码直通或组合；字段 48/50 对应的完整记录由该装载器按绝对地址查缓存，未命中时经 MIF 读取 256 byte 并检查保留区域；字段 54/55/56 根据缓存模板或命令载荷构造内部 context。描述符失败也以带错误状态的任务记录交给 TaskScheduler，不能进入执行单元。
+6. TaskScheduler 接收命令与 descriptor context 后执行内联字段、Event 资源和地址格式检查，读取 Event Table 当前 generation，并把 8-bit Event ID 扩展为内部事件引用。接纳寄存级保存检查结果、事件引用、前序任务位图、目标 FREE 槽、完整指令、描述符状态、五个 48-bit 基址和 21-bit L1 参数区基址快照；下一周期写任务表并分配 `submit_seq`。
+7. WAIT_EVENT 检查器每周期读取一个任务槽的两个事件引用并寄存结果；下一周期复查任务状态和 `submit_seq` 后，依赖失败的任务进入错误终态，依赖成功且前序任务位图不再指向运行中任务的项目进入 READY。发射扫描器每周期检查一个非 Control 任务槽，在 `TASK_SLOTS` 项检查中保存 `submit_seq` 最小的可发射候选；最后一项检查结束时复查候选状态和目标执行单元，再把获胜任务的指令、描述符有效信息、提交时基地址和任务编号保存到发射窄快照寄存器。
+8. 共享发射解码器依据操作码、80-bit payload、已检查描述符和基址快照生成内部 Task Context，并写入对应执行单元的发射暂存；发射暂存从下一周期给出任务，执行单元接收后开始运行。
+9. 执行单元完成后返回状态；TaskScheduler 保存终态，普通 signal Event 经发布暂存写入 Event Table，再把完成持有槽中的稳定终态送到 LSC，由 LSC 按命令选项设置粘滞中断状态。
 
-硬件中的 `desc_flat[2047:0]` 是模块内部使用的展开 Task Context。它由指令在片上组合生成，不是软件接口的一部分，不占用 DDR 空间，也不会经 MIF 读取。编译器和驱动只需要产生指令数组、权重数组和 C 配置数据。
+硬件中的 `desc_flat[2047:0]` 是模块间传递的展开 Task Context，不等同于外部参数记录。普通命令和内联命令由片上解码生成；分组重量化与完整动态 A8 命令由外部描述符装载器将缓存命中或 DDR 读取的静态记录展开；续接命令则由缓存模板和本命令字段合成。SoC 可把内部有效宽度配置为 1728 bit，通用顶层默认仍为 2048 bit，接口输出高位补零。外部记录固定占 256 byte，内部字段有效长度由具体 ABI 版本决定。
 
 > [!note] 为什么仍保留内部 Task Context
-> DMA、Matrix、IVE 和 CME 接口需要较多展开字段，例如实际地址、行字节数、tile 尾部尺寸和内部函数参数。发射前把 80 bit 载荷展开成固定的内部 Task Context，可以让各执行单元使用清晰的模块接口，同时不要求软件创建外部参数块。任务表不为每项保存 2048 bit 展开结果；该结果只保存在对应发射暂存和接收任务后的执行单元内部。
+> DMA、Matrix、IVE 和 CME 接口需要较多展开字段，例如实际地址、行字节数、tile 尾部尺寸和函数参数。发射前把命令与必要的静态描述符展开成固定的内部 Task Context，可让各执行单元使用稳定的模块接口。TaskScheduler 的接纳级保存命令、描述符存在/有效状态和基址快照；任务表不长期保存完整 2048-bit context，展开结果只通过发射暂存交给目标执行单元。外部记录不会因此成为所有任务的必经路径：普通命令不访问描述符 DDR 区。
 
-DMA、Matrix-Vector Engine 和 CME 可以同时工作。Matrix 与 Vector 任务也可以同时处于运行状态；它们在 Matrix-Vector Engine 内使用独立乘法单元，并分别使用独立的普通 L1 请求通道。普通任务由 `wait0`、`wait1` 和 `signal` 表达数据先后关系；需要严格顺序的任务使用 `ordered`。Matrix 子系统还要保证分块乘累加、部分和读取与结果写回的先后关系。
+DMA、Matrix-Vector Engine 和 CME 可以同时工作。Matrix 与 Vector 任务可以同时处于运行状态，也各自拥有普通 L1 请求通道；Vector 的轻量 ALU可与 Matrix PE 计算重叠，但 Matrix Direct/Scalar 乘法与 Vector MUL/FMA 共用同一批物理 PE，不能同周期发射。共享阵列忙时 Vector 乘法请求保持在 ready/valid 接口等待。普通任务由 `wait0`、`wait1` 和 `signal` 表达数据先后关系；需要严格顺序的任务使用 `ordered`。Matrix 子系统还要保证分块乘累加、部分和读取与结果写回的先后关系。
 
 ### 6.2 64 bit AXI 上的提交方式
 
@@ -901,7 +1157,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | CMD bit | 字段 | 位宽 | 说明 |
 | ---: | --- | ---: | --- |
-| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～47；其中 31 为已分配但关闭的操作 |
+| `[127:122]` | `opcode` | 6 | 软件命令字段；有效集合为 0～52、54～56。53 仅作 Program Sequencer 静态控制记录标记，不进入 CFE；57～63 保留 |
 | `[121:112]` | `command_id` | 10 | 命令编号，取值 0～1023 |
 | `[111:104]` | `wait0` | 8 | 第一个等待 Event ID，`8'hff` 表示不用 |
 | `[103:96]` | `wait1` | 8 | 第二个等待 Event ID，`8'hff` 表示不用 |
@@ -914,7 +1170,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 | `[81:80]` | `dtype` | 2 | 该操作的公共输入数据格式 |
 | `[79:0]` | `payload` | 80 | 操作专有参数 |
 
-`opcode` 使用最高 6 bit，其中包含 bit 127。bit 127 不是保留位。命令头不再单独保存 `engine`、命令头版本或外部参数地址；目标执行单元由 `opcode` 得出。
+`opcode` 使用最高 6 bit，其中包含 bit 127。bit 127 不是保留位。命令头不单独保存 `engine` 或通用版本字段；目标执行单元由 opcode 解码。外部参数地址不是通用命令头字段：分组重量化和完整动态 A8 的专用 ABI 把 `CMD[39:0]` 解释为 64-byte 对齐的绝对物理地址，且要求 `[79:40]=0`。字段 54～56 是缓存续接或内联形式，不发起外部描述符读取。
 
 `dtype` 的编码如下。CMD、编译器、驱动和硬件必须采用相同编码：
 
@@ -1009,6 +1265,8 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 
 指令中的 `opcode` 是 `CMD[127:122]` 中的软件可见 6 bit 数值。执行单元继续使用 8 bit 内部操作码；内联解码器根据 6 bit 数值产生目标执行单元和内部操作码。软件不得把内部操作码直接写入 `CMD[127:122]`。
 
+这里列出的有效性分为三个层次：字段 0～52、54～56 是 CFE 接受的命令字段集合；其中 33～35、48、54、55 进入 Matrix，49～51、56 进入 Complex，其他字段由第 6.6 表指定的执行单元处理；最后，参数化 SoC 实例还可能通过综合参数删去相应 datapath/controller。字段编码合法只说明可通过 CFE 的操作码检查，不能推导相应执行电路在某个 bitstream 中存在。驱动应结合部署镜像的 feature manifest，不能只检查 LSC 的固定 `ISA_FEATURE` 位。
+
 | `opcode` | 内部操作码 | 指令 | 执行单元 | 指令有效性 | 指令中的字段 | 功能与限制 |
 | ---: | ---: | --- | --- | --- | --- | --- |
 | `0` | `0x00` | `NOP` | Control | 有效 | `payload=0`；三个 Event 字段均为 none | 创建占位任务，不读写数据。 |
@@ -1049,23 +1307,26 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、W4A8/W6A8、紧凑 A、M=1 紧凑 C、原生 Q4_0/Q6_K 分块部分和、C 累加使能、Matrix requant profile | 共享可重构 PE 的直接矩阵控制路径。A/B 可为同类型 INT8、INT16，A=INT8/B=INT4，或 A=INT8/B=byte-contained signed Q6；profile 0 写 INT32，非零 profile 由 Matrix epilogue 按 `MQR1` 或 `MQR2` 写量化结果；M、N 为 1～16，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384；W4A8、M=1 可按每 32 个 K 输出一行部分和，W6A8 固定按每 16 个 K 输出一行部分和；不支持 bias 和旧式整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT8/INT16/INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 按 Q31 乘数、移位和输出 zero point 重量化为 INT4、INT8 或 INT16，并执行目标限幅；INT4 逐行成对打包。 |
-| `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | 同格式 `src0`、`src1`、`dst`、rows、length | 兼容名称；INT32 选择两路 binary32，INT16 选择八路 binary16，均通过 mixed FMA 执行 `src0×1+src1`。 |
+| `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | 同格式 `src0`、`src1`、`dst`、rows、length | 兼容名称；INT32 每 64-bit beat 携带两个 binary32，INT16 每 16-byte block 携带八个 binary16；这些是数据打包 lane 数，运算请求由两个物理 mixed-FMA 流水服务，吞吐还受读写和依赖约束。 |
 | `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | binary32/binary16 `src0`、标量 `dst`、rows、length、分片角色及 wide 标志 | 同宽输出保留原规则；INT16 头且 payload bit13=1 时，FP16 输入采用 signed53 精确跨片归约，FINAL 一次 RNE 输出 FP32，不占用共享 FMA。 |
-| `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | 同格式 `src0/src1/dst`，或 FP32 扩展 scale 参数 | 普通形式在 INT32/INT16 下分别执行两路/八路 fused MAC；`src0_i32`、row-scale、广播和 reduce 扩展保持 FP32。 |
+| `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | 同格式 `src0/src1/dst`，或 FP32 扩展 scale 参数 | 普通形式每 beat/block 可携带两/八个输入元素，但请求使用两条公共物理 mixed-FMA 流水；`src0_i32`、row-scale、广播和 reduce 扩展保持 FP32。 |
 | `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT4/INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | CME | 有效 | INT8/INT16/INT32 `src0`，或 INT32 容器中的 raw binary32；INT32 `dst`、rows、length、分片角色 | 单条指令逐行返回首个最大值的列索引；多条 `REDUCE0_PARTIAL/FINAL` 指令可对一行连续分片归约并返回全局索引。 |
 | `43` | `0x8e` | `COMPLEX_FP32_REDUCE_MAC` | CME | 有效 | 逐行 INT32 `src0`、逐行 raw binary32 `src1`、单行 raw binary32 `dst`、rows、length | 连续执行 `dst[j] += fp32(src0[r,j]) × src1[r,j]`，把最多 32 行 Matrix Q4_0 部分和及原生 block scale 归约到同一输出行；复用 `FP32_MAC` 的乘法和加法流水。 |
 | `44` | `0x05` | `SET_WEIGHT_WINDOW` | Control | 有效 | `weight_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续权重 `AREF28` 的地址根切换到 `WEIGHT_BASE + weight_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
 | `45` | `0x29` | `DMA_SCATTER_ND` | DMA | 有效 | 全局目标 `AREF28`、L1 UINT32 索引表、L1 连续源、块数、每块字节数 | 从 L1 连续读取固定大小记录，按索引写入 DDR；同 dtype 原始字节复制，支持 packed INT4。 |
 | `46` | `0x06` | `SET_KV_WINDOW` | Control | 有效 | `kv_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续 KV `AREF28` 的地址根切换到 `KV_BASE + kv_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
-| `47` | `0x8f` | `COMPLEX_MIXED_FMA` | CME | 有效 | 同格式 `src0`、`src1`、原地 `dst/C`、rows、length、可选输入/输出 Q 格式参数 | 执行单次舍入的 `dst=fma(src0,src1,dst)`；INT32 容器每拍两路 binary32，INT16 容器每次八路 binary16；可隐式执行三输入 I2F 和输出重量化。 |
-| `48` | `0x47` | `MQR4_GEMM` | Matrix | 有效，外部描述符 | MQR4 v2/v3 的 W4A8 分块、宽定点组累加、最终输出参数 | 执行原生 W4 group-128、per-token dynamic A8 的 Matrix 主路径。 |
+| `47` | `0x8f` | `COMPLEX_MIXED_FMA` | CME | 有效 | 同格式 `src0`、`src1`、原地 `dst/C`、rows、length、可选输入/输出 Q 格式参数 | 执行单次舍入的 `dst=fma(src0,src1,dst)`；INT32容器保存binary32，INT16容器保存packed binary16；物理共享与分组执行见第2.2.4节；可隐式执行三输入 I2F 和输出重量化。 |
+| `48` | `0x47` | `GROUP_REQUANT_GEMM` | Matrix | 有效，外部描述符 | 分组重量化 ABI 第 2/3 版的 W4A8 分块、宽定点组累加和最终输出参数 | 执行 W4 group-128、per-token dynamic A8 的 Matrix 主路径。 |
 | `49` | `0x90` | `COMPLEX_ONLINE_SOFTMAX_PV` | CME | 有效，cmd128 内联 | score、V、状态 `LREF`、分片模式、有效长度与固定点 scale 指数 | 流式合并 softmax 归约状态并累计 PV；不产生外部描述符读取。 |
 | `50` | `0x91` | `COMPLEX_DYNAMIC_A8` | CME | 有效，外部描述符 | FP32 输入、A8 code、token scale 和状态地址 | 在线求 token absmax、生成一个对称 A8 scale 并量化整行。 |
-| `51` | `0x92` | `COMPLEX_FP32_MUL_SCALE` | CME | 有效 | INT32 `src0`、raw binary32 feature scale、逐行 raw binary32 scale、FP32 `dst` | 复用两路 FP32 MAC 流水计算 `dst=fp32(src0)×feature_scale×row_scale`；目的操作数隐式为零，不读取旧 `dst`。用于无 bias Matrix 尾处理，消除零向量预装和目的读端口流量。 |
+| `51` | `0x92` | `COMPLEX_FP32_MUL_SCALE` | CME | 有效 | INT32 `src0`、raw binary32 feature scale、逐行 raw binary32 scale、FP32 `dst` | 通过共享FMA资源计算 `dst=fp32(src0)×feature_scale×row_scale`；目的操作数隐式为零，不读取旧 `dst`。用于无 bias Matrix 尾处理，消除零向量预装和目的读端口流量。 |
 | `52` | `0x08` | `EVENT_REARM_RANGE` | Control | 有效 | `signal` 保存闭区间末 Event ID；`wait0/wait1=none`；`payload=0` | 按 ID 0 到 `signal` 每周期处理一个表项；每项必须已经终止且没有活动等待者，全部 generation 各加 1 并恢复 FREE。静态程序以一条命令回收一个稠密事件池。 |
 | `53` | — | `CONTEXT_GUARD` / `CONTEXT_PATCH` / `CONTEXT_LOOP_BEGIN/END` | Program Sequencer | 有效，仅静态程序 | Guard：运行时谓词；Patch：AREF/online metadata 动态补丁；Loop：16-bit 块体长度和 token 块 log2 | Sequencer 在 CFE 前完成跳过、重定位与固定程序块回跳；metadata 不占 TaskScheduler 槽位，也不生成完成事件。 |
-| `54` | `0x47` | `MQR4_CONTINUE` | Matrix | 有效，描述符续接 | 四个 20-bit L1 byte address：weight、profile、wide accumulator、output | 复用前端缓存的上一条 MQR4 v2/v3 ACCUM/FINAL 描述符，按前一 tile 的 base/columns 推导下一 tile，避免再次从 DDR 读取 256-byte 描述符；REDUCE 和每个阶段的首 tile 仍使用字段 48。 |
+| `54` | `0x47` | `GROUP_REQUANT_CONTINUE` | Matrix | 有效，描述符续接 | 四个 20-bit L1 byte address：weight、profile、wide accumulator、output | 复用装载器缓存的上一条分组重量化 ACCUM/FINAL 模板，按前一 tile 的 base/columns 推导下一 tile，避免重复读取 256-byte 外部记录；新阶段第零 tile 可使用 field 55，静态配置改变时重新使用 field 48。 |
+
+| `55` | `0x47` | `GROUP_REQUANT_INLINE` | Matrix | 有效，缓存模板内联 | 四个20-bit L1地址，`CMD[83:82]`专用阶段 | 从缓存模板的第零列开始ACCUM/REDUCE/FINAL，不重复读取外部记录。 |
+| `56` | `0x91` | `DYNAMIC_A8_INLINE` | CME | 有效，完整内联 | 源/状态/目的三个20-bit L1地址、13-bit长度、2-bit源dtype | 展开单行动态A8，scale由真实输入计算后写入状态，不在指令内动态修改。 |
 
 未分配的字段必须返回 `ILLEGAL_OPCODE`。字段 53 的四类 metadata 只能由静态程序
 Sequencer 消费；经普通命令入口提交字段 53 仍必须拒绝。
@@ -1090,7 +1351,7 @@ INT16/INT32；NaN 转 0，无穷转对应上下限。
 
 #### 6.6.1 Qwen 纯 NPU 执行扩展
 
-RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据准备与末端归约操作：
+下列操作码在通用RTL接口中定义，用于数据准备和末端归约。实际综合配置仍需检查相应功能开关，不能由编码已分配推导默认SoC包含全部执行通路：
 
 | 暂定软件 opcode | 暂定内部操作码 | 名称 | 作用 | 实现状态 |
 | ---: | ---: | --- | --- | --- |
@@ -1116,9 +1377,9 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 | `RESIDUAL_ADD` | 使用编译期 scale 参数的 `COMPLEX_ADD_RESCALE` |
 | `ARGMAX_SLICE` | 连续的 `COMPLEX_ARGMAX PARTIAL/FINAL` |
 
-`GROUPED_LINEAR` 的 K-group 数、N-tile 数、权重地址、scale 地址、L1 双缓冲地址和所有 Event 关系均由模型编译器确定。现阶段编译器可把它展开成长 cmd128 程序；未来若增加循环描述符，也只能递增预定义地址和执行有界循环，不得计算浮点参数或包含模型相关分支。Matrix C、FP32 accumulator 和后继 Complex 输入必须留在 L1BUF；禁止恢复到 CPU 可见 DDR 后再重新载入。权重从部署包的最终物理地址直接 DMA 到 L1BUF，禁止 `package→CPU arena→NPU DMA` 的双重搬运。
+`GROUPED_LINEAR` 的 K-group 数、N-tile 数、权重地址、scale 地址、L1 双缓冲地址和所有 Event 关系均由模型编译器确定。现阶段编译器可把它展开成长 cmd128 程序；现有有界上下文loop按固定块体和运行时有效历史控制迭代，只更新受支持的地址和尾片字段，不得计算浮点参数或包含模型相关分支。Matrix C、FP32 accumulator 和后继 Complex 输入必须留在 L1BUF；禁止恢复到 CPU 可见 DDR 后再重新载入。权重从部署包的最终物理地址直接 DMA 到 L1BUF，禁止 `package→CPU arena→NPU DMA` 的双重搬运。
 
-静态程序命令数使用 32-bit 计数，不受 10-bit command ID 空间限制。Sequencer 最多只保持 `MAX_OUTSTANDING` 条任务在途，已完成任务会自动 ACK，所以 ID 可在 1,024 条后复用。遇到 `EVENT_REARM`、`EVENT_REARM_RANGE` 或 `SET_WEIGHT_WINDOW` 时，Sequencer 允许先完成该 cmd128 的 MIF 读取，但必须在提交前排空旧任务和待发 ACK；屏障任务自身完成并 ACK 后才恢复后续取指。前两者保持 Event generation 语义，后者保证旧窗口的全部权重访问完成后才改变地址根，CPU 均无需介入。无法用这些屏障表达的外部同步仍必须分段启动。
+静态程序命令数使用 32-bit 计数，不受 10-bit command ID 空间限制。Sequencer 最多只保持 `MAX_OUTSTANDING` 条任务在途，已完成任务会自动 ACK，所以 ID 可在 1,024 条后复用。遇到`EVENT_REARM`、`EVENT_REARM_RANGE`、`SET_WEIGHT_WINDOW`或`SET_KV_WINDOW`时，Sequencer 允许先完成该 cmd128 的 MIF 读取，但必须在提交前排空旧任务和待发 ACK；屏障任务自身完成并 ACK 后才恢复后续取指。前两者保持 Event generation 语义，后者保证旧窗口的全部权重访问完成后才改变地址根，CPU 均无需介入。无法用这些屏障表达的外部同步仍必须分段启动。
 
 CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`，启动程序，等待完成中断并读取 `next_token`。Embedding gather、激活量化、A/C 面板整理、KV 搬运、QK/PV、归一化、RoPE、Softmax、SwiGLU、残差、LM Head 和 Argmax 都属于 NPU 程序。编译器若发现任一数值算子落到 Host，必须使纯 NPU 构建失败，不能静默插入 C/C++ fallback。
 
@@ -1126,7 +1387,7 @@ CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`
 模型原生上下文或部署策略更小时取其较小值；256K 是硬件/地址生成能力上限，并不
 强制 Qwen2.5 使用超出其 checkpoint 原生配置的上下文。Qwen2.5 的 24 层、2 个 KV
 head、head-dim 64、INT16 K/V 在 256K 时占 3 GiB，位于 8-bit KV window 可覆盖的
-4 GiB 区间。1 MiB L1BUF 只保存 128-token Attention tile 和 online-softmax/PV
+4 GiB 区间。2 MiB L1BUF 保存 128-token Attention tile 和 online-softmax/PV
 状态，不能常驻完整 KV。编译器必须生成分片读取、运行时 causal guard 和单次 KV
 读取的 online Softmax/PV 流；不得按 position 复制整套模型程序或完整参数镜像。
 
@@ -1296,7 +1557,7 @@ DDR，索引表和目标必须位于 L1；源和目标 dtype 必须一致。该�
 | `[35:32]` | `M-1`，M 为 1～16 |
 | `[31:30]` | `matrix_requant_profile[7:6]`；旧指令固定为 0 |
 | `[29:26]` | `N-1`，N 为 1～16 |
-| `[25:12]` | `K-1`，14-bit 字段；W4A4 接受 1～511，W4A8 接受 1～4864，W6A8 接受 1～2048，同类型 INT8/INT16 接受 1～16384 |
+| `[25:12]` | `K-1`，14-bit 字段；W4A8 接受 1～4864，W6A8 接受 1～2048，同类型 INT8/INT16 接受 1～16384 |
 | `[11:6]` | `matrix_requant_profile[5:0]`；完整 10-bit profile 为 0 时保持 INT32 写回，1～1023 选择 `PARAM_L1_BASE + profile×64` 处的 Matrix 参数记录 |
 | `[5]` | 上下文复用位。`b_int4=0` 时为 `b_q6`，表示 A 为 INT8、B 的每个 byte 低 6 bit 保存 signed Q6；固定要求 `M=1`、`compact_c=1`、`accumulate_c=0`。`b_int4=1` 且 profile 非零时为 `compact_requant_profile`，选择 128-byte MQR2；其余 W4A8 情况必须为 0 |
 | `[4]` | `q4_block_partials`；只允许 W4A8、`M=1`、`compact_c=1`、`accumulate_c=0`，按每 32 个 K 输出一行 INT32 部分和 |
@@ -1305,7 +1566,7 @@ DDR，索引表和目标必须位于 L1；源和目标 dtype 必须一致。该�
 | `[1]` | `compact_a`；1 表示采用紧凑 A 分组布局，0 表示兼容的 128B A 组布局 |
 | `[0]` | `accumulate_c`；0 表示从零开始，1 表示先读入旧 C 面板再累加 |
 
-命令头 `dtype` 指定 A 的格式。`dtype=INT4,b_int4=0,b_q6=0` 时使用 A/B 同类型 packed INT4 的 W4A4；`dtype=INT8,b_int4=0,b_q6=0` 或 `dtype=INT16,b_int4=0,b_q6=0` 时使用同类型输入；`dtype=INT8,b_int4=1` 时使用 INT8 激活与 packed INT4 权重；`dtype=INT8,b_int4=0,b_q6=1` 时使用 INT8 激活与 byte-contained signed Q6 权重。packed INT4 的低/高半字节分别保存偶/奇元素；Q6 的 bit `[5:0]` 是二进制补码，bit `[7:6]` 是不参与计算的填充位。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias 或旧式 `requant_shift` 字段。`matrix_requant_profile=0` 时 C 固定为 INT32；非零时输出 dtype、scale、zero point、舍入、clamp 和 per-output 参数来自编译期生成的 MQR1 或 MQR2 记录。W4A4 的最终重量化使用 MQR1；MQR2/MQR3 的紧凑 AWQ 编码保持 W4A8 专用。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有进入 Direct 的计划设置 `compact_a=1`。普通 `compact_c=1` 时 `M` 必须为 1；量化写回的实际 packed 长度由输出 dtype 决定，未使用的 N 尾元素写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段的 scale 一致时可设置 `accumulate_c=1`，否则必须使用 Matrix 的分组后量化累加语义，不能把不同 scale 的 raw accumulator 直接相加。W4A4/W4A8 的分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。W6A8 原生块格式仍使用分块部分和语义。
+命令头 `dtype` 指定 A 的格式。当前 Direct 几何只接受 W4A8（`dtype=INT8,b_int4=1`）、W6A8（`dtype=INT8,b_q6=1`）、同类型 INT8 和同类型 INT16；A/B 同为 packed INT4 的 W4A4 不受支持，INT4 码值仅作为 W4A8 权重存储格式或输出量化格式使用。`dtype=INT8,b_int4=0,b_q6=0` 或 `dtype=INT16,b_int4=0,b_q6=0` 时使用同类型输入；`dtype=INT8,b_int4=0,b_q6=1` 时使用 INT8 激活与 byte-contained signed Q6 权重。packed INT4 的低/高半字节分别保存偶/奇元素；Q6 的 bit `[5:0]` 是二进制补码，bit `[7:6]` 是不参与计算的填充位。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias 或旧式 `requant_shift` 字段。`matrix_requant_profile=0` 时 C 固定为 INT32；非零时输出 dtype、scale、zero point、舍入、clamp 和 per-output 参数来自编译期生成的 MQR1 或 MQR2 记录。MQR2/MQR3 的紧凑 AWQ 编码保持 W4A8 专用。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有进入 Direct 的计划设置 `compact_a=1`。普通 `compact_c=1` 时 `M` 必须为 1；量化写回的实际 packed 长度由输出 dtype 决定，未使用的 N 尾元素写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段的 scale 一致时可设置 `accumulate_c=1`，否则必须使用 Matrix 的分组后量化累加语义，不能把不同 scale 的 raw accumulator 直接相加。W4A8 的分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。W6A8 原生块格式仍使用分块部分和语义。
 
 `q4_block_partials=1` 用于保持 GGML Q4_0 每 32 个权重一组的原生 scale 语义。此时一条最长 K=4096 的 W4A8 命令连续读取 A/B，C 区域为 `ceil(K/32) × 64B`；第 `b` 行前 N 个 signed INT32 保存 K 区间 `[32b,32b+32)` 的点积，尾部 lane 写 0。该模式禁止读取旧 C。后继静态 `COMPLEX_FP32_REDUCE_MAC` 每条消费最多 32 行部分和与同序的 16-lane 原生 block scale，并累加到一个 FP32 输出行。编译器不得先跨 block 合并整数点积再套用单个 scale。
 
@@ -1420,17 +1681,82 @@ FP16 宽归约的数值规则、输入/输出容器、特殊值和 PARTIAL/FINAL
 
 `COMPLEX_REQUANTIZE` 只使用整数定点模式，命令头 `dtype` 必须为 INT8、INT16 或 INT32，`dst_dtype` 必须为 INT4、INT8 或 INT16，`[0]` 必须为 1。`src0` 和目标张量均为 `[rows][length]`；`aux` 必须为 0。INT4 只允许作为目标格式，每行独立按两个元素一字节打包，奇数长度行的末字节高半字节写 0。`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的重量化参数记录。该指令不得选择广播、幂指数模式或软件可见 FP32 张量。
 
-`COMPLEX_FP32_ADD` 保留旧名称和操作码，但精度由命令头选择。INT32 容器保存 raw binary32，每个 64-bit beat 含两个 lane；INT16 容器保存 raw binary16，每个 16-byte block 含八个 lane。硬件在 mixed FMA 后端执行 `src0×1+src1`。各张量行步长分别为 `ceil(length/2)×8` 或 `ceil(length/8)×16` byte；尾部通过写 strobe 保留无效 lane。两路输入不得发生危险重叠，目标允许与任一输入完全同址就地更新。该指令不接受广播、量化参数或分片角色。
+`COMPLEX_FP32_ADD` 保留旧名称和操作码，但精度由命令头选择。INT32 容器保存 raw binary32，每个 64-bit beat 含两个逻辑数据 lane；INT16 容器保存 raw binary16，每个 16-byte block 含八个逻辑数据 lane。行步长分别为 `ceil(length/2)×8` 或 `ceil(length/8)×16` byte。每个元素执行 `src0×1+src1`，两个公共物理流水分别接受请求，FP32 为每路一个元素，FP16 配置为每路四个 half；输入打包、算术发射和最终写口仍须分别计算吞吐。尾部通过写 strobe 保留无效 lane。两路输入不得发生危险重叠，目标允许与任一输入使用完全相同地址就地更新。该指令不接受广播、量化参数或分片角色。
 
-`COMPLEX_FP32_SUM` 同样由命令头选择 binary32 或 binary16。FP32 输入行步长为 `ceil(length/2)×8` byte；FP16 输入行步长为 `ceil(length/8)×16` byte。目标行步长固定为 8 byte，只在低 32/16 bit 写出同格式标量。FP32 路径先归约每个双 lane beat；FP16 路径用两个 mixed FMA 单元把八 lane 按固定二叉树归成块标量，再以寄存反馈累加整行。`SINGLE` 可处理 1～32 行；`REDUCE0_PARTIAL/FINAL` 固定单行并保持同精度状态。编译器必须让同一分片事务连续占用 CME 的逻辑归约状态，不能在 PARTIAL 与 FINAL 之间插入另一条 CME 事务。
+`COMPLEX_FP32_SUM` 同样由命令头选择 binary32 或 binary16。FP32 输入行步长为 `ceil(length/2)×8` byte；FP16 输入行步长为 `ceil(length/8)×16` byte。目标行步长固定为 8 byte，只在低 32/16 bit 写出同格式标量。FP32 一个 beat 含两个输入值，FP16 一个 16-byte block 含八个输入值；这描述存储打包，pair reduction 与 interleaved accumulator 更新分别使用公共两路请求，持续速率还受归约反馈与槽位约束。`SINGLE` 可处理 1～32 行；`REDUCE0_PARTIAL/FINAL` 固定单行并保持同精度状态。编译器必须让同一分片事务连续占用 CME 的逻辑归约状态，不能在 PARTIAL 与 FINAL 之间插入另一条 CME 事务。
 
-`COMPLEX_FP32_MAC` 的普通形式允许 INT32 raw binary32 或 INT16 raw binary16，分别通过两个 mixed FMA 单元执行 `dst=fma(src0,src1,dst)`，只在末端进行一次最近偶数舍入。FP16 行步长为 `ceil(length/8)×16` byte，尾部按 lane 屏蔽。旧的 FP32 扩展形式保持兼容：`src0_i32=1` 时把 Matrix signed INT32 累加值转换为 binary32；`row_scale_enable=1` 时增加逐行 activation scale；`src1_feature_broadcast=1` 时广播单行 weight scale。扩展形式计算 `fma(fma(src0,src1,0),src2,dst)`，两个 FMA 边界分别舍入；这些扩展标志和 `FP32_REDUCE_MAC` 不允许与 INT16 模式组合。所有地址、scale 和初值仍由模型编译阶段确定，CPU 不生成浮点中间值。
+`COMPLEX_FP32_MAC` 的普通形式允许 INT32 raw binary32 或 INT16 raw binary16，分别按每 beat 两个或每 block 八个逻辑元素处理；两条公共物理流水分别服务对应请求，但每个目标的读后写和跨行累加依赖仍须保持。每个元素执行 `dst=fma(src0,src1,dst)`，最终结果按该算术单元的规则舍入。FP16 行步长为 `ceil(length/8)×16` byte，尾部按 lane 屏蔽。旧的 FP32 扩展形式保持兼容：`src0_i32=1` 时把 Matrix signed INT32 累加值转换为 binary32；`row_scale_enable=1` 时增加逐行 activation scale；`src1_feature_broadcast=1` 时广播单行 weight scale。扩展形式计算 `fma(fma(src0,src1,0),src2,dst)`，两个 FMA 边界分别舍入；这些扩展标志和 `FP32_REDUCE_MAC` 不允许与 INT16 模式组合。所有地址、scale 和初值仍由模型编译阶段确定，CPU 不生成浮点中间值。
 
-`COMPLEX_FP32_REDUCE_MAC` 复用上述 INT32→FP32、两 lane FP32 乘法和两 lane FP32 加法流水。第 `r` 个源行执行 `dst[j] = FP32_ADD(FP32_MUL(fp32(src0[r,j]), src1[r,j]), dst[j])`，所有行使用同一目标行。`src0_i32` 固定为 1，禁止 `src1` 广播、逐行 activation scale、分片状态和量化参数。部分和、scale 与目标的行步长固定为 `max(ceil(length/2) × 8, 64)` byte，以直接匹配 Matrix 的 16-lane、64-byte Q4_0 记录；目标区域只有一行。硬件在开始下一源行前排空当前行的读、算、写请求，保证目标读写依赖精确。单条指令最多处理 32 行，因此 K=4096 的 128 个 Q4_0 block 使用 4 条归约命令，而非 128 条逐块 `FP32_MAC`。跨命令目标地址保持不变，命令与地址均由编译器静态生成。
+`COMPLEX_FP32_REDUCE_MAC` 复用 INT32→FP32 转换和共享 mixed-FMA 流水。每个源元素对应的乘法、加法请求使用逻辑 lane 和 tag 标明归属，但最终由一个物理算术流水服务。第 `r` 个源行执行 `dst[j] = FP32_ADD(FP32_MUL(fp32(src0[r,j]), src1[r,j]), dst[j])`，所有行使用同一目标行。`src0_i32` 固定为 1，禁止 `src1` 广播、逐行 activation scale、分片状态和量化参数。部分和、scale 与目标的行步长固定为 `max(ceil(length/2) × 8, 64)` byte，以直接匹配 Matrix 的 16-lane、64-byte Q4_0 记录；目标区域只有一行。硬件在开始下一源行前排空当前行的读、算、写请求，保证目标读写依赖精确。单条指令最多处理 32 行，因此 K=4096 的 128 个 Q4_0 block 使用 4 条归约命令，而非 128 条逐块 `FP32_MAC`。跨命令目标地址保持不变，命令与地址均由编译器静态生成。
 
-`COMPLEX_FP32_MUL_SCALE` 与扩展 `COMPLEX_FP32_MAC` 使用相同的 INT32→FP32、feature-scale 广播、row-scale 和两 lane 流水，但在命令接收时把目的输入标记为已经到达且数值固定为 `+0.0`。因此每个双 lane 结果只需要读取 `src0`、feature scale 和 row scale，不产生旧目的读取。该操作只接受 `src0_i32=1`、`row_scale_enable=1`、`src1_feature_broadcast=1` 的 FP32 扩展合同；编译器仅为无 bias Linear 选择它，有 bias Linear 继续使用 `COMPLEX_FP32_MAC`。
+`COMPLEX_FP32_MUL_SCALE` 与扩展 `COMPLEX_FP32_MAC` 使用相同的 INT32→FP32、feature-scale 广播、row-scale 和逻辑双入口共享流水，但在命令接收时把目的输入标记为已经到达且数值固定为 `+0.0`。因此每个逻辑双元素组只需要读取 `src0`、feature scale 和 row scale，不产生旧目的读取；两个元素分别请求公共物理流水，row-scale 两次 FMA 的先后保持不变。该操作只接受 `src0_i32=1`、`row_scale_enable=1`、`src1_feature_broadcast=1` 的 FP32 扩展合同；编译器仅为无 bias Linear 选择它，有 bias Linear 继续使用 `COMPLEX_FP32_MAC`。
 
-CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下游反压时保持数据与地址标签。单个 64-bit L1 客户端执行双输入逐元素操作时，每个有效双 lane 结果至少需要两拍读和一拍写，因此长期输出上限由 `2 read + 1 write` 的物理流量决定；FP32_MAC 还需读取旧目标，每个双 lane 结果需要 `3 read + 1 write`，长期上限为每四拍两个元素。FP32_SUM 只有一路输入，扫描阶段的目标是每拍接受一个 64-bit 读响应；归并和最终写回发生在扫描之后。实现验收使用必要请求数、请求跨度和计算流水空拍分别度量，不以算术核的局部 II 代替端到端吞吐。
+CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下游反压时保持数据与地址标签。单个 64-bit L1 客户端执行双输入逐元素操作时，每个双元素数据 beat 至少需要两拍读和一拍写；FP32_MAC 还需读取旧目标，每个双元素数据 beat 需要三次读和一次写。这些只是 L1 流量给出的吞吐上限，实际速率还受公共两路 FMA 接受率、归约依赖与结果队列约束。FP32_SUM 只有一路输入，扫描阶段的访存前端目标是每拍接受一个 64-bit 读响应；若共享算术流水无法持续接收归约请求，读请求必须按槽位与反压条件停顿，归并和最终写回仍发生在扫描之后。实现验收使用必要请求数、请求跨度、算术请求接受率和流水空拍分别度量，不以访存核或算术核的局部 II 单独代替端到端吞吐。
+
+#### 6.7.6 分组缩放、动态A8与模板内联
+
+这些指令形成相同的引擎任务定义，区别在于完整静态字段从哪里取得。内部描述符端口仍为2048 bit；256 B外部记录、内部有效字段、运行时尺度状态和tile局部地址是四种不同对象。
+
+| 软件field | 任务含义 | 完整静态配置来源 | 本命令改变的内容 | 是否读外部描述符 |
+| ---: | --- | --- | --- | --- |
+| 48 | 分组缩放重量化完整任务 | 指针指向的256 B记录或其缓存 | 按记录确定阶段、形状、地址和参数 | 缓存未命中时读取 |
+| 50 | 动态A8完整任务 | 指针指向的256 B记录或其缓存 | 输入、输出、统计状态和数值参数 | 缓存未命中时读取 |
+| 54 | 下一tile续接 | 最近有效的同类分组模板 | 四个tile局部L1地址及递增的列区间 | 不读取 |
+| 55 | 新阶段的第零tile | 缓存的分组起始模板 | 显式阶段、四个L1地址、首/末标志 | 不读取 |
+| 56 | 紧凑动态A8 | 编码本身展开固定任务字段 | 源、A8目的、状态、长度和源dtype | 不读取 |
+
+**完整记录指针。** field48/50采用`CMD[39:0]`作为绝对物理字节地址，`CMD[79:40]`为零，地址低六位为零。该地址不加`INPUT_BASE`、`WEIGHT_BASE`、`KV_BASE`或`PARAM_L1_BASE`。地址必须同时在物理Master可表示范围和LSC允许范围内。记录内的各个张量地址再按其各自定义检查；指针可达不等于记录中全部操作数可达。
+
+例如DDR位于`0x10_0000_0000`，一条静态记录放在`0x10_0040_0000`。命令低40 bit直接写该值。装载器命中缓存时恢复记录，未命中时通过MIF读入256 B；记录中的A8源或宽累加区为L1地址时，不再通过DDR取出相同指针所指的张量。外部记录可以保存运行时状态区的固定地址，状态区内容随token改变，而记录自身保持不变。
+
+40-bit指针最大为`0xFF_FFFF_FFFF`。CPU使用64-bit指针不自动扩大它；位于`0x100_0000_0000`及以上的记录不能编码。该限制也不能用参数基地址补偿，因为此格式没有“指针加基地址”的运算。
+
+**field54/55的局部地址。** 两者的80-bit payload按照下表切分，地址均为L1字节地址，不是AREF28，不再加全局基址。
+
+| payload位 | 位数 | 内容 | 检查 |
+| --- | ---: | --- | --- |
+| `[19:0]` | 20 | 当前权重窗口地址 | 非零，记录声明的权重跨度不越过1 MiB |
+| `[39:20]` | 20 | 当前profile地址 | 非零，按版本与列数计算参数长度 |
+| `[59:40]` | 20 | 宽累加scratch地址 | 非零，按版本使用每列8 B或16 B |
+| `[79:60]` | 20 | 当前INT16输出地址 | 非零，输出长度按本tile列数计算 |
+
+field54仅接受已缓存的版本2/3、ACCUM或FINAL阶段；上一tile不能已经标记last。新列起点由上一列起点加上一列数产生，不能越过N；列余量、shift数组地址和各区域长度由模板同步推导。缺少有效模板、版本不支持或地址错误时，不允许把旧参数当成新任务执行。
+
+field55要求缓存模板本身位于第零列，列数在1..16且不大于N。此field专用地把`CMD[83:82]`解释为阶段：1=ACCUM、2=REDUCE、3=FINAL，0非法。它不是普通任务的超时选择。REDUCE设置first和last，消费完整ACCUM tile集合；其他阶段是否last由本tile是否覆盖完整N决定。不同Linear的不变字段变化时仍需要先装载新的完整模板，不能仅改四个地址复用形状不一致的记录。
+
+**field56动态A8。** 该编码不携带scale或reciprocal；它提供计算这些数值所需的数据地址和长度。
+
+| payload位 | 位数 | 内容 | 检查 |
+| --- | ---: | --- | --- |
+| `[19:0]` | 20 | 源数据L1地址 | 非零，完整源跨度在1 MiB内 |
+| `[39:20]` | 20 | 64 B动态状态L1地址 | 非零，64 B对齐，状态记录不越界 |
+| `[59:40]` | 20 | packed A8输出L1地址 | 非零，按长度验证输出区 |
+| `[72:60]` | 13 | 逻辑元素数量 | 1..4864，数量不是byte数 |
+| `[74:73]` | 2 | 源dtype容器 | INT8编码1或INT32编码2 |
+| `[79:75]` | 5 | 保留 | 必须为0 |
+
+INT32容器源跨度按每两个元素一64-bit beat向上对齐，INT8源与输出按每八元素一beat向上对齐。展开器固定rows=1、function=24和对应行跨度，并绑定状态地址。INT32容器的实际binary32解释由动态A8数值合同规定，不能把位型当作signed INT32做absmax。
+
+动态A8从真实数据统计absmax、量化行并发布token尺度状态。Matrix等待对应事件后消费A8和状态，指令和状态指针不因本次scale不同而实时重写。若消费者不等待状态发布，结果属于依赖错误，而不是通过再次fetch描述符可以修复的情况。
+
+描述符缓存以完整40-bit地址和field为tag，默认512项，以指针位`[16:8]`索引。64 B对齐不等于256 B对齐，索引冲突只产生miss，不得命中别的记录。缓存没有CPU写入侦听；运行期间修改DDR记录而不失效缓存不受支持。abort和功能复位清除有效项与续接模板；首次新模板必须显式装载。
+
+#### 6.7.7 自主程序的上下文控制记录
+
+field53在Program Sequencer内部消费，不进入CFE与TaskScheduler。`CMD[87:80]`是记录标记：1=GUARD、2=PATCH、3=LOOP_BEGIN、4=LOOP_END。这里不能把公共命令头的普通flags、timeout和dtype解释直接套到控制记录。
+
+| 记录 | 主要位域 | 行为与合法性 |
+| --- | --- | --- |
+| GUARD | `[79:78]`谓词；`[63:48]`跳过数量；`[31:0]`比较立即数 | 数量非零，规定保留字段为零；按当前运行位置或有效历史选择是否跳过后续记录 |
+| PATCH | `[65:64]`目标；`[63:48]`stride；`[39]`loop相对；`[38:32]`wrap-log2；`[79:66]`与`[47:40]`构成position bias | `[23:0]=0xC025A7`；目标0..2；wrap-log2不超过18；按目标检查stride |
+| LOOP_BEGIN | `[63:48]`块体命令数；`[39:32]`chunk-log2 | `[23:0]=0xC025B0`；块体非零，chunk-log2为1..18，结束记录必须仍在程序范围 |
+| LOOP_END | 固定结束magic，剩余保留字段为零 | 必须对应当前活动loop的结束索引，不支持嵌套loop |
+
+GUARD的谓词选择分别是：0比较`valid_tokens<=immediate`，1比较`position!=immediate`，2比较`position<immediate`，3比较`position>=immediate`。GUARD的`[111:88]`允许当前编译器的全零形式以及兼容的`0xFFFFFF`形式，其余控制记录采用各自的严格保留值检查。
+
+loop迭代数为`ceil(valid_tokens/2^chunk_log2)`。记录的绝对程序索引随预取条目保存，跳过目标使用当前队首索引计算，不能用已经超前的任务提交数量代替。LOOP_END在改变程序游标前等待旧任务与返回排空，避免下一片覆盖上一片仍在使用的L1工作区。
+
+PATCH只作用于下一条待提交命令，在片上形成修改后的命令副本；不要求CPU改写DDR中的静态程序。目标字段限定为支持的AREF或在线Attention字段，地址偏移和尾片有效长度按相应规则计算。普通CPU任意branch/jump、嵌套控制栈和模型相关动态条件并未由该编码提供。
 
 ### 6.8 字段检查和错误处理
 
@@ -1444,7 +1770,7 @@ CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下
 6. 数据格式组合是否受该操作支持。
 7. `count`、M/N/K、rows、length、segment 等尺寸字段是否在允许范围。
 8. 数据格式编码是否满足对应 opcode 的能力约束，DMA 的两个保留位和 Matrix 的保留位是否保持为 0；任一保留位非零时是否返回正确错误。
-9. DMA 在任务开始时检查可预先计算的完整源区和目标区；Matrix 与 IVE 还会在逐项访问时检查计算所得地址是否仍位于 20-bit L1 地址空间。CME 在任务开始时检查各基址的高位，逐项访问时检查元素是否跨越 8B beat，但不再检查行、列步长计算所得地址的高位；因此软件和编译器必须保证 CME 的全部实际访问地址都小于 `0x100000`。
+9. DMA 在任务开始时检查可预先计算的完整源区和目标区；Matrix 与 IVE 还会在逐项访问时检查计算所得地址是否仍位于 21-bit L1 地址空间。CME 在任务开始时检查各基址的高位，逐项访问时检查元素是否跨越 8B beat，但不再检查行、列步长计算所得地址的高位；因此软件和编译器必须保证 CME 的全部实际访问地址均在实际 L1 容量内，2 MiB 配置须小于 `0x200000`。
 10. 源区与目标区重叠时，该操作是否明确允许重叠；DMA 在硬件中检查，连续 Vector MUL 由编译器保证 src0、src1、dst 两两不相交。
 
 公共检查失败时不得启动执行单元。CFE 已经接收成功但在 TaskScheduler 内联解码时失败的命令，会建立一个 `BAD_DESC` 终态任务并等待软件查询与 ACK；它不会回写或修改较早产生的 CFE 接收结果。内联解码器只输出合法标志，不设置独立的错误状态端口，因此其所有字段检查失败都记录为 `BAD_DESC`。执行单元启动后的尺寸、数据格式、访问地址与总线错误仍按各模块的状态返回。错误状态按下表选择：
@@ -1550,7 +1876,9 @@ TaskScheduler 解码后得到 Vector Engine 和内部操作码 `0x69`，把输�
 
 ![Command Front End 子模块连接](./_assets/npu_cfe_submodules.svg)
 
-Command Front End（CFE）实例名为 命令前端。它只接收 AXI Slave Frontend 已经提交到内部命令入口的 64-bit beat，不直接连接外部 CPU，也不拥有 AXI AW、W、B、AR 或 R 通道。
+![主控命令、程序取指、CFE、descriptor loader 与共享 MIF 的连接](./_assets/npu_command_storage_architecture.svg)
+
+Command Front End（CFE，RTL 实例模块 `npu_cmd_frontend`）只接收 AXI Slave Frontend 已经提交到内部命令入口的 64-bit beat，不直接连接外部 CPU，也不拥有 AXI AW、W、B、AR 或 R 通道。CFE 的完整命令输出接到外部描述符装载器；后者再把命令与 descriptor context 一起交给 TaskScheduler。
 
 CFE 执行以下动作：
 
@@ -1559,39 +1887,39 @@ CFE 执行以下动作：
 3. 检查第 6 章定义的 6-bit opcode 是否有效；
 4. 检查 `command_id[9:0]` 是否与 CFE FIFO、TaskScheduler 任务表或 TaskScheduler 命令接纳寄存级中的未释放任务重复；
 5. 把通过检查的完整指令写入深度为 `FIFO_DEPTH` 的 128-bit FIFO，基准深度为 8，并用 128-bit 队首输出寄存器隔离 FIFO 存储与 TS 接口；
-6. 向 AXI Slave Frontend 返回一项 64-bit 命令接收结果；
-7. 通过 128-bit ready/valid 接口把 FIFO 队首命令交给 TaskScheduler。
+6. 完整命令写入 CFE FIFO 后，向 AXI Slave Frontend 返回一项 64-bit CFE 接收结果；
+7. 通过 128-bit ready/valid 接口把 FIFO 队首命令交给外部描述符装载器。
 
-CFE 不读取全局内存，不发起 MIF 请求，也不读取软件提供的任务参数块。操作所需参数均来自指令；TaskScheduler 保存完整指令和提交时的基地址快照，READY 任务经过逐槽扫描并通过结束时复查后，再为对应执行单元生成内部 Task Context。
+CFE 不读取全局内存，不发起 MIF 请求，也不读取软件提供的任务参数块。其成功响应只表示命令已进入 CFE 的完整命令 FIFO；该响应不表示外部 descriptor 已读取或校验，也不表示 TaskScheduler 已接纳、任务已发射或任务已完成。操作参数来自指令和 descriptor ABI；TaskScheduler 保存完整指令、descriptor 展开结果和提交时的基地址快照，READY 任务经过逐槽扫描并通过结束时复查后，再为对应执行单元生成内部 Task Context。
 
 ### 7.2 模块级信号
 
 下表方向以 命令前端 为参照。
 
-| 信号 | 方向 | 位宽 | 说明 |
-| --- | --- | ---: | --- |
-| `clk_i` | Input | 1 | Core 时钟 |
-| `reset_n` | Input | 1 | 低有效复位 |
-| `quiesce_i` | Input | 1 | 为 1 时停止接收新的低、高 beat；FIFO 中的完整指令仍可送往 TS |
-| `axi_cmd_valid_i` | Input | 1 | AXI Slave Frontend 提供的当前内部 CMD beat 有效 |
-| `axi_cmd_ready_o` | Output | 1 | CFE 可以接收当前 beat |
-| `axi_cmd_data_i` | Input | 64 | 当前 CMD beat |
-| `axi_cmd_first_i` | Input | 1 | 当前 beat 为 CMD 低 64 bit |
-| `axi_cmd_last_i` | Input | 1 | 当前 beat 为 CMD 高 64 bit |
-| `axi_cmd_rsp_valid_o` | Output | 1 | 当前命令接收结果有效 |
-| `axi_cmd_rsp_ready_i` | Input | 1 | AXI Slave Frontend 可以接收命令结果 |
-| `axi_cmd_rsp_data_o` | Output | 64 | 命令编号、接收状态和 CFE FIFO 剩余项数 |
-| `ts_cmd_valid_o` | Output | 1 | FIFO 队首完整指令有效 |
-| `ts_cmd_ready_i` | Input | 1 | TaskScheduler 可以接收完整指令 |
-| `ts_cmd_o` | Output | 128 | 128-bit 队首输出寄存器中的完整指令 |
-| `cmd_id_lookup_valid_o` | Output | 1 | 请求 TS 查询一个 10-bit 命令编号 |
-| `cmd_id_lookup_ready_i` | Input | 1 | TS 接受本次编号查询 |
-| `cmd_id_lookup_id_o` | Output | 10 | 待查询的 `command_id[9:0]` |
-| `cmd_id_lookup_rsp_valid_i` | Input | 1 | TS 编号查询结果有效 |
-| `cmd_id_busy_i` | Input | 1 | 查询编号仍被 TS 任务表占用 |
-| `cfe_idle_o` | Output | 1 | 状态机处于 `CFE_IDLE` 且 CMD FIFO 占用数为 0 |
-| `cfe_error_o` | Output | 1 | 本周期形成一项 CFE 接收错误 |
-| `cmd_accepted_o` | Output | 1 | 本周期有一条完整指令成功写入 CFE FIFO |
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停 / 错误 / 复位 |
+| --- | --- | ---: | --- | --- | --- |
+| `clk_i` | Input | 1 | Core 时钟。 | 每个 Core 时钟沿采样。 | 复位不改变时钟。 |
+| `reset_n` | Input | 1 | 低有效异步复位。 | 低电平立即复位控制状态。 | 清除 beat、FIFO valid、指针、响应和错误控制；RAM payload 不作为有效命令。 |
+| `quiesce_i` | Input | 1 | 暂停接收新的低 / 高 CMD beat。 | 为 0 才允许 CFE 在 IDLE/WAIT_HIGH 接收。 | 不清空已有完整命令；复位优先。 |
+| `axi_cmd_valid_i` | Input | 1 | Slave Frontend 内部命令 beat 有效。 | 与 `axi_cmd_ready_o` 同为 1 时握手。 | ready 为 0 时来源保持 beat 与 first/last；错误 framing 产生响应。 |
+| `axi_cmd_ready_o` | Output | 1 | CFE 可接收当前 beat。 | 状态允许且未 quiesce 时拉高。 | RESPOND / CHECK / LOOKUP / ENQUEUE 时暂停；复位后无未完成 beat。 |
+| `axi_cmd_data_i` | Input | 64 | 当前命令低字或高字。 | 仅在输入握手时采样。 | 未握手时来源保持；复位清除保存的半条命令。 |
+| `axi_cmd_first_i` | Input | 1 | 标记命令低 64-bit beat。 | 仅在输入握手时检查。 | 低 beat 必须 first=1,last=0；不匹配返回 BAD_DESC。 |
+| `axi_cmd_last_i` | Input | 1 | 标记命令高 64-bit beat。 | 仅在输入握手时检查。 | 高 beat 必须 first=0,last=1；超时返回 TIMEOUT。 |
+| `axi_cmd_rsp_valid_o` | Output | 1 | CFE 命令接收结果有效。 | 进入 CFE_RESPOND 后保持。 | ready 低时保持完整响应；复位清除。 |
+| `axi_cmd_rsp_ready_i` | Input | 1 | Slave Frontend 可接收结果。 | 与 valid 同为 1 时响应握手。 | 低电平暂停 CFE 下一条 beat 接收，但 FIFO 可独立出队。 |
+| `axi_cmd_rsp_data_o` | Output | 64 | 命令 ID、CFE 状态和快照的 FIFO 空闲项数。 | valid 为 1 时有效。 | 响应形成时锁存，暂停期间不被 FIFO 后续变化改写；复位清零。 |
+| `ts_cmd_valid_o` | Output | 1 | 完整 128-bit 命令可交给 descriptor loader。 | FIFO 非空且输出队首有效时拉高。 | 下游 ready 低时队首及命令稳定；复位清除 valid。 |
+| `ts_cmd_ready_i` | Input | 1 | Descriptor loader 可接收完整命令。 | 与 `ts_cmd_valid_o` 同为 1 时出队。 | 低电平保留队首，不阻止已完成 CFE 接收响应。 |
+| `ts_cmd_o` | Output | 128 | 输出寄存器中的 `{high_word,low_word}`。 | `ts_cmd_valid_o=1` 时有效。 | 下游停顿时保持；复位时清零。 |
+| `cmd_id_lookup_valid_o` | Output | 1 | 请求 TS 检查 command_id 是否仍被占用。 | 候选命令通过 opcode 和本地 FIFO 重复检查后发起。 | 查询暂停时保持 lookup 请求；复位取消未完成查询。 |
+| `cmd_id_lookup_ready_i` | Input | 1 | TS 接受编号查询。 | valid 与 ready 握手。 | ready 低时 CFE 保持查询。 |
+| `cmd_id_lookup_id_o` | Output | 10 | 候选命令 `CMD[121:112]`。 | lookup valid 为 1 时有效。 | 查询握手前保持；高两位在返回格式中补零。 |
+| `cmd_id_lookup_rsp_valid_i` | Input | 1 | TaskScheduler 编号查询结果有效。 | 查询完成时单周期有效。 | 未返回时 CFE 保持等待；复位清除等待状态。 |
+| `cmd_id_busy_i` | Input | 1 | 编号仍在 TS 接纳级或任一非 FREE 任务中。 | 与查询结果 valid 同周期采样。 | 为 1 则返回重复编号 BAD_DESC；编号只有 ACK/free 后可复用。 |
+| `cfe_idle_o` | Output | 1 | 无半条命令、检查、响应且完整命令 FIFO 为空。 | 状态为 CFE_IDLE 且 FIFO count 为 0。 | 复位时为 idle；不代表 descriptor loader 或 TS 空闲。 |
+| `cfe_error_o` | Output | 1 | 本周期产生 CFE framing、timeout、opcode 或重复 ID 错误。 | 错误响应建立的事件周期。 | 脉冲由 LSC 捕获为粘滞状态；复位清 CFE 脉冲状态。 |
+| `cmd_accepted_o` | Output | 1 | 完整命令成功写入 CFE FIFO。 | CFE_ENQUEUE 周期单拍有效。 | 不表示 descriptor 校验、TS 接纳或执行成功；复位清除。 |
 
 `axi_cmd_*` 前缀表示 CFE 与 AXI Slave Frontend 之间的内部接口，不是 NPU 顶层 AXI 端口。外部主控只驱动 `s_axi_*`；`first/last` 由 AXI Slave Frontend按照每两个 W beat 自动产生。
 
@@ -1603,9 +1931,9 @@ CFE 只在 `CFE_IDLE` 接受 `first=1,last=0` 的低 beat。低 beat 握手后�
 
 固定字段检查使用第 6 章的指令定义：
 
-- `opcode=0～47` 中已经启用的值可以继续处理；
-- 未启用的 31 返回 `ILLEGAL_OPCODE`；
-- `opcode=48～63` 返回 `ILLEGAL_OPCODE`；
+- CFE 使用 `npu_cmd_opcode_valid()` 的硬件有效集合：`0～52`、`54`、`55`、`56`；
+- field 53 是 Program Sequencer 专用静态记录标记，不作为普通 CFE 算术指令接收；
+- field 57～63 返回 `ILLEGAL_OPCODE`；有效 opcode 的 payload / engine 组合仍由后续接收解码器检查。
 - `command_id` 只取 CMD bit `[121:112]`，范围为 0～1023；
 - CFE 先检查本地 FIFO 中的相同编号，再通过查询接口检查 TS 中所有未 ACK 的任务以及已经离开 CFE、尚未写入任务表的命令接纳项。该接纳项也占用 `command_id`，因此 FIFO 出队与任务表写入之间不会出现重复编号检查空档。
 
@@ -1624,7 +1952,7 @@ CFE 不在本章重复检查每个 opcode 的 80-bit payload。payload、事件�
 | `CFE_ENQUEUE` | 把完整指令写入 FIFO，产生 `cmd_accepted_o` | 下一周期进入 `CFE_RESPOND` |
 | `CFE_RESPOND` | 保持 64-bit 命令结果 | 与 AXI Slave Frontend 完成响应握手后回到 `CFE_IDLE` |
 
-CFE 使用 `output_cmd_q[127:0]` 保存当前队首指令。FIFO 从空变为非空时，新写入指令同时装入该寄存器；队首完成握手且 FIFO 仍有后续项时，下一项在时钟沿装入该寄存器。TS 接口因而只读取寄存后的队首值，不从 FIFO 数组经过组合选择直接到达 `ts_cmd_o`。
+CFE 使用 `output_cmd_q[127:0]` 保存当前队首指令。FIFO 从空变为非空时，新写入指令同时装入该寄存器；队首完成握手且 FIFO 仍有后续项时，下一项在时钟沿装入该寄存器。descriptor loader 接口因而只读取寄存后的队首值，不从 FIFO 数组经过组合选择直接到达 `ts_cmd_o`。
 
 `FIFO_DEPTH=8` 表示最多保存 8 条完整指令，`output_cmd_q` 是队首项的寄存副本，不把容量增加到 9。CFE FIFO 的写入和向 TS 的读出可以在同一周期发生；此时占用数不变。FIFO 原本已满时，只要该周期队首同时完成输出握手，编号查询阶段仍可接受候选命令，释放出的槽供随后写入。FIFO 只有一项且同周期发生出队与入队时，输出寄存器直接装入新命令，既不产生空拍，也不会重复发送旧命令。
 
@@ -1655,7 +1983,7 @@ AXI Slave Frontend 把每项 CFE 结果写入自己的响应 FIFO。软件从相
 
 CMD burst 的 AXI `BRESP` 只报告地址、burst 属性、beat 数、`WSTRB` 和 `WLAST` 等传输检查结果。Slave Frontend 在完整 burst检查通过后一次性把全部 beat 写入内部入口并返回 `OKAY`；检查失败时不提交任何 beat 并返回 `SLVERR`。CFE 对每条指令的检查结果通过 `0x0002_0008` 单独读取，因此命令接收失败不会追溯修改已经返回的 burst级 `BRESP`。
 
-进入 `CFE_RESPOND` 前，CFE 把 status、`command_id` 和当时的 FIFO 剩余项数保存到响应寄存器。若 AXI Slave Frontend 的命令响应 FIFO 已满，`axi_cmd_rsp_ready_i=0`，CFE 将保持 `axi_cmd_rsp_valid_o=1` 以及全部 64-bit 响应字段，直到完成握手；暂停期间不会用后续 FIFO 出队造成的新剩余项数改写该响应。CFE 在此期间不接收下一条低 beat，但完整指令 FIFO 仍可继续向 TS 输出，因此响应暂停不会破坏已经排队命令的次序。
+进入 `CFE_RESPOND` 前，CFE 把 status、`command_id` 和当时的 FIFO 空闲项数保存到响应寄存器。若 AXI Slave Frontend 的命令响应 FIFO 已满，`axi_cmd_rsp_ready_i=0`，CFE 将保持 `axi_cmd_rsp_valid_o=1` 以及全部 64-bit 响应字段，直到完成握手；暂停期间不会用后续 FIFO 出队造成的新剩余项数改写该响应。CFE 在此期间不接收下一条低 beat，但完整指令 FIFO 仍可继续向 TS 输出，因此响应暂停不会破坏已经排队命令的次序。
 
 ### 7.6 功能时序
 
@@ -1663,15 +1991,162 @@ CMD burst 的 AXI `BRESP` 只报告地址、burst 属性、beat 数、`WSTRB` �
 
 ![命令前端接收与转交时序](./_assets/npu_cfe_command_timing.svg)
 
-无暂停时，CFE 在接收高 beat 后依次执行固定字段检查、编号查询、FIFO 写入和结果返回。任一 ready/valid 接口暂停时，发送方必须保持 valid、data 及相关控制字段不变。TS 暂停时，队首输出寄存器保存完整指令；命令响应暂停时，响应寄存器保存 status、编号和剩余项数。CFE 产生 `cmd_accepted_o` 的时刻是完整指令写入本地 FIFO 的周期，不是 AXI W beat 进入 Slave Frontend 的周期，也不是任务开始执行的周期。
+无暂停时，CFE 在接收高 beat 后依次执行固定字段检查、编号查询、FIFO 写入和接收结果返回；descriptor loader 的读取与校验发生在此响应之后。任一 ready/valid 接口暂停时，发送方必须保持 valid、data 及相关控制字段不变。TS 暂停时，队首输出寄存器保存完整指令；命令响应暂停时，响应寄存器保存 status、编号和剩余项数。CFE 产生 `cmd_accepted_o` 的时刻是完整指令写入本地 FIFO 的周期，不是 AXI W beat 进入 Slave Frontend 的周期，也不是任务开始执行的周期。
 
 ### 7.7 复位、停止与错误要求
 
 - 复位清空低、高 beat 寄存器、CFE FIFO、指针、占用数和待返回状态；
 - `quiesce_i=1` 时停止接收新的内部 CMD beat，已经进入 CFE FIFO 的完整指令继续送往 TS；
 - 正常 stop 时，LSC 先禁止 AXI Slave 接受新的 CMD burst，等 `cmd_ingress_idle_i=1` 后才置 CFE quiesce，因此已进入命令入口的完整 beat 对会先送完；软复位则立即置 quiesce，尚未送完的 beat 与 `CFE_WAIT_HIGH` 中的低 beat 由随后的功能复位清除；
-- 错误命令不得进入 CFE FIFO，不得产生 `cmd_accepted_o`，也不得出现在 TS 的完整 CMD接口；
+- 错误命令不得进入 CFE FIFO，不得产生 `cmd_accepted_o`，也不得出现在 descriptor loader 的完整命令接口；
 - CFE 只产生片上控制访问，不得因为任何命令检查动作发起 NPU `m_axi_*` 请求。
+
+---
+
+### 7.8 Program Sequencer：静态程序取指与运行期调度
+
+`npu_program_sequencer` 位于 CFE 之前，读取编译期生成的 cmd128 程序，并把普通命令拆成两个 64-bit beat送入同一 CFE。它不会复制 opcode 执行器，也不绕过 CFE 的 framing、opcode 与 command ID 检查。程序记录中的 Guard、Patch、LoopBegin、LoopEnd 使用 field 53，在 Sequencer 内部消费，不占 TaskScheduler 槽位；普通执行命令才进入 CFE。
+
+| 参数 | 默认值 | 合法范围 | 作用 |
+| --- | ---: | --- | --- |
+| `MAX_OUTSTANDING` | 8 | 1～32 | 同时跟踪的普通命令任务数；任务终态后还需握手 ACK 才释放 ID。 |
+| `CMD_FIFO_DEPTH` | 8 | 1～255 | 检查 CFE 接收响应中的 free-entry 字段上界。 |
+| `PREFETCH_COMMANDS` | 8 | 1～8 | 每个预取批次最大 cmd128 数；内部两批环形缓冲共 `2×PREFETCH_COMMANDS` 条。 |
+
+模块接口方向以 Program Sequencer 为参照。`mif_req_*` 是内部 MIF 请求，非顶层 AXI；`cmd_*` 是送往 CFE 的双拍命令流。
+
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停 / 错误 / 复位 |
+| --- | --- | ---: | --- | --- | --- |
+| `clk_i` | Input | 1 | Core 时钟。 | 每个 Core 时钟沿采样。 | 复位不改变时钟。 |
+| `reset_n` | Input | 1 | 低有效异步复位。 | 控制与环指针复位。 | 外部已发 AXI/MIF 事务不能由本地复位撤销。 |
+| `abort_i` | Input | 1 | 停止取新命令并进入受控排空。 | busy 时采样。 | 已接受的 MIF 返回、任务完成与 ACK 排空后结束。 |
+| `start_i` | Input | 1 | 启动静态程序。 | 仅 idle 接受；参数在启动沿采样/建立。 | busy 时不接受；非法 count/address 设置 sticky error。 |
+| `clear_i` | Input | 1 | 清除终态 done/error。 | 仅非 busy 时有效。 | 忙碌期间忽略清除。 |
+| `program_addr_i` | Input | 48 | 静态 cmd128 程序的物理首地址。 | start 时按 16-byte 对齐并检查跨度。 | 未对齐或 48-bit 地址跨度溢出返回地址错误。 |
+| `command_count_i` | Input | 32 | 静态程序记录数，metadata 记录也计入。 | start 时要求非零。 | 零计数设置 BAD_DESC 并直接完成。 |
+| `runtime_position_i` | Input | 32 | 运行时位置标量，供 Guard/Patch 使用。 | 程序运行期间实时读取。 | 软件需在 busy 期间保持稳定；无内部 start 快照。 |
+| `runtime_valid_tokens_i` | Input | 32 | 本轮有效历史 token 数，供长度保护与循环块控制。 | 程序运行期间实时读取。 | 软件需保持稳定；零长度按 guard 语义跳过块体。 |
+| `busy_o` | Output | 1 | 程序 fetch、dispatch、completion 或 ACK 尚未排空。 | 任一程序状态活动时为 1。 | abort 只在排空完成后清 busy。 |
+| `done_o` | Output | 1 | 当前程序结束或被 abort 排空。 | 成功末条任务 ACK 或 abort 排空后置位。 | sticky 到 clear_i / 新 start / reset。 |
+| `error_o` | Output | 1 | 程序取指、响应、控制记录或任务失败。 | 首次错误记录时置位。 | sticky；新 start/reset 清除。 |
+| `error_status_o` | Output | 8 | 首个程序错误的状态码。 | error_o=1 时有效。 | 后续错误不覆盖首错；清除/新 start/reset 复位。 |
+| `submitted_count_o` | Output | 32 | 成功从程序提交到 CFE 的普通命令数。 | 程序运行期间累计。 | metadata 控制记录不计入任务提交数；新 start/reset 清零。 |
+| `completed_count_o` | Output | 32 | 成功接收并退休的任务 completion 数。 | 匹配当前 outstanding ID 的完成握手时累计。 | ACK 是独立握手；新 start/reset 清零。 |
+| `mif_req_valid_o` | Output | 1 | 程序 burst 读请求有效。 | 取指 FSM 处于请求发射状态。 | ready 低时地址和长度保持；abort 禁止新请求。 |
+| `mif_req_ready_i` | Input | 1 | MIF 接受取指请求。 | 与 valid 握手。 | 低电平保持请求；不影响已发 burst 返回。 |
+| `mif_req_write_o` | Output | 1 | 取指固定为读。 | valid 为 1 时为 0。 | Sequencer 不通过 MIF 写程序。 |
+| `mif_req_addr_o` | Output | 48 | 当前静态程序物理地址。 | request valid 时有效。 | 受 16-byte cmd 对齐、48-bit 溢出和 4-KiB 边界分段约束。 |
+| `mif_req_wdata_o` | Output | 64 | 未使用写数据，固定为零。 | 取指请求期间。 | write=0。 |
+| `mif_req_wstrb_o` | Output | 8 | 未使用写 strobe，固定为零。 | 取指请求期间。 | write=0。 |
+| `mif_req_burst_len_o` | Output | 8 | AXI LEN 编码；取回命令数乘 2 个 64-bit beat 再减一。 | 取指请求 valid 时有效。 | 每 burst 最多 min(PREFETCH_COMMANDS,剩余记录,4-KiB余量) 条。 |
+| `mif_rsp_valid_i` | Input | 1 | 取指 MIF 返回 beat 有效。 | 与 rsp_ready 握手。 | beat status 错误使程序进入错误排空。 |
+| `mif_rsp_ready_o` | Output | 1 | Sequencer 可消费取指返回 beat。 | fetch 状态可接收时为 1。 | 未接受的 beat 由 MIF 保持；abort drain 仍接收已发响应。 |
+| `mif_rsp_rdata_i` | Input | 64 | 静态程序的一个 64-bit beat。 | response valid 且 ready。 | 相邻两 beat 组成一条 cmd128。 |
+| `mif_rsp_status_i` | Input | 3 | MIF 返回状态。 | response handshake 时采样。 | 非 OK 状态锁存程序错误并停止新取指。 |
+| `cmd_valid_o` | Output | 1 | 当前低/高 64-bit 命令 beat 有效。 | dispatch 状态发往 CFE。 | CFE ready 低时保持 data/first/last。 |
+| `cmd_ready_i` | Input | 1 | CFE 接受程序命令 beat。 | 与 cmd_valid 握手。 | 低电平暂停 dispatch，不丢弃已预取命令。 |
+| `cmd_data_o` | Output | 64 | 当前命令低字或高字。 | cmd_valid=1 时有效。 | 暂停时稳定；metadata records 被消费，不作为普通 beat 发出。 |
+| `cmd_first_o` | Output | 1 | 低 64-bit 命令 beat 标志。 | 与 cmd_valid 一起发出。 | 标准命令对为 first=1,last=0 后接 first=0,last=1。 |
+| `cmd_last_o` | Output | 1 | 高 64-bit 命令 beat 标志。 | 与 cmd_valid 一起发出。 | 暂停时与 data 保持。 |
+| `cmd_rsp_valid_i` | Input | 1 | CFE 的逐命令接收结果有效。 | 与 rsp_ready 握手。 | 不是 AXI burst BRESP，也不表示任务完成。 |
+| `cmd_rsp_ready_o` | Output | 1 | 可消费 CFE 命令结果。 | 对应命令仍等待响应时接收。 | 命令 ID/status 不匹配设置 BAD_DESC。 |
+| `cmd_rsp_data_i` | Input | 64 | CFE 响应记录。 | rsp_valid 握手时采样。 | 检查 status、command_id 与 CFE free-entry 上界。 |
+| `completion_valid_i` | Input | 1 | TaskScheduler 终态 completion 有效。 | busy 且返回/ACK槽可用时接受。 | ID 不属于 outstanding 集合会报告程序协议错误。 |
+| `completion_ready_o` | Output | 1 | Sequencer 可接受任务终态。 | 非 busy 无关返回可丢弃；忙时受单项 ACK 暂存限制。 | ACK 阻塞且暂存占用时反压。 |
+| `completion_command_id_i` | Input | 12 | 完成任务 ID；其中有效低 10 bit 与程序分配 ID 对应。 | completion valid 握手时采样。 | 与 outstanding 记录不匹配视为错误。 |
+| `completion_status_i` | Input | 8 | 任务终态状态。 | completion valid 握手时采样。 | 非 SUCCESS 首错并转入排空。 |
+| `task_ack_valid_o` | Output | 1 | 向 TaskScheduler 释放终态任务槽 / command_id。 | 有一项待 ACK 时保持。 | ready 低时保持 ID；未 ACK 不得重用 ID。 |
+| `task_ack_command_id_o` | Output | 12 | 待释放的 command_id。 | ack valid 为 1 时有效。 | ACK 握手后释放 outstanding 项。 |
+| `task_ack_ready_i` | Input | 1 | TaskScheduler 接受 ACK。 | 与 ack valid 握手。 | ready 低时保留 pending ACK。 |
+
+#### 7.8.1 程序 ABI 与预取地址
+
+命令数统计完整 cmd128 记录，metadata 记录也占一个程序位置。每条记录 16 byte，对应两项 64-bit MIF 返回。`program_addr_i` 必须按 16 byte 对齐；启动时以 49-bit 运算检查 `program_addr + command_count×16`，禁止地址空间回绕。每次预取的命令数为：
+
+$$
+N_{fetch}=\min(PREFETCH\_COMMANDS,\;N_{remaining},\;N_{4KiB}),
+\qquad LEN_{MIF}=2N_{fetch}-1,
+$$
+
+其中 $N_{4KiB}$ 是首地址所在 4 KiB 页内可完整容纳的 cmd128 数。程序地址始终是绝对物理地址；取指路径不加输入、权重、工作区或 parameter base。请求和返回按命令低字、高字次序写入双批环形 RAM，并并行保存原始程序索引，供控制记录计算 skip/patch 目标。只有两拍都返回且状态成功的命令才被标记为可分发。
+
+默认每批最多预取 8 条，双批环可容纳 16 条。取指端在已有批次尚未消费完时可继续填充另一批；Dispatcher 因 CFE ready、Event、barrier 或任务槽满而暂停，不会覆盖有效缓冲。单次 burst 最多受批次深度、剩余记录数和 4 KiB 边界三者共同限制；固定深度不等于实际总程序只能存 16 条。
+
+#### 7.8.2 接收、终态与 command ID 生命周期
+
+普通命令经 CFE 的两个 beat 握手后等待逐命令 CFE response。Sequencer 检查 status、返回 ID 和 free-entry 值；成功响应才把命令记入 outstanding 表并增加 submitted count。CFE 接收成功只确认进入其命令 FIFO，任务是否真正接纳及其终态由 TaskScheduler 之后的 completion 接口给出。Sequencer 区分 submitted、completed 与 ACK：completion 握手增加完成计数，生成一项待 ACK 记录；只有 `task_ack_valid_o && task_ack_ready_i` 才释放对应槽和编号。因此 ID 不会在任务已终止但尚未释放 Scheduler 槽时提前重用。
+
+若 response ID/status 与待处理命令不符、MIF 返回错误、completion ID 不在 outstanding 集合内或任务 status 非成功，Sequencer 锁存首个 error status，停止新的取指/发射，并排空已接受的 AXI beat、CFE 响应、任务完成和 ACK。`submitted_count_o` 统计成功送入 CFE 的普通命令，`completed_count_o` 统计接受的任务终态，两者都不包括 metadata 记录，也不包括仍未 ACK 的任务。
+
+#### 7.8.3 运行时上下文与并发
+
+`runtime_position_i` 和 `runtime_valid_tokens_i` 在程序运行期间直接参与 Guard、Patch 和 Loop 的判断，不是 `start_i` 时复制的参数。软件启动程序后必须保持两者稳定，直至 `busy_o` 清零；若需要不同上下文，应在程序间隔更新并重新启动。位置程序/分块执行不需要把整段模型命令按每个 token 复制到 DDR：普通静态指令从程序 RAM 预取，运行时标量通过已编译的 AREF / metadata patch约定进入相应操作字段。
+
+Matrix、Complex、DMA 可在命令已发射后并行执行；Sequencer 只负责有序取指、发射、事件/屏障约束和任务回收。它不是通用 CPU 分支执行器，不支持任意条件跳转或嵌套循环。Loop 控制的是一段有界静态块体，并按有效 token 数计算所需分块次数；每轮重新取指块体，前一轮任务可以继续排空，但下一轮块体的发射受 loop drain 规则约束。该程序调度能力不改变 NPU 的最大位置字段和 KV 容量，也不自动保证模型在任意上下文长度上的数值精度。
+
+#### 7.8.4 状态、停止与错误恢复
+
+取指 FSM 将空闲、批次规划、MIF 请求、burst 数据接收和 abort 排空分开推进；Dispatcher 独立处理命令读取/发送、响应等待、资源等待、屏障、跳过、patch 与有限 loop。命令 RAM 的同步读由 WAIT_COMMAND / LOAD_COMMAND 两阶段完成，不能按组合读 RAM 描述。`start_i` 仅在 idle 接受；非零 count、16-byte 地址对齐及 48-bit 地址范围校验在启动边界执行。`done_o/error_o` 为终态保持信号，由 `clear_i`、新 start 或 reset 清除。
+
+`abort_i` 立即禁止新的 MIF 取指及命令发射，但不丢弃已接受的 MIF 返回或已被 Scheduler 接纳的任务。Sequencer 等待已发 burst 完成、接收在途任务的 completion、完成 ACK，再置 done 并清 busy。此规则要求外部 DDR/MIF 在运行中持续提供已接受事务的最终响应；本地 abort 不会撤回 AXI 协议中的事务。
+
+### 7.9 External Descriptor Loader：外部参数记录装载与缓存
+
+`npu_external_desc_loader` 位于 CFE 与 TaskScheduler 之间。它把需要外部记录的命令转换为“原始命令 + 2048-bit descriptor context”的 Scheduler 握手；inline、continue 和普通命令可直通或按静态模板生成 context。它没有独立的软件请求队列：需要展开时会把 CFE 队首保持到最终下游握手，确保命令、descriptor 与 command ID 始终绑定。
+
+| 参数 | 默认值 | SoC 集成值 | 作用 |
+| --- | ---: | ---: | --- |
+| `DESC_CACHE_ENTRIES` | 512 | 由 Core 参数覆盖 | 直接映射 descriptor cache 项数；要求为 2 的幂，以地址索引和完整 tag/opcode 判定命中。 |
+| `DESC_CONTEXT_W` | 2048 | 1728 | 内部 descriptor 有效上下文位宽；输出接口仍固定 2048 bit，高位补零。 |
+
+模块端口按 loader 边界逐项定义：
+
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停 / 错误 / 复位 |
+| --- | --- | ---: | --- | --- | --- |
+| `clk_i` | Input | 1 | Core 时钟。 | 每个 Core 时钟沿采样。 | 复位不改变时钟。 |
+| `reset_n` | Input | 1 | 低有效异步复位。 | 立即清除状态与 cache valid。 | payload RAM 不清零；valid 清除使陈旧内容不可见。 |
+| `abort_i` | Input | 1 | 取消当前 descriptor 组装并安全排空已接受 MIF read。 | 加载中采样。 | 已接受返回仍在 ABORT_DRAIN 被消费；缓存有效位和 inline 模板失效。 |
+| `cmd_valid_i` | Input | 1 | CFE 完整 128-bit 命令有效。 | 与 cmd_ready_o 握手；materialize期间CFE保持队首。 | 未握手时 CFE 保持指令。 |
+| `cmd_ready_o` | Output | 1 | CFE 命令可被下游接收。 | 直通命令时跟随 cmd_ready_i；需加载时仅最终输出握手后完成。 | descriptor miss / assembly期间拉低。 |
+| `cmd_i` | Input | 128 | 当前静态命令；外部地址来自 `[39:0]` 绝对物理指针。 | cmd_valid_i 为 1 时有效。 | 命令来源在完成握手前保持；无 parameter_base 加法。 |
+| `cmd_valid_o` | Output | 1 | 命令及配套 descriptor context 可交给 Scheduler。 | 直通或 LOAD_OUTPUT 状态按 cmd_ready_i 握手。 | 下游停顿时保持。 |
+| `cmd_ready_i` | Input | 1 | Scheduler 接收命令和展开的 descriptor context。 | 与 cmd_valid_o 同时有效。 | 低电平延长输出状态并推迟 cache valid commit。 |
+| `cmd_o` | Output | 128 | 原始命令或续接命令的内联动态补丁结果。 | cmd_valid_o 为 1 时有效。 | 不重写 DDR 程序；输出停顿时保持。 |
+| `desc_present_o` | Output | 1 | 本次输出命令带有 descriptor context。 | LOAD_OUTPUT 时为 1，包括失败记录。 | 无描述符直通命令为 0；输出停顿期间稳定。 |
+| `desc_valid_o` | Output | 1 | descriptor ABI、地址和记录校验通过。 | desc_present_o 为 1 时有效。 | 失败时为 0，Scheduler 必须把任务置为 BAD_DESC 而不发射引擎。 |
+| `desc_flat_o` | Output | 2048 | 按配置展宽并补零的片上 descriptor context。 | desc_present_o 为 1 时有效。 | 有效字段宽度 DESC_CONTEXT_W；输出受阻时稳定。 |
+| `mif_req_valid_o` | Output | 1 | 外部 descriptor burst 读请求。 | LOAD_REQUEST 且未 abort。 | MIF ready 低时保持；cache hit / inline不请求DDR。 |
+| `mif_req_ready_i` | Input | 1 | MIF 接受 descriptor 请求。 | 与 valid 握手。 | 未握手保持请求字段。 |
+| `mif_req_write_o` | Output | 1 | descriptor access 固定为读。 | valid 时为 0。 | 本单元不写 descriptor。 |
+| `mif_req_addr_o` | Output | 48 | descriptor绝对物理读地址。 | request valid 时有效。 | 40-bit命令指针零扩展；分段请求遵守 4 KiB。 |
+| `mif_req_wdata_o` | Output | 64 | 未使用写数据，固定为零。 | descriptor读期间。 | write=0。 |
+| `mif_req_wstrb_o` | Output | 8 | 未使用写 strobe，固定为零。 | descriptor读期间。 | write=0。 |
+| `mif_req_burst_len_o` | Output | 8 | 每段 1～32 个 64-bit beat 的 AXI LEN。 | 请求有效时。 | 256-byte记录共32 beat，地址边界可分段。 |
+| `mif_rsp_valid_i` | Input | 1 | MIF 返回 descriptor beat。 | 与 rsp_ready 握手。 | 错误 status 使记录失败并阻止输出 valid。 |
+| `mif_rsp_ready_o` | Output | 1 | 可接收 descriptor 返回。 | LOAD_RESPONSE 或 LOAD_ABORT_DRAIN。 | 其他状态反压；abort drain仍接收已发响应。 |
+| `mif_rsp_rdata_i` | Input | 64 | descriptor 数据 word。 | 返回握手时采样。 | 按 byte/word偏移流式写payload RAM并校验保留尾部。 |
+| `mif_rsp_status_i` | Input | 3 | MIF 返回状态。 | 返回握手时采样。 | MEM_ADDR 可结束异常短响应；错误使 descriptor invalid。 |
+| `idle_o` | Output | 1 | loader FSM 处于 LOAD_IDLE。 | 仅 LOAD_IDLE。 | 直通命令当拍可能有效，故 idle 不代表系统无外部待返事务。 |
+
+#### 7.9.1 命令类别与地址约定
+
+普通不需要 descriptor 的命令以原 128-bit 内容直通；descriptor presence 为 0。field 48（`GROUP_REQUANT_GEMM`）和 field 50（`COMPLEX_DYNAMIC_A8`）的外部记录地址使用 `CMD[39:0]` 的绝对物理字节地址，要求 64-byte 对齐且 `[79:40]` 保留为零。loader 将地址零扩展到内部 48-bit MIF 请求；不会与 `PARAM_L1_BASE`、权重基址或其他全局基址相加。故这 40-bit 字段可覆盖配置的 40-bit AXI 地址范围，但不能表达超出该 AXI 端口范围的物理地址。
+
+field 49（在线 Softmax PV）是命令内联操作，不是外部记录。field 54 的 GROUP_REQUANT inline base、field 55 的 inline columns template、field 56 的 dynamic A8 参数均由指令字段构造 descriptor context，不发起 DDR descriptor 读取。GROUP_REQUANT continue 使用先前已建立的静态模板和当前命令的动态 base/phase 生成本次 context；命令本身仍由 Sequencer 从静态程序取指，不需要 CPU 实时改写指令。模板缓存只保存所需 GROUP_REQUANT 静态 descriptor 字段，不缓存权重、profile、激活或完整模型张量。
+
+#### 7.9.2 256-byte 记录、分段读取与 context 展开
+
+外部 ABI 记录固定为 256 byte / 32 个 64-bit word。内部 context 宽度可小于 2048 bit，但 miss 仍读取并检查完整外部记录；1728-bit SoC context覆盖当前 MQR v2/v3 定义字段，剩余记录尾部按 ABI 保留位规则流式检查。一个 burst 最多 32 beat，并在 4 KiB 地址边界切分；若 256-byte 记录跨页，拆为两个 MIF 请求。每个返回 word 写入 64-bit SDP BRAM payload，避免将整张 descriptor cache 合成为大规模 LUT RAM。
+
+外部 descriptor 的定义单位是 byte offset，不由 SystemVerilog packed struct 的拼接顺序决定。内存中保存的是 compiler 生成的静态记录；输出到 Scheduler 的 context 是片上组合/寄存格式。缓存 tag 保存完整绝对地址和 opcode，直接索引低地址位只决定候选 set，不能代替完整 tag 比较。cache payload 由同步 RAM 按 word 读出；命中后的 context 组装需要多个 Core 周期，不是 2048-bit 单拍异步读。
+
+#### 7.9.3 Cache 有效性、错误与停止
+
+cache valid 仅在完整记录通过字段/保留字节检查并成功与下游命令一起握手后置位。读取中途失败、下游长时间 backpressure 或 abort 不会提交有效 tag；miss 开始时先使对应 index 的 valid 失效，避免部分写入覆盖旧记录后仍被误判为命中。直接命令及 inline command 没有 cache miss 延迟。当前硬件未发现 CPU 写 descriptor 后的 cache coherence / snoop 或独立软件失效 CSR；部署 ABI 应把有效 descriptor 当作只读静态数据，在模型包更新或复位后重新装载。
+
+loader 的 FSM 包含直通/接收、cache lookup、同步 RAM context 读取、GROUP_REQUANT inline/continue 的分段计算、MIF 请求/响应、最终输出和 abort drain。地址错误或 descriptor 内容错误会令 `desc_present_o=1, desc_valid_o=0`；TaskScheduler 需要接收这条错误记录并将命令终结为 BAD_DESC，不能发射 Matrix/Complex。`idle_o` 只表示 loader FSM 在 LOAD_IDLE；旁路命令同拍仍可能通过，系统停机还需检查 CFE、Scheduler、MIF 与各自 FIFO。
+
+CFE 的接收响应发生在 CFE FIFO enqueue；descriptor loader 的读取和合法性检查更晚。因此软件不能把 `CFE SUCCESS` 当作 descriptor 已校验或任务已接纳的证明，最终执行状态必须查 TaskScheduler completion。对不需要外部记录的指令，增加这一级不会产生额外 MIF 访问。
 
 ---
 
@@ -1700,7 +2175,7 @@ CMD burst 的 AXI `BRESP` 只报告地址、burst 属性、beat 数、`WSTRB` �
 - AXI Slave Frontend 控制请求接口；
 - 任务查询和 ACK 接口。
 
-接收检查解码器读取 CFE 提供的完整指令和 LSC 当前基地址，用 `valid_o`、`engine_o` 与 `opcode_o` 完成接收阶段检查，但它的 `desc_flat_o` 在该实例中没有接入任务表。CFE 与 TS 完成握手时，TS 先把检查结果、当前 Event generation、前序任务位图、目标 FREE 槽、完整指令、五个 48 bit 基地址和 20 bit L1 参数区基址保存到一项命令接纳寄存级；下一时钟周期只读取这些寄存值写任务表。任务表不保存 2048 bit 展开结果。
+接收检查解码器读取 CFE 提供的完整指令和 LSC 当前基地址，用 `valid_o`、`engine_o` 与 `opcode_o` 完成接收阶段检查，但它的 `desc_flat_o` 在该实例中没有接入任务表。CFE 与 TS 完成握手时，TS 先把检查结果、当前 Event generation、前序任务位图、目标 FREE 槽、完整指令、五个 48 bit 基地址和 21 bit L1 参数区基址保存到一项命令接纳寄存级；下一时钟周期只读取这些寄存值写任务表。任务表不保存 2048 bit 展开结果。
 
 WAIT_EVENT 任务使用独立的逐槽检查器。检查器每周期只读取一个任务槽的 `wait0`、`wait1`，并以两个索引读取 Event Table；普通任务与 `EVENT_JOIN(join_mode=0)` 对两个结果执行 AND 条件，`EVENT_JOIN(join_mode=1)` 执行 OR 条件。事件检查结果、槽号和该槽的 `submit_seq` 在时钟沿写入结果寄存器，下一周期只有在任务仍为 WAIT_EVENT 且 `submit_seq` 未变时，才把任务改为 READY 或 `DEPENDENCY_FAILED`。前序任务仍未结束时，即使事件条件已经满足，任务也继续处于 WAIT_EVENT，扫描器在下一轮再次检查。Event 发布暂存即将在同一时钟沿写入的 SUCCESS 或 ERROR 会直接转发给本周期的两个 Event Table 读取，避免等待任务因读到旧状态而多等一整轮。8 项任务表从某个事件可见到对应任务更新，最迟经过 8 个时钟周期。
 
@@ -1710,7 +2185,7 @@ Control 执行、普通 signal Event 发布和完成通知使用另一组逐槽�
 
 Control 获胜脉冲不直接修改 Event Table 或任务表。时钟沿先把获胜槽号和 `submit_seq` 写入 `control_exec_slot_q`、`control_exec_seq_q`，下一周期重新检查该槽仍为 READY Control 任务、提交序号一致且没有前序任务阻塞，检查通过后才执行 EVENT_REARM、EVENT_JOIN 或 GLOBAL_FENCE。正在执行的 Control 槽不再参加同轮候选集合。TS 在 `control_exec_valid_q=1` 时拉低 `cfe_cmd_ready_o`，防止 EVENT_REARM 修改 generation 的周期同时接收一条等待该 Event 的新命令。若执行快照形成前一个周期已经保存了一项命令接纳记录，EVENT_REARM 还会检查该接纳项的 `wait0` 和 `wait1`；任一引用等于待重置事件时，EVENT_REARM 返回 `BAD_DESC` 并保持 Event Table 不变。Control 任务不使用发射扫描器和共享发射解码器。
 
-被选任务先在时钟沿写入 `decode_pending_*`：其中保存目标执行单元、任务表项编号、操作码、命令编号、128 bit 指令、五个 48 bit 基地址快照和 20 bit L1 参数区基址。下一周期，共享发射解码器根据这组稳定快照组合产生 `decode_pending_desc_flat[2047:0]`；再下一个时钟沿把展开结果和任务信息写入目标执行单元的发射暂存。本文把发射接口上的 2048 bit 片上数据称为 Task Context。它不是软件数组，不位于 DDR，也不会引起 MIF 访问。
+被选任务先在时钟沿写入 `decode_pending_*`：其中保存目标执行单元、任务表项编号、操作码、命令编号、128 bit 指令、五个 48 bit 基地址快照和 21 bit L1 参数区基址。下一周期，共享发射解码器根据这组稳定快照组合产生 `decode_pending_desc_flat[2047:0]`；再下一个时钟沿把展开结果和任务信息写入目标执行单元的发射暂存。本文把发射接口上的 2048 bit 片上数据称为 Task Context。它不是软件数组，不位于 DDR，也不会引起 MIF 访问。
 
 共享解码器每次处理一个待展开任务。`decode_pending_valid_q=1` 时，TS 先处理已有窄快照并停止扫描；没有待处理快照时，扫描器从槽 0 到槽 `TASK_SLOTS-1` 每周期检查一项，共用 `TASK_SLOTS` 个周期完成一轮，顶层配置为 8 个周期。已有快照在写入任务发射暂存前，会再次检查任务仍为 READY、任务表中的执行类别字段未变且前序任务条件仍满足。目标任务接口暂时不可接收新任务时，快照保持有效；任务本身不再满足条件时，快照被丢弃。任务通常持续多个周期，这一级按次序展开不会阻止已经取得任务的 DMA、Matrix、Vector 和 Complex 同时运行。Matrix 与 Vector 同处于 Matrix-Vector Engine，运行时仍要经过该模块内部的 PE 与 L1 仲裁。四组发射暂存彼此独立，可分别保持 `valid` 并承受不同长度的反压。
 
@@ -1757,7 +2232,7 @@ TS 的时钟、运行控制、配置和状态信号如下：
 | `cmd_admit_static_valid_q`、`cmd_admit_is_inline_rearm_q` | 接收检查结果和 EVENT_REARM 标志 |
 | `cmd_admit_predecessor_mask_q` | 握手周期看到的较早活动任务集合 |
 | `cmd_admit_cmd_q` | 完整 128-bit 指令 |
-| 六项基地址寄存器 | 五个 48 bit 物理基地址和 20 bit L1 参数区基址 |
+| 六项基地址寄存器 | 五个 48 bit 物理基地址和 21 bit L1 参数区基址 |
 
 下一个时钟沿把该接纳项写入任务表，并在此时分配 64 bit `submit_seq`、更新 Event PENDING 状态以及增加全局提交序号。命令接纳寄存级有效时，TS 暂停接收下一条 CFE 命令，因此当前接收速率上限为每两个 TS 时钟周期一条完整指令。CFE 组合一条指令本身需要两个 64-bit beat，执行单元任务持续时间通常更长；软件仍须按 ready/valid 处理，不能假定每周期都能提交一条完整指令。任务表满时，TS 同样对 CFE施加反压。
 
@@ -2266,7 +2741,7 @@ DMA 的异步复位只把 `state_q` 置为 `ST_IDLE`。因此复位后 `l1_req_v
 
 `done_progress_o` 统计已经获得目的端写完成响应的数据量。INT8、INT16 和 INT32 分别按每个元素 1B、2B 和 4B 增加；PACK/SPLIT 成功时等于 `segment_count×segment_bytes`。错误发生后，进度保留此前已经完成的目的写入量。
 
-### 9.6 DDR 到 L1BUF 时序
+### 9.6 兼容 DDR 到 L1BUF 时序
 
 ![DMA 系统存储读取时序](./_assets/npu_dma_read_timing.svg)
 
@@ -2280,7 +2755,7 @@ DMA 的异步复位只把 `state_q` 置为 `ST_IDLE`。因此复位后 `l1_req_v
 
 MIF 的 AXI 事务在 DMA 与 MIF 的内部接口之后完成。DMA 只依据 `mif_rsp_status_i` 判断本次全局访问是否成功，不直接观察 AXI 的 `AR/R` 信号。快速读只发出一次 MIF 请求；每个 R beat 形成一次内部响应，该响应与 L1 满 beat 写请求握手后，DMA 等待对应 L1 写响应，再接收下一个 MIF 返回。MIF 在内部响应等待期间令 `RREADY=0`，所以 AXI R 数据不会连续无停顿地写入 L1BUF。MIF 对每个 beat 检查 `RID=0`、期望的 `RLAST` 和 `RRESP=OKAY`，再形成 3-bit 内部状态。
 
-### 9.7 L1BUF 到 DDR 时序
+### 9.7 兼容 L1BUF 到 DDR 时序
 
 1. DMA 向 L1BUF 发出 8B 对齐读请求。
 2. L1BUF 返回完整 64-bit beat。普通路径根据元素地址低位和 dtype 取得一个元素；满足快速要求时保留全部 64 bit。
@@ -2292,171 +2767,235 @@ MIF 的 AXI 事务在 DMA 与 MIF 的内部接口之后完成。DMA 只依据 `m
 
 DMA 一次只保留一个请求，所以响应必须与该请求一一对应，不需要额外的返回次序标识。
 
+### 9.8 原生宽 DMA 与控制侧 MIF 的区别
+
+第 9.6～9.7 节描述兼容元素访问，不是 256-bit 原生 COPY 的持续带宽模型。
+原生宽路接受满足连续内层、同类型、不转换及物理拍对齐等条件的 COPY_1D/COPY_ND，
+其余任务使用兼容控制器。路径选择先登记几何、跨度和范围检查，再接受任务，不在搬运
+期间重新解释不稳定的 descriptor。
+
+| 环节 | 原生宽路 | 兼容路 |
+| --- | --- | --- |
+| 数据拍 | 64/128/256 bit，随 Master 参数 | 64-bit word 或逐元素操作 |
+| 全局读取 | burst、独立返回缓存及在途计数 | 控制 MIF 请求与返回 |
+| L1 读写 | 宽拍拆成相同数量的 64-bit bank lane | 普通客户端或专用本地复制流 |
+| 写回 | AW、W、B 分别推进，尾部 byte strobe | 兼容 master 单 beat 写 |
+| 指令/描述符 | 不经过 bulk 数据队列 | 控制 MIF 独立服务 |
+
+原生读地址和长度共同进入两项标准 FIFO，地址被接受时保存相同长度标签并占用信用。
+DMA 游标不得因下游未真正接收而跳到下一 burst。多个 burst 可以在途，读写可以重叠；
+异常时停止新发射，排空已接受的 R/W/B 后保持终态。原生数据返回不能重新压成单个
+64-bit/拍写口，否则外端扩宽不能形成内部吞吐提升。
+
+整个 token 的 DDR 利用率以 `npu_axi_*` 或系统 DDR 计数为准；控制 MIF 在原生 DMA
+工作时可以空闲，不能用 `mif_no_request_idle` 代表全部外存空闲。
+
 ---
 
 ## 10. L1BUF 与 L1BUF Controller
 
 ### 10.1 L1BUF 的职责
 
-![L1BUF Controller 与 SRAM 子模块连接](./_assets/npu_l1buf_submodules.svg)
+![L1BUF基础七客户端与四bank兼容示意](./_assets/npu_l1_banked_storage_architecture.svg)
 
-L1BUF 是共享片上存储，由 16 个 SRAM bank 和 L1BUF Controller 组成。每个 bank 使用伪双端 RAM（Simple Dual Port，1R1W）：一个专用同步读口、一个支持逐字节写使能的写口，共用一份存储阵列。不得通过复制存储内容、多倍时钟或增加第二个读写口实现普通客户端并行。
+图示基础端口和可配置 bank 的关系，不表示 SoC 仍为四 bank；十七路普通客户端、64 bank
+与 Matrix 原生宽读的实际连接见第 10.4、10.12 节。
 
-普通客户端各有请求寄存级、同步返回流水和深度为 2 的响应 FIFO。Controller 按 bank、读写方向分别仲裁，同一周期可以接受和执行多个客户端请求。每次普通请求只访问一个 64-bit beat；连续张量地址由执行单元产生。Direct Matrix Array 使用独立面板接口，A、B 分两个读阶段访问 bank，随后按原 lane 顺序返回一个完整面板。
+L1BUF 是执行集群共享的片上字节地址空间，存放输入、权重面板、整数部分和、浮点位型、函数参数与动态统计状态。当前容量为 2 MiB，独立 L1 模块默认四 bank、通用 NPU 默认十六 bank、SoC 默认 64 bank。每个 bank 使用伪双端 RAM：一个同步读口、一个逐字节写使能口，共用一份存储内容。普通请求在不同 bank 间并行；同 bank 的一读一写只有在行地址不同且没有面板保留时才能并行，不以复制整份 SRAM 提供第二个读口。
+
+控制器包含普通请求队列、读写轮转仲裁、同步返回级、响应信用、面板分段收集与写入状态。普通接口每次访问一个 64-bit word。面板接口接收一个逻辑 A/B 或 C 请求，再按物理 bank 数分成若干 RAM 访问；2048-bit 面板响应表示完整收集结果，不代表存在三十二个物理同步读口。执行单元可以在自己的操作数队列内同时送出 A/B，但 L1BUF 内部的 bank 服务顺序仍按本章规则执行。
+
+共享 L1BUF 不解析模型、层号或 KV 的数学含义，也不根据 M、N、K 自动划分固定区域。缓冲容量、数据驻留、bank 起点、输入与部分和寿命由编译器通过指令地址和依赖安排。硬件负责访问合法性、已接收请求的顺序、响应保持以及必要的存储冲突处理。
 
 ### 10.2 参数、容量与基本存储单位
 
 | 参数或常量 | 默认值 | 说明 |
 | --- | ---: | --- |
-| `CLIENTS` | 5（顶层配置） | AXI Slave Frontend、DMA、Scalar Matrix、Vector 和 Complex 各占一槽 |
-| `L1_BYTES` | $2^{20}$ B | L1BUF 总容量，即 1 MiB |
-| `BANKS` | 16 | 固定 SRAM bank 数量 |
-| 本地地址宽度 | 20 bit | 可表示 `0x00000`～`0xfffff` |
-| 一个 word | 8B | 与 64-bit 数据总线一致 |
-| `WORDS` | `L1_BYTES / 8` | 默认 131072 个 word |
-| `ROWS` | `WORDS / BANKS` | 默认每个 bank 8192 行 |
+| `CLIENTS` | 独立模块为 6；基础集成为 7；SoC 为 17 | 宽 DMA 与 PV 展开为额外普通 lane，Matrix 原生宽口另计 |
+| `L1_BYTES` | $2^{21}$ B | 总容量 2 MiB，21-bit byte 地址 |
+| `BANKS` | 独立模块为 4 | 允许 4、8、16、32、64；通用集成为 16，SoC 为 64 |
+| `PANEL_LANES` | 32 | 完整逻辑读面板的 64-bit 槽数，当前只接受 32 |
+| `PANEL_BC_64B_ALIGNED` | 独立模块为 0 | 集成时等于 Matrix 的 W4A8-only 配置；置 1 后检查 B/C 的 64B 对齐，紧凑 A 不受此附加限制 |
+| 普通请求地址 | 21 bit | 末 word、长度和有效 lane 的范围按实际容量检查 |
+| 面板基址 | 21 bit | A、B、C 的 L1 字节基址 |
+| 原生读宽度 | 参数化；SoC 为 4096 bit | 21-bit 基址及 64-bit lane mask，共享有序返回 |
+| 一个 word | 8 B | 与每个 bank 的数据端口及普通请求宽度一致 |
+| `WORDS` | `L1_BYTES / 8` | 2 MiB 时共 262144 word |
+| `ROWS` | `WORDS / BANKS` | 每个 bank 的 word 数 |
 
-`L1_BYTES` 必须是 8 的整数倍，不能超过 20-bit 本地地址可表示的容量；`BANKS` 必须能够整除 word 总数。本设计的固定配置满足：
+配置须满足 `CLIENTS>=1`、`128<=L1_BYTES<=2097152`，且 `L1_BYTES` 能被 `8×BANKS` 整除。固定容量下 bank 越多，每个 bank 深度越小：
 
-$$
-\mathrm{WORDS}=\frac{1048576}{8}=131072,
-\qquad
-\mathrm{ROWS}=\frac{131072}{16}=8192.
-$$
+| bank 数 | 每个 bank 行数 | 每个 bank 容量 | 总容量 |
+| ---: | ---: | ---: | ---: |
+| 4 | 65536 | 512 KiB | 2 MiB |
+| 8 | 32768 | 256 KiB | 2 MiB |
+| 16 | 16384 | 128 KiB | 2 MiB |
+| 32 | 8192 | 64 KiB | 2 MiB |
+| 64 | 4096 | 32 KiB | 2 MiB |
 
-一个 64-bit beat 可容纳的整数元素数量如下：
+每个 bank 的 RAM 内容不带复位，读数据仅在同步读使能后更新，写数据由八个 byte enable 独立控制。该组织允许综合工具推断单份 1R1W 块存储器；控制器中的短请求和返回队列不改变主存储容量。具体 FPGA 的 BRAM 级联数量取决于器件块容量与综合结果，不能只按 bank 数推断面积。
 
-| 数据格式 | 每个元素占用 | 每个 64-bit beat 的元素数 |
+一个 64-bit word 可容纳的数值如下。浮点格式由指令声明，L1BUF 只保存对应位型。
+
+| 数据格式 | 每个元素占用 | 一个 word 的元素数 |
 | --- | ---: | ---: |
-| INT8 | 1B | 8 |
-| INT16 | 2B | 4 |
-| INT32 | 4B | 2 |
+| packed INT4 | 4 bit | 16 |
+| INT8 | 1 B | 8 |
+| INT16 / binary16 位型 | 2 B | 4 |
+| INT32 / binary32 位型 | 4 B | 2 |
 
-INT16 和 INT32 使用小端字节次序。例如，INT16 数值 `16'h1234` 在相邻两个地址中保存为 `8'h34, 8'h12`。
+字节次序为小端，例如 `16'h1234` 保存为低地址 `8'h34`、高地址 `8'h12`。半字节选择属于计算或 DMA 的打包规则，普通 L1BUF 地址仍以字节计；普通请求不支持半字节地址。
 
 ### 10.3 bank 和 row 的选择
 
-设客户端给出的 20-bit 字节地址为 $A$，则：
+对普通请求的字节地址 $A$，定义：
 
 $$
-\mathrm{word\_index}=\left\lfloor\frac{A}{8}\right\rfloor,
+w=\left\lfloor\frac A8\right\rfloor,\qquad
+\mathrm{bank}=w\bmod\mathrm{BANKS},\qquad
+\mathrm{row}=\left\lfloor\frac w{\mathrm{BANKS}}\right\rfloor.
 $$
 
-$$
-\mathrm{bank}=\mathrm{word\_index}\bmod \mathrm{BANKS},
-$$
-
-$$
-\mathrm{row}=\left\lfloor\frac{\mathrm{word\_index}}{\mathrm{BANKS}}\right\rfloor.
-$$
-
-默认 16 bank 配置下，连续 word 先依次落入 bank 0～15，再进入下一行：
+以下用独立模块的四 bank 配置演示地址公式；SoC 的 64 bank 在第 64 个 word 后才进入下一行：
 
 | 字节地址 | word 编号 | bank | row |
 | ---: | ---: | ---: | ---: |
 | `0x00000` | 0 | 0 | 0 |
 | `0x00008` | 1 | 1 | 0 |
 | `0x00010` | 2 | 2 | 0 |
-| `0x00078` | 15 | 15 | 0 |
-| `0x00080` | 16 | 0 | 1 |
-| `0x00088` | 17 | 1 | 1 |
+| `0x00018` | 3 | 3 | 0 |
+| `0x00020` | 4 | 0 | 1 |
+| `0x00028` | 5 | 1 | 1 |
+| `0x00040` | 8 | 0 | 2 |
 
-一个 word 内，第 $j$ 个字节对应 `memory_q[row][8j +: 8]`，其中 $j=0,\ldots,7$。写请求的 `wstrb_i[j]` 为 1 时，只更新地址 $A+j$ 对应的字节；其余字节保持原值。
+word 内第 $j$ 个字节对应数据 bit `[8j +: 8]`。请求地址已按 8 B 对齐，`wstrb[j]=1` 只更新 $A+j$ 对应字节，其余字节保持。无论 strobe 是否为零，都对完整 word 地址范围作检查；写 strobe 不能使原本越界的请求变成合法请求。
+
+对固定字节步长 $s$ 且 $s$ 是 8 的整数倍的连续访问，bank 序列的重复周期为 $\mathrm{BANKS}/\gcd(s/8,\mathrm{BANKS})$。因此仅错开首地址不能保证任意跨行访问始终没有冲突。编译器在决定数据布局时同时考虑步长、对齐、发起相位以及任务寿命，不能只查看首地址低位。
 
 ### 10.4 顶层客户端编号
 
-| 客户端编号 | 来源 | 用途 |
-| ---: | --- | --- |
-| 0 | AXI Slave 前端 | 主控访问片上 Buffer |
-| 1 | DMA Engine | L1BUF 与系统内存之间的数据搬运 |
-| 2 | Scalar Matrix | A、B、旧部分和、bias 和 C |
-| 3 | Integer Vector | 整数逐元素读写 |
-| 4 | Complex Engine | 激活函数、Softmax、Norm 等操作 |
+执行集群的七路基础普通客户端按下表拼接，原生 DMA 与 PV 在其后扩展。两个 Matrix/Vector 普通通道由包装模块内部选择，不能将其固定解释为一个 Scalar 端口和一个 Vector 端口。
 
-Scalar Matrix 与 Vector 分别经过一个深度为 2 的寄存请求 FIFO，独立接入客户端 2、3；每路内部存储通道最多跟踪 2 项已发出未返回请求。单个执行单元的不同操作数仍复用本单元的普通端口。Direct 面板接口不经过这两个 FIFO。
+| 编号 | 来源 | 地址宽度及用途 |
+| ---: | --- | --- |
+| 0 | AXI Slave Frontend | 21-bit 地址；Host L1 窗口访问 |
+| 1 | DMA 主普通端口 | 21 bit；系统存储搬运、本地读取与通用布局操作 |
+| 2 | Matrix/Vector 普通端口 0 | 21 bit；操作数、profile、部分和及结果访问 |
+| 3 | Matrix/Vector 普通端口 1 | 21 bit；与端口 0 独立接受和返回 |
+| 4 | Complex 主普通端口 | 21 bit；输入、参数、统计状态和普通写入 |
+| 5 | DMA 本地复制独立写端口 | 21 bit；方向固定为写，返回只使用 status |
+| 6 | Complex 独立写端口 | 21 bit；流水结果写回，返回只使用 status |
+
+SoC 的 256-bit DMA 读、写各展开四个 64-bit lane，在线 PV 另展开两个 64-bit 读 lane，
+故普通客户端数为 `7+4+4+2=17`。Matrix 原生读使用一个共享端口，不增加六十四份
+普通请求队列。以下容量与时序均须区分基础接口和扩展后的实际参数。
+
+独立写通道使 DMA 本地读取与目的写入、Complex 输入读取与输出写回可以分别排队。它们仍共享 bank 仲裁和每 bank 的一个写口，不是增加物理 RAM 端口。某项写的成功响应到达以前，上层不能认为目的数据已经提交。Direct Matrix 的专用面板接口独立于以上七路，但与它们访问同一组 bank。
 
 ### 10.5 模块级信号
 
-方向以 L1BUF 子系统为参照。
+方向以 L1BUF 模块为参照；打包总线中客户端 $i$ 的地址、数据与状态分别取 `[21i +: 21]`、`[64i +: 64]`、`[3i +: 3]`。表中的“复位无效”表示 valid/占用位复位，数据位不作为清零保证。
 
-| 信号 | 方向 | 位宽 | 作用 |
-| --- | --- | ---: | --- |
-| `clk_i` / `reset_n` | Input | 各 1 | 工作时钟、低有效控制复位 |
-| `req_valid_i` / `req_write_i` | Input | 各 `CLIENTS` | 各客户端请求有效、读写方向 |
-| `req_ready_o` | Output | `CLIENTS` | 对应请求寄存级可接收 |
-| `req_addr_i` | Input | `CLIENTS × 20` | 各客户端字节地址 |
-| `req_wdata_i` / `req_wstrb_i` | Input | `CLIENTS × 64` / `CLIENTS × 8` | 写数据、逐字节写使能 |
-| `rsp_valid_o` / `rsp_ready_i` | Output / Input | 各 `CLIENTS` | 各客户端响应握手 |
-| `rsp_rdata_o` / `rsp_status_o` | Output | `CLIENTS × 64` / `CLIENTS × 3` | 读数据、访问状态；写或错误响应的数据为 0 |
-| `panel_req_valid_i` / `panel_req_ready_o` | Input / Output | 各 1 | 面板请求握手 |
-| `panel_req_write_i` / `panel_req_dtype_i` | Input | 1 / 2 | 面板读写方向、数据格式 |
-| `panel_req_a_base_i` / `panel_req_b_base_i` / `panel_req_c_base_i` | Input | 各 20 | A、B、C 字节基址 |
-| `panel_req_group_i` / `panel_req_pair_i` | Input | 15 / 3 | K 组编号、C 列对编号 |
-| `panel_req_wdata_i` | Input | `16 × 64` | C 的 16 行列对数据 |
-| `panel_rsp_valid_o` / `panel_rsp_ready_i` | Output / Input | 各 1 | 完整面板响应握手 |
-| `panel_rsp_rdata_o` / `panel_rsp_status_o` | Output | `32 × 64` / 3 | 合并后的面板数据、整个请求的状态 |
-| `l1_idle_o` | Output | 1 | 已接受的普通和面板访问均已完成并交付响应 |
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停、错误与复位行为 |
+| --- | --- | ---: | --- | --- | --- |
+| `clk_i` | Input | 1 | bank 与控制逻辑工作时钟 | 上升沿 | 所有普通与面板接口在此时钟域 |
+| `reset_n` | Input | 1 | 低有效控制复位 | 低电平有效 | 清队列有效位、计数与控制；不清 RAM |
+| `req_valid_i` | Input | `CLIENTS` | 各路普通请求有效 | 对应 valid/ready 同时为 1 接收 | 等待时发起方保持全部请求字段 |
+| `req_ready_o` | Output | `CLIENTS` | 对应两项请求队列未满 | 由已寄存的占用决定 | 队列为两项时为 0；不组合借用本拍出队空间 |
+| `req_write_i` | Input | `CLIENTS` | 1 写、0 读 | 对应请求有效 | 队列接收后保持其方向；复位前未接收项由上层处理 |
+| `req_addr_i` | Input | `CLIENTS×21` | 各路字节地址 | 请求握手采样 | 检查 8 B 对齐及容量；不合法项也按序返回 |
+| `req_wdata_i` | Input | `CLIENTS×64` | 写数据 | 写请求有效 | 请求暂停时稳定；读请求忽略 |
+| `req_wstrb_i` | Input | `CLIENTS×8` | 逐字节写使能 | 写请求有效 | 未使能字节不改变；读请求忽略 |
+| `rsp_valid_o` | Output | `CLIENTS` | 普通响应有效 | 响应队列非空 | 等待接收时保持最早响应；复位清有效性 |
+| `rsp_ready_i` | Input | `CLIENTS` | 客户端可接收响应 | 对应 valid/ready 同时为 1 取走 | 不直接组合决定本拍 bank 授权 |
+| `rsp_rdata_o` | Output | `CLIENTS×64` | 读数据 | 对应响应有效 | 写响应或错误响应数据为 0；暂停保持 |
+| `rsp_status_o` | Output | `CLIENTS×3` | 每次访问的内部状态 | 对应响应有效 | 与数据保持同一顺序，错误不访问 RAM |
+| `panel_req_valid_i` | Input | 1 | 一项逻辑面板请求有效 | 与面板 ready 同时为 1 接收 | 发起方在暂停期间保持整项字段 |
+| `panel_req_ready_o` | Output | 1 | 面板请求级可接收或当前项最后一段可执行 | 请求握手 | 不保证该项所有 RAM 访问在本拍完成 |
+| `panel_req_write_i` | Input | 1 | 1 为 C 写；0 为读 | 面板请求有效 | 接收后保存；错误项禁止 RAM 写使能 |
+| `panel_req_b_only_i` | Input | 1 | 跳过 A，仅取 B | 面板读请求有效 | 减少收集段数；不会生成新的 A 数据 |
+| `panel_req_compact_a_i` | Input | 1 | A 基址已由发起方指向当前紧凑组 | A/B 面板读有效 | 置 1 时控制器不额外加 `group×128` |
+| `panel_req_dtype_i` | Input | 2 | B 打包与 C 读模式选择 | 面板请求有效 | INT4 是 packed B 格式，不表示开启 W4A4 计算 |
+| `panel_req_a_base_i` | Input | 21 | A 字节基址 | 含 A 的面板读有效 | 先检查完整 A 范围，错误整项返回 |
+| `panel_req_b_base_i` | Input | 21 | B 字节基址 | B 或 A/B 面板读有效 | 可启用附加 64 B 对齐检查 |
+| `panel_req_c_base_i` | Input | 21 | C 字节基址 | 面板写或 INT32 模式读有效 | 按列对偏移检查 128 B 范围 |
+| `panel_req_group_i` | Input | 15 | 输入面板组号 | 面板请求有效 | 扩展到 23 bit 后计算，避免截断掩盖越界 |
+| `panel_req_pair_i` | Input | 3 | C 列对号 | C 读写有效 | 每个列对在该面板格式中占 128 B |
+| `panel_req_wdata_i` | Input | `16×64` | C 面板写数据 | 面板写有效 | 在请求接收时保存，分段逐 bank 写入 |
+| `panel_rsp_valid_o` | Output | 1 | 完整面板结果有效 | 最后一段返回后 | 直到响应握手保持有效；复位清有效性 |
+| `panel_rsp_ready_i` | Input | 1 | Matrix 可接收面板结果 | 响应握手 | 四 bank 使用独立末级寄存器；其他配置保持 RAM 返回 |
+| `panel_rsp_rdata_o` | Output | `PANEL_LANES×64` | A/C 与 B 的完整逻辑读面板 | 成功读响应有效 | 按 lane 顺序收集；写响应不得作为读面板使用 |
+| `panel_rsp_status_o` | Output | 3 | 整项面板状态 | 面板响应有效 | 任一前置范围检查失败时整项报错 |
+| `l1_idle_o` | Output | 1 | 请求、返回与响应均已排空 | 所有已接收项均退休 | 未握手的外部 valid 由上层另行检查 |
+| `write_pending_o` | Output | `CLIENTS` | 普通请求队列或提交返回级中仍有写 | 已接收写尚未越过返回级 | 不包含已经排队的写完成响应；不是所有写响应已消费的等价信号 |
+| `panel_write_pending_o` | Output | 1 | 面板输入、请求或返回级仍有写 | 包括未握手的有效面板写 | 数据提交相关指示；不替代面板响应完成确认 |
 
-扁平总线的客户端编号按低位到高位排列：地址取 `[20i +: 20]`，数据取 `[64i +: 64]`，strobe 取 `[8i +: 8]`。请求只在 `valid && ready` 的时钟沿被接受；响应也只在对应握手沿被接收。暂停期间有效请求和有效响应的所有字段必须稳定。响应无 tag，同一客户端严格按请求顺序返回；不同客户端之间的先后关系由任务依赖保证。
+普通响应不带 tag，同一客户端严格按请求接收顺序返回；不同客户端没有全局 FIFO 顺序。普通写的 `write_pending_o` 用于防止读路径在写提交前误用旧旁路项，而完整排空使用 `l1_idle_o` 与上层发起状态共同判断。
 
 ### 10.6 bank 仲裁与响应容量
 
-每个 bank 分别保存读轮转指针和写轮转指针，各自从已经寄存且有响应容量的有效请求中选择一个客户端。只有实际执行访问才推进对应指针。非法地址不占用 RAM 端口，但仍占用本客户端的响应容量并按序返回。
+普通客户端的端到端返回额度为八，包含请求队列、bank/返回流水及响应 FIFO。下面的仲裁
+顺序不增加 RAM 物理端口，响应 ready 为零时不能丢弃已接受请求。
 
-| 同拍访问组合 | 处理规则 |
+每个客户端有两个待执行请求槽。接收时同时保存地址、方向、数据、strobe、检查状态与目标 bank 选择。控制器只考察每路队首，队尾不能越过受阻的队首，即使队尾落在空闲 bank。这一顺序使无 tag 响应与写后读行为可确定，但也存在队首阻塞；编译器不能将“两项队列”等同于任意乱序访问。
+
+每个 bank 分别维护读轮转指针与写轮转指针。合法队首具有响应信用时参与对应方向选择；非法队首不争用 bank，而是进入本客户端错误返回流水。轮转指针只随真正执行的普通访问推进。普通访问间的关系如下：
+
+| 同拍访问组合 | 物理服务规则 |
 | --- | --- |
-| 不同 bank | 各 bank 独立执行 |
-| 同 bank 两个读 | 读仲裁器每拍选择一个 |
-| 同 bank 两个写 | 写仲裁器每拍选择一个 |
-| 同 bank 一读一写、不同 row | 同时使用专用读口与写口 |
-| 同 bank 一读一写、相同 row | 串行执行；持续冲突时交替优先读、写 |
+| 不同 bank | 各 bank 独立选择；客户端自身仍最多执行一个队首 |
+| 同 bank 两读 | 本拍只选择一路读 |
+| 同 bank 两写 | 本拍只选择一路写 |
+| 同 bank 一读一写、不同 row | 没有面板保留时，可同时使用两个方向 |
+| 同 bank 一读一写、相同 row | 串行执行；读写冲突优先位交替，避免持续一方独占 |
 
-每个客户端保存一项待执行请求；请求执行的同一周期可接收下一项请求。执行前必须为下一拍的同步返回预留响应 FIFO 空间。容量判断包含已排队响应、正在返回的结果以及本拍即将被消费的旧响应，不能仅检查 FIFO 当前是否满。同步 RAM 的输出在下一时钟沿进入对应客户端的响应 FIFO；响应暂停不占用 bank 输出寄存器，其他客户端可以继续使用该 bank。
+每路普通客户端有八项端到端返回信用，在请求被接受时预约，直到对应响应被消费才释放。
+请求 FIFO、bank 与返回流水、响应 FIFO 共同占用额度；响应数不超过预约数，预约数不超过八。
+同拍已有已登记的响应被接受时允许使用其归还信用，响应 ready 不直接改变同一请求的 valid。
+两项入口队列的请求已包含在预约额度中，不能再相加成十项返回容量。
 
-面板优先使用其当前阶段需要的端口。A 读使用全部 16 个 bank 的读口；B 读使用 INT8 的 8 个或 INT16 的 4 个读口；C 读或写使用全部 16 个同方向端口。普通客户端可以使用其余端口，包括同 bank 不同 row 的反方向端口。面板流持续占用的方向可使普通请求等待；普通客户端轮转公平性不意味着可以抢占面板。
+返回级保存 bank、读写方向和 status，成功读取得相应 RAM 输出，写和错误返回零数据。
+八项寄存响应存储保持先入先出，消费者阻塞时最早项稳定。请求数据与同步返回分级登记，
+不会因为一个客户端停顿而要求所有其他 bank 停顿。复杂的仲裁等待仍须单独统计。
 
-面板 A、B 的地址与打包格式保持固定。A 读结果先暂存，B 读结果随后合并；响应必须使用独立寄存器保持，不能直接引用后续可能被其他请求覆盖的 bank 输出。两阶段读最多每两拍提供一个完整操作数面板。Direct 控制器只有取得有效面板后才能发射对应计算步，面板之间有空拍时必须等待，不得重复计算前一组操作数。
+面板段具有优先权。在默认四 bank 配置下，当前段参与的 bank 同时保留读写两方向，普通请求不能利用该 bank 的反方向口。八或十六 bank 配置则按面板实际方向占用；反方向普通访问若 row 不冲突可以执行。最后一段面板读仍依赖 RAM 输出时，普通读还受到返回保持条件约束。轮转公平性只约束普通候选之间，不提供抢占连续面板段的保证。
 
 ### 10.7 地址检查、状态与复位
 
-请求必须满足 8B 对齐：
+普通请求检查整个 word：
 
 $$
-A[2:0]=0.
+A[2:0]=0,\qquad 0\le A\le\mathrm{L1\_BYTES}-8.
 $$
 
-完整 8B 还必须位于 L1BUF 容量内：
+| 条件 | 内部状态 | RAM 行为 |
+| --- | --- | --- |
+| 对齐且完整 word 在容量内 | `NPU_L1_OK=0` | 按读写方向执行 |
+| 地址未按 8 B 对齐 | `NPU_L1_PROTOCOL_ERROR=3` | 不访问 RAM |
+| 完整 word 越界 | `NPU_L1_ADDR_FAULT=4` | 不访问 RAM |
 
-$$
-A\le \mathrm{L1\_BYTES}-8.
-$$
+未对齐优先于越界。保留的 ECC 状态编码不表示当前 L1BUF 具有 ECC 校验。普通请求接收时已完成状态分类，错误与先前成功响应保持顺序。21-bit 地址覆盖 2 MiB，末端加法用额外进位位检查；不能把最高地址 bit 当作错误位而拒绝全部高半区，也不能截掉进位后回绕。
 
-检查结果如下：
+面板先以 23-bit 中间地址检查全部范围，然后才进入 bank 分段访问。地址正确以前不进行任何部分写入。该检查只保证“接纳时非法的项没有部分访问”，不表示复位可以回滚已经执行的合法面板写；复位期间 RAM 内容保持，软件不能使用复位清除旧数据。
 
-| 条件 | `rsp_status` | SRAM 是否被访问 |
-| --- | ---: | --- |
-| 地址正确 | `NPU_L1_OK = 0` | 是 |
-| 地址不是 8B 对齐 | `NPU_L1_PROTOCOL_ERROR = 3` | 否 |
-| 地址超过允许范围 | `NPU_L1_ADDR_FAULT = 4` | 否 |
-
-公共状态定义保留 ECC 编码 1 和 2，但 L1BUF 不实现 ECC。若地址同时越界且未对齐，返回协议错误。面板在首次访问前检查全部有效 lane；任一 lane 错误时不得部分写入。保留的数据格式编码返回协议错误。
-
-复位只清请求、返回流水、响应队列、仲裁指针和面板控制状态，不清 SRAM 内容。复位后的数据必须先写后读。当普通请求寄存级、同步返回流水、所有响应 FIFO、面板请求级、面板返回级与面板响应槽均为空时，`l1_idle_o=1`。未握手的请求仍由发起者持有。
+复位清请求占用、头尾指针、响应信用、返回有效、响应计数、轮转状态和面板有效状态。普通写数据等载荷寄存器及 RAM 不要求清零，只有相应 valid 有效时才允许解释其内容。`l1_idle_o` 要求普通请求队列、同步返回级、各路响应队列、面板请求级、面板捕获级及最终响应均为空。外部尚未握手的请求不在该条件中，上层执行集群必须结合自身 valid 和活动记录判断受控复位是否安全。
 
 ### 10.8 读功能时序
 
 ![L1BUF 普通端口读时序](./_assets/npu_l1_read_timing.svg)
 
-下表表示没有 bank 冲突和响应容量等待时的一次普通读取。
+无 bank 冲突、没有面板保留且响应信用充足时，一次普通读经历以下时钟沿：
 
 | 时钟沿 | 动作 |
 | --- | --- |
-| T1 | 请求握手并进入本客户端请求寄存级 |
-| T2 | bank 读仲裁获选，同步 RAM 锁存读地址并更新输出；返回流水保存 bank 和状态 |
-| T3 | 返回流水把 RAM 结果写入本客户端响应 FIFO，随后 `rsp_valid=1` |
-| T4 或以后 | 客户端握手取走响应；暂停期间响应数据、状态保持 |
+| T1 | 请求握手，写入本客户端请求队列；该沿不旁路执行新请求 |
+| T2 | 读仲裁授权队首；RAM 同步读取并更新输出，同时记录 bank 与状态 |
+| T3 | 返回级将 RAM 数据与 status 插入响应存储，更新响应计数 |
+| T4 或以后 | 客户端在 `rsp_valid && rsp_ready` 的时钟沿消费响应 |
 
-等待 bank 或响应容量只延迟 T2，不能改变请求内容、顺序和结果。多个客户端可以在相同 T2 访问不同 bank；本客户端也可在 T2 接受下一项请求。
+若请求 T2 执行时原队列只有一项，仍可同时在空槽接收下一项；若请求队列在本拍开始时已满，则本拍不接纳第三项，即使队首将执行。连续请求可在队列和信用允许时每拍执行一个，不需要等待前一项已经被客户端消费。单个客户端仍只有每拍一个 word 的顺序服务能力。
+
+bank 冲突、队首阻塞和信用耗尽会延迟服务，响应暂停会延迟消费。T0～T4 表示逻辑步骤，不等于五个连续物理时钟；当前普通读配置至少五拍，另计排队和仲裁。不同客户端在不同 bank 上获选时，共用相同 T2/T3 时间，但读写同一地址的先后必须另由任务事件或写提交追踪保证。
 
 ### 10.9 写功能时序
 
@@ -2464,60 +3003,130 @@ $$
 
 | 时钟沿 | 动作 |
 | --- | --- |
-| T1 | 写请求进入本客户端请求寄存级 |
-| T2 | bank 写仲裁获选，按 strobe 更新字节，返回流水保存完成状态 |
-| T3 | 成功状态进入响应 FIFO，写响应数据为 0 |
-| T4 或以后 | 客户端消费写完成响应 |
+| T1 | 保存地址、写数据、strobe 与检查状态 |
+| T2 | 写仲裁授权；按 strobe 修改 bank 字节，并记录写完成状态 |
+| T3 | 写成功或错误状态进入响应存储，响应数据为零 |
+| T4 或以后 | 写请求方消费完成响应 |
 
-错误请求采用相同返回流水，但不使能 RAM。执行单元必须以写响应作为完成依据；仅接受写请求不代表写数据已经提交。
+写请求接收只说明队列拥有该项，不能作为目的数据已更新的依据。写 RAM 提交发生于 T2，写完成响应随后可见。依赖该数据的其他客户端若没有写提交追踪，只能等待任务完成或明确事件后再读。未被 strobe 选中的字节保持原值；零 strobe 仍形成有序的成功写响应，不修改 RAM。
+
+普通客户端之间的一读一写访问相同 bank 不同行可并行；相同行则轮流执行。这个规则避免依赖器件未定义的 RAM 同行读写输出，但它不提供跨客户端原子读改写，也不处理两个任务对同一张量的算法竞争。访问别名必须在编译器的生命周期与事件依赖中消除。
 
 ### 10.10 执行单元与编译器约束
 
-编译器根据 `bank=(address/8) mod 16` 在合法对齐地址中选择缓冲基址，使可能并行读取的不同执行单元尽量错开起始 bank。64B 对齐缓冲可选择起始 bank 0 或 8；256B 对齐缓冲的起始 bank 固定为 0。不得为避免冲突破坏指令地址单位、Matrix-B 排布、生命周期或任务依赖。该策略降低冲突概率，不保证带任意偏移和暂停的运行轨迹完全无冲突。
+编译器使用实际 bank 数计算 `bank=(address/8) mod BANKS`。在四 bank 的兼容示例中，32 B、64 B、128 B 或 256 B 对齐的基址都从 bank 0 开始；不能沿用十六 bank 配置中“64 B 对齐还可选择起始 bank 8”的策略。需要错开普通操作数时，只能在指令允许的地址单位和布局范围内选取偏移，并评估后续访问步长；若格式强制更粗对齐，应优先使用内部预取、不同周期服务和寿命分离。
 
-Scalar 写与 Vector 读存在同地址依赖时，内部存储通道必须检查请求保持、请求 FIFO 和等待响应的写元数据；在写完成确认之前不得从 L1 或旁路缓存返回旧值。Host、DMA、Complex 的外部写入，以及 Direct C 写入，必须使可能过期的旁路项失效。多个外部写地址同拍出现时允许保守清空旁路缓存，同时取消未完成写响应对旧缓存项的填充资格。
+A/B 指向同一 bank 时不能保证同拍从 L1 取出两个 word；计算阵列通过配对输入队列与面板收集将存储等待和计算步分开。该缓冲能消除已经备齐数据后的握手扰动，却不能使长期供给不足的 bank 获得额外带宽。面板响应载荷、bank 每拍 word 数和物理 PE 的计算步是三个不同统计量，利用率必须分别测量。
+
+Host、DMA、Complex、Direct 结果及 Matrix/Vector 普通写都可能改变共享区域。旁路缓存应使用有效写地址及提交状态使旧条目失效，不能只检查本引擎发出的写。独立写端口可以降低输入和输出互相阻塞，但没有绕过同一 bank 的写仲裁。两个引擎重叠执行时，编译器必须同时满足读后写、写后读、写后写依赖与缓冲复用时点，不能只依据“两个执行单元均空闲”安排并发。
+
+### 10.11 面板地址、收集段数与暂停
+
+令 $g$ 为 `panel_req_group_i`，$p$ 为 `panel_req_pair_i`，则面板起始字节地址为：
+
+$$
+A_g=A_0+(\mathrm{compact\_a}?0:128g),\qquad C_p=C_0+128p,
+$$
+
+$$
+B_g=B_0+g\times
+\begin{cases}
+128,&\mathrm{INT4}\text{ packed B},\\
+64,&\mathrm{INT8}\text{ B},\\
+32,&\mathrm{INT16}\text{ B}.
+\end{cases}
+$$
+
+A 或 C 一次收集 16 个 word；B 分别收集 16、8、4 个 word，放在完整读响应的 lane 16～31 的相应位置，其余非活动 B 槽为零。`dtype=INT32` 的面板读用于 C 结果读取，此时不再读取 A/B。写请求同样使用 C 地址和 1024-bit 写载荷。`compact_a=1` 表示发起方已给出当前 A 组位置，并不由 L1BUF 自动展开紧凑张量维度。
+
+下表只计算一项无暂停请求实际需要的 RAM 服务段数，不含请求登记、同步返回与最终握手延迟。
+
+| 面板操作 | 四 bank | 八 bank | 十六 bank |
+| --- | ---: | ---: | ---: |
+| A+B，B 为 INT4 | 8 | 4 | 2 |
+| A+B，B 为 INT8 | 6 | 3 | 2 |
+| A+B，B 为 INT16 | 5 | 3 | 2 |
+| 仅 B，INT4 | 4 | 2 | 1 |
+| 仅 B，INT8 | 2 | 1 | 1 |
+| 仅 B，INT16 | 1 | 1 | 1 |
+| C 读或写 | 4 | 2 | 1 |
+
+四 bank 的中间收集级可以在上一段数据被保存的同时推进下一段，末段进入独立 2048-bit 响应寄存器。末级有效时不能被新结果覆盖；若旧响应本拍刚被取走，新末段仍要按已寄存的空位条件等待。八或十六 bank 采用保持 RAM 返回的组织，捕获有效期间暂停新的相应段，因此实际段间隔可能大于一拍。表中的段数不是全部配置都能达到的“每项面板周期数”。
+
+当当前段完成但整项面板尚未结束时，控制器把数据旋转回逻辑 lane 顺序并保留已收集部分。最后一段和状态同时形成完整响应。面板响应受阻时，已经收集的 A/B/C 不能被随后请求或普通 RAM 读覆盖；相关 bank 读授权按返回保持条件停止。面板写完成响应只代表该项所有分段写均已执行，不能用它推断后续另一客户端请求也已完成。
 
 ---
+
+### 10.12 原生连续宽读端口
+
+`npu_l1_bank_read_port` 在 SoC 中使用 4096-bit 返回、64-bit word mask 和 21-bit byte 基址。
+接口字段如下，均按 ready/valid 接受，未接受时保持：
+
+| 字段 | 方向 | SoC 位宽 | 定义 |
+| --- | --- | ---: | --- |
+| `matrix_read_valid/ready` | 请求 | 各 1 | 整份连续读请求的接受条件 |
+| `matrix_read_addr` | 请求 | 21 | 至少 8 B 对齐的第一个 word 地址 |
+| `matrix_read_mask` | 请求 | 64 | 各连续 word 是否读取；无效 lane 不访问 SRAM |
+| `matrix_read_rsp_valid/ready` | 返回 | 各 1 | 整份数据与状态按序返回 |
+| `matrix_read_rsp_data` | 返回 | 4096 | 按逻辑连续 word 顺序排列，无效 lane 为零 |
+| `matrix_read_rsp_status` | 返回 | 3 | 任一有效 lane 越界则整份失败，不产生部分成功 |
+
+给定起始 bank $b_0=(a/8)\bmod B$，物理 bank $b$ 使用
+$\lfloor(a/8)/B\rfloor+[b<b_0]$ 行。mask 循环移动到物理 bank 顺序后预约相应读口，
+返回经两段旋转恢复逻辑顺序。地址、mask、状态与标签穿过相同寄存阶段，不能只延迟 valid。
+
+入口两项 FIFO 与八项返回信用分别管理未发射、已发射请求。RAM、旋转流水及返回 FIFO
+都占用后者，消费者接受返回才释放信用；允许使用同拍真正归还的信用。错误也按序返回。
+全零 mask 不读 SRAM，非对齐地址仍报错；尾部无效 word 不用于扩大访问范围。
+
+原生宽读与面板/普通口共享 bank。全 mask 时普通读等待，普通不同行写仍可前进；有窄读
+竞争时采用有限次连续宽读后的让拍，稳定无竞争时不人为插空拍。64 bank 的理想读带宽
+为 512 byte/拍，即 200 MHz 下 102.4 GB/s；这不是模型已经持续获得的带宽。
+
+详细互连与存储成本见 [L1 单级多 bank 宽读设计](L1单级多bank低成本宽读设计.md)。
 
 ## 11. Matrix-Vector Engine：Matrix 子系统
 
 ### 11.1 执行结构
 
-![Matrix-Vector Engine 子模块连接](./_assets/npu_matrix_vector_submodules.svg)
+![Matrix-Vector兼容控制与共享PE连接示意](./_assets/npu_matrix_vector_submodules.svg)
 
-Matrix 和 Integer Vector 在物理结构中属于 矩阵向量执行单元。矩阵任务控制器保存一条 Matrix 任务，并用 `active_path_q` 选择 Direct Matrix Array 或 Scalar 路径。因此，Matrix 端口仅在该任务完成后再次给出 `matrix_task_ready_o=1`；TaskScheduler 可以保存后续任务，但不能让 Direct 与 Scalar 两条 Matrix 指令同时执行。
+图中小阵列的 phase 组织是兼容实现；SoC 的 128 PE 并行入口、部分和旁路及组缩放按
+本章接口和第 11.2.5 节定义，不能用图内旧物理数量覆盖实际配置。
+
+Matrix 和 Integer Vector 由 `npu_matrix_vector_engine` 统一包装，Matrix Direct、Matrix Scalar 与 Vector MUL/FMA 共享 `npu_reconfigurable_matrix_vector_array` 中的同一组 PE。Matrix 引擎一次只接收一条 Matrix 任务，并由 `active_path_q` 选择 Direct、Scalar 或 group-requant 路径；Vector 的轻量 ALU 有独立执行通路，Vector 乘法请求则通过 `shared_pe_req_*` 注入 Matrix 引擎。PE 正由 Direct/Scalar Matrix 占用时，共享 Vector 乘法入口等待，不能把 Vector 任务并发接收等同于乘法阵列并行执行。
 
 执行路径的分工如下：
 
-- 专用 `DIRECT_GEMM` 进入直接矩阵控制通路。该操作接受 W4A4、INT8 或 INT16 同类型输入，也接受 A=INT8/B=INT4 的 W4A8 与 A=INT8/B=Q6 的 W6A8；profile 0 写 INT32，非零 profile 启用 Matrix 内建仿射重量化，M/N 分别为 1 到 16；W4A4 K 为 1 到 511，W4A8 K 为 1 到 4864，W6A8 K 为 1 到 2048，INT8/INT16 RTL K 为 1 到 16384。W6A8 固定用于 M=1 分块部分和。它可按 `compact_a` 选择紧凑或兼容 A 面板，并按 `accumulate_c` 选择从零开始或读入旧 C 后续算，不带 bias。该路径使用 4 个可重构物理 PE；每个 PE 含 16 个 4×4 基础乘法器，W4A4、W4A8、W6A8、同类型 INT8/INT16 每拍分别完成 16/8/4/4/1 个乘积，并显式饱和为 INT32 后交给可选 Matrix epilogue。
+- `DIRECT_GEMM` 进入直接矩阵控制通路，接受 W4A8（A=INT8、B=packed INT4）、W6A8（A=INT8、B=Q6）、同类型 INT8 和同类型 INT16。INT4×INT4（W4A4）不是有效执行模式；INT4 只作为 W4A8 的权重存储格式。M/N 范围、K 上限、紧凑 A、分块和累积条件由 inline/descriptor 几何检查统一判定，W4A8 的 K 范围为 256～4864 且按 128 对齐，W6A8 受其 M=1 专用约束。Direct 不处理 bias；可以从零开始或读入已有 C/partial sum，并由 Matrix epilogue 执行配置的量化输出。SoC 阵列为 128 PE、每 PE 八个共享 4×8 叶：W4A8/W8A8/W16A16 峰值分别为 1024/512/128 MAC/拍，掩码和兼容模式可能只使用部分 PE。通用模式继续提供 48-bit 累加上下文；W4A8 专用综合配置可用更窄的内部累加状态，外部 C/结果 ABI 不因此改变。
 - 公开 `GEMM`、`BMM`、`GEMM_ZERO`、`GEMM_ACCUM`、`GEMM_ZERO_LOCAL` 与 `GEMM_ACCUM_HOLD` 进入 标量矩阵通路。Scalar 逐个输出元素推进，支持局部部分和、旧 C、bias、整数重缩放、ReLU 和多种输出格式。
-- Vector 的 ADD、SUB、MAX、MIN、比较、选择和 ReLU 使用轻量整数数据通路。Vector 的 MUL/FMA 进入独立 Vector Multiply Unit；Scalar Matrix 的乘法请求转换为共享 Matrix PE 阵列的单点 `array_uop`，与 Direct 任务互斥使用阵列。
+- Vector 的 ADD、SUB、MAX、MIN、比较、选择和 ReLU 使用轻量整数数据通路。Vector 的 MUL/FMA 不再有独立乘法阵列，而是将 packed 操作数转成共享 PE 请求；Scalar Matrix 也把单点乘法送入同一 PE 阵列。Direct Matrix、Scalar Matrix 和 Vector MUL/FMA 在这组乘法 PE 上互斥发射。
 
 
 
 | 正式模块 | 职责 |
 | --- | --- |
-| 矩阵向量执行单元| Matrix、Vector、共享 Matrix PE 阵列、Vector Multiply Unit、内部旁路和外部 L1 端口的顶层连接 |
-| 矩阵任务控制器| 保存一条当前 Matrix 任务，在 Direct Matrix Array 与 Scalar 之间选择执行路径 |
+| `npu_matrix_vector_engine` | Matrix/Vector 任务接口、共享 PE 请求与响应、普通 L1 和 Direct 面板接口、内部旁路 |
+| `npu_matrix_engine` | 保存一条 Matrix 任务，选择 Direct、Scalar、group-requant 或拒绝路径；仲裁 Vector 的共享 PE 请求 |
 | 直接矩阵阵列通路| 直接阵列的控制器、操作数缓存、PE 阵列和结果写回接口 |
 | 直接矩阵阵列控制器| 已检查描述符的 A/B/C 地址流、A/B 装载、K 步发射和 C 写回 |
-| 直接矩阵阵列数据通路 | A/B 面板寄存器、16×16 PE 阵列和 INT32 饱和格式化 |
-| 共享矩阵 PE 阵列 | 4 个物理 PE、16 个逻辑结果 lane；Direct 以四个物理相位更新逻辑输出，Scalar `array_uop` 只启用一个逻辑位置 |
+| `npu_matrix_direct_array_datapath` | A/B 根操作数缓冲、16 个逻辑累加上下文、兼容 4/8/16 PE 分相或 128 PE 并行入口及结果格式化 |
+| `npu_reconfigurable_matrix_vector_array` | 4/8/16 PE 兼容组织或 128 PE 共用 bank；A/B 弹性缓冲、plane/列掩码与 context |
 | 标量矩阵通路| 通用 Matrix 控制器和局部部分和控制 |
 | 标量矩阵数据通路 | 标量 signed64 累加、局部部分和 RAM、整数重缩放和写数据格式化 |
 | Matrix `array_uop` 桥接 | 把 Scalar 单点操作数映射到共享 Matrix PE 的 `(row0,col0)` 并返回 signed32 乘积 |
-| Vector Multiply Unit | Vector MUL/FMA 的 beat 内分组位置、packed INT4/INT8/INT16 有符号乘法、逐元素结果与计数器 |
+| `npu_vector_engine` / `npu_vector_datapath` | Vector 控制与轻量整数 ALU；乘法类操作转入共享 Matrix PE 接口 |
 | 整数向量通路| Vector 控制器及其整数数据通路 |
 | 内部存储通路 | Matrix、Vector 请求选择、L1 返回分发、写后旁路和写入风险处理 |
-| L1 请求队列 | 两项、93-bit、非直通的 L1 请求 FIFO |
+| L1 请求队列 | 两项、94-bit、非直通的 L1 请求 FIFO |
 
 矩阵任务控制器检查操作码和 Direct Matrix Array 的 shape、数据格式及限制条件后，只向已选的一个子模块给出 `task_valid`。它保存原始 `command_id`，并在对应子模块与上游完成握手时返回该编号。Direct 分支的实际模块为 直接矩阵阵列通路；公开 Matrix 指令不经 Direct 分支。
 
-Matrix PE 不使用 Vector Multiply Unit。W4A4 让 16 个 4×4 叶乘法器独立形成乘积并写入四条 signed16 K 累加 lane；W4A8 用两个叶乘法器组合一个 8×4 乘积，每拍形成 8 个乘积并复用两条 signed32 累加 lane；W6A8 把 signed Q6 权重分为 unsigned low4 与 signed high2，复用四个叶乘法器组合一组 8×6 乘积，每拍形成 4 个乘积并沿用 INT8 的两条 signed32 累加 lane；同类型 INT8 时形成四个 8×8 乘积并分为两个 signed32 分组；INT16 时形成一个 16×16 乘积和一个 signed64 分组。完成全部 K 步后，分组先归一化求和，再加入独立的 signed48 旧 C seed 并饱和为 INT32。W4A4 的 K≤511 合同保护 signed16 lane；更大 K 由编译器分段并使用 `accumulate_c`。W4A8 在 K=4864 时的最坏绝对和为 4,980,736，signed32 安全；INT16 的内部 K 累加为 signed64，但当前归一化及阵列输出接口仍为 signed48，超出 signed48 的合同需在后续接口扩展或 Matrix 末端直接重量化中解决。Direct 控制器在最后一个 K 步之后进入排空和输出准备状态，再读取结果并写回 C。
+每个物理 PE 内有 8 个共用的 4-bit×8-bit 乘法单元。W4A8 将 8 个单元组织为 8 个独立 INT8×INT4 乘积；同类型 INT8/W6A8 用两个叶单元组成一个完整权重乘积，每 PE 完成四个独立 MAC；INT16 把 8 个叶乘积拼成一个 16×16 乘积，因此每 PE 每周期执行一个 INT16 MAC。INT4×INT4 不进入 PE 运算路径。各乘法模式通过同一输入根总线、乘积寄存级和累加输出组织复用；兼容小阵列保存分相上下文；128 PE 的 plane 0 有十六个 context，其余 plane 各有四个并行 context。Direct 数据路径将有效 phase 写入对应逻辑 lane，结果读取后按当前 dtype 合并、符号扩展并应用所选输出量化。W4A8 专用配置将单个逻辑累加状态压缩到 33 bit、把旧 INT32 seed 并入状态；通用配置保留 48-bit 结果约定。不可把 PE 物理周期、16 个逻辑结果 lane 或 L1 面板 beat 数混称为相同吞吐量。
 
-Scalar Matrix 控制器用 `array_uop` 接口复用上述 Matrix PE，只有阵列未运行 Direct 任务时才能发射。Vector Multiply Unit 含一个独立的 packed 有符号乘法组，因此 Matrix `array_uop` 与 Vector 乘法请求可同拍被接收。Direct 与 Scalar Matrix 不会同时占用阵列。
+Scalar Matrix 控制器用 `array_uop` 接口复用上述 Matrix PE，只有阵列未运行 Direct/group-requant 任务时才能发射。Vector 的 MUL/FMA 也经 `shared_pe_req_*` 使用这组 PE；Matrix Scalar 与 Vector 乘法可以在各自请求侧排队，但同一拍只有被共享阵列 ready 接收的一路能够发射。两类操作都不存在独立于 Matrix PE 的 Vector 乘法硬件。
 
-Scalar 和 Vector 的 L1 请求进入 内部存储通路，再经 L1 请求队列 交给 L1BUF。FIFO 深度为 2，保存 write、20-bit 地址、64-bit 写数据和 8-bit strobe；它不是直通结构。L1 返回按请求接收次序回到内部存储通道，再由来源 FIFO 送给 Scalar 或 Vector。Direct Matrix 通路直接使用 L1BUF 的 32-lane 面板读接口和 16-word 列对写接口，不经过该 FIFO 或来源 FIFO。
+Scalar 和 Vector 的 L1 请求进入 内部存储通路，再经 L1 请求队列 交给 L1BUF。FIFO 深度为 2，保存 write、21-bit 地址、64-bit 写数据和 8-bit strobe；它不是直通结构。L1 返回按请求接收次序回到内部存储通道，再由来源 FIFO 送给 Scalar 或 Vector。兼容 Direct 使用面板接口；128 PE 路径还可使用原生宽读和私有结果旁路，均不经过 Scalar/Vector 的普通来源 FIFO。
 
 Scalar 的 `batch_q`、`row_q`、`col_q`、`k_q` 逐个输出元素推进。`MATRIX_MT=8`、`MATRIX_KT=16`、`MATRIX_NT=8` 只用于检查末尾 tile 和确定 B 的存储排列，不代表 Scalar 在一个时钟周期计算 8×8 个结果。Scalar 在 `ST_MAC_MUL` 发出一个逐元素请求，收到 signed32 乘积后把它符号扩展并加入 signed64 累加值。
 
@@ -2568,7 +3177,7 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 | --- | ---: | --- |
 | `RESPONSE_TAG_DEPTH` | 2 | Matrix/Vector 到外部 L1 客户端端口的响应目标 FIFO 深度 |
 | `BYPASS_ENTRIES` | 2 | Matrix 到 Vector 内部旁路缓存项数 |
-| `PE_ISSUE_INTERVAL` | 1 | Matrix `array_uop` 和 Vector Multiply Unit 各自两次可接收请求之间的最小周期距离 |
+| `PE_ISSUE_INTERVAL` | 1 | 兼容性参数；当前顶层不使用该参数限制阵列发射间隔，Matrix 与 Vector MUL/FMA 的接收由共享阵列 ready/valid 和 busy 状态决定 |
 | L1 请求 FIFO 深度 | 2 | 本设计的固定值；该 FIFO 不增加响应存储 |
 
 | 信号 | 方向 | 位宽 | 作用 |
@@ -2599,7 +3208,7 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 | `l1_req_valid_o` | Output | 1 | 单 beat L1 请求有效 |
 | `l1_req_ready_i` | Input | 1 | L1BUF 接受请求 |
 | `l1_req_write_o` | Output | 1 | 1 为写，0 为读；该端口承载 Matrix 与 Vector 请求 |
-| `l1_req_addr_o` | Output | 20 | 8B 对齐的 L1 字节地址 |
+| `l1_req_addr_o` | Output | 21 | 8B 对齐的 L1 字节地址 |
 | `l1_req_wdata_o` | Output | 64 | Matrix 或 Vector 写数据 |
 | `l1_req_wstrb_o` | Output | 8 | 逐字节写使能 |
 | `l1_rsp_valid_i` | Input | 1 | L1 响应有效 |
@@ -2627,36 +3236,37 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 | `vector_l1_count_o` | Output | 32 | Vector 请求实际送往 L1BUF 的次数 |
 | `l1_outstanding_o` | Output | 4 | 已由内部存储通道送入请求 FIFO、但响应尚未完成的请求数，范围 0～8 |
 | `bypass_occupancy_o` | Output | 2 | 2 项旁路缓存中当前有效项数，范围 0～2 |
-| `matrix_pe_grant_count_o` | Output | 32 | Scalar Matrix `array_uop` 被共享 Matrix PE 阵列接收的次数；Direct K 步不计入该兼容计数 |
-| `vector_pe_grant_count_o` | Output | 32 | Vector 请求被 Vector Multiply Unit 接收的次数 |
-| `matrix_pe_wait_cycle_count_o` | Output | 32 | Scalar Matrix 请求等待共享阵列 `array_uop` ready 或返回的周期数；Direct K 步不计入 |
-| `vector_pe_wait_cycle_count_o` | Output | 32 | Vector 请求等待其独立乘法单元发射间隔或返回通路的周期数 |
-| `pe_conflict_cycle_count_o` | Output | 32 | 兼容计数器，固定为 0；Matrix PE 与 Vector Multiply Unit 不共享乘法发射口 |
-| `pe_idle_cycle_count_o` | Output | 32 | 共享 Matrix 阵列未接收 Scalar `array_uop` 且 Vector Multiply Unit 未接收新请求的周期数 |
+| `matrix_pe_grant_count_o` | Output | 32 | Direct、分组缩放或 Scalar Matrix 发射共享阵列 `array_uop` 的周期数 |
+| `vector_pe_grant_count_o` | Output | 32 | Vector 请求经共享 PE ready/valid 握手被阵列接收的次数 |
+| `matrix_pe_wait_cycle_count_o` | Output | 32 | 兼容计数器；当前只在复位时清零，RTL 未实现等待周期递增 |
+| `vector_pe_wait_cycle_count_o` | Output | 32 | Vector 乘法请求有效但共享 PE 接口未 ready 的周期数；不区分阵列忙、任务优先或内部发射条件 |
+| `pe_conflict_cycle_count_o` | Output | 32 | 兼容计数器，RTL 固定为 0；不能用于估计 Matrix/Vector 共享 PE 冲突 |
+| `pe_idle_cycle_count_o` | Output | 32 | 本周期未计入 Matrix PE issue 且未接受 Vector PE 请求的周期数；Direct K 步计为活动，仍不是每个物理 PE 的逐拍利用率 |
 | `protocol_error_o` | Output | 1 | L1 返回次序或内部旁路状态错误 |
 
 当 `matrix_task_valid_i && matrix_task_ready_o` 为 1 时，矩阵任务控制器在同一时钟沿锁存操作码、任务编号和 2048-bit Task Context。该单元只保留一项正在执行的 Matrix 任务，因此 `matrix_task_ready_o` 仅在空闲状态为 1。Inline Decode 已在任务进入调度器前完成描述符、地址和数据格式检查；锁存后的 `PATH_CLASSIFY` 依据已检查的操作码选择路径：`DIRECT_GEMM` 进入 Direct Array，其余已支持的 Matrix 指令进入 Scalar Matrix。解码或发射检查失败时，任务不访问 L1，并直接返回错误完成信息。
 
 `reset_n=0` 时，当前任务状态、完成保持寄存器、Matrix `array_uop`/Vector 乘法流水有效位、L1 请求 FIFO 计数和旁路缓存有效位均清零。L1 RAM 本身的内容不要求清零，但复位后不存在可引用的 Matrix 局部部分和状态。复位期间 L1 请求 valid 和 done valid 均为 0。
 
+
 #### 11.2.1 Matrix 路径选择与完成时序
 
 | 任务类别 | 选择的执行部分 | 说明 |
 | --- | --- | --- |
-| `DIRECT_GEMM`，W4A4、同类型 INT8/INT16、W4A8 或 W6A8 输入，INT32 或 Matrix profile 量化输出 | Direct Array | 由 4 个可重构物理 PE 分四相位覆盖逻辑阵列；W4A4、W4A8、W6A8、同类型 INT8/INT16 每步处理 16/8/4/4/1 个 K 元素；编译器默认使用紧凑 A；W4A4/W4A8/W6A8 K 分别不超过 511/4864/2048；W6A8 固定 M=1 并按 16-K 输出部分和；非零 profile 使用 Matrix epilogue |
+| `DIRECT_GEMM`，同类型 INT8/INT16、W4A8 或 W6A8 输入，INT32 或 Matrix profile 量化输出 | Direct Array | 4/8/16 PE 配置按 phase 执行，128 PE 由统一 bank 执行多行或 split-K；W4A8、W6A8、INT8、INT16 每步分别消费 8/4/4/1 个 K 元素；编译器默认使用紧凑 A；W4A8/W6A8 K 分别不超过 4864/2048；W6A8 固定 M=1 并按 16-K 输出部分和；非零 profile 使用 Matrix epilogue。W4A4 不在有效模式内 |
 | `GEMM`、`BMM` 以及带 bias、部分和或整数后处理的 Matrix 指令 | Scalar Matrix | 通过共享阵列的单点 `array_uop` 逐元素计算并写回；当前只接受 INT8/INT16 |
 | `GEMM_ZERO`、`GEMM_ACCUM`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | Scalar Matrix | 使用 Scalar Matrix 的部分和与写回流程 |
 | 描述符、地址或数据格式检查失败 | 不启动计算 | `matrix_done_valid_o` 返回对应错误状态 |
 
-在 `PATH_DIRECT` 或 `PATH_SCALAR` 中，任务仅将选定执行部分的 L1 接口和 done 信息转发到模块输出。Direct Array 使用面板接口；Scalar 使用普通 64-bit 接口。done valid 保持到 `matrix_done_ready_i=1`；握手完成后清除当前任务并回到空闲状态。Direct 与 Scalar 控制通路互斥使用共享 Matrix PE；Vector 乘法由独立单元处理。
+在 `PATH_DIRECT` 或 `PATH_SCALAR` 中，任务仅将选定执行部分的 L1 接口和 done 信息转发到模块输出。Direct Array 使用面板接口；Scalar 使用普通 64-bit 接口。done valid 保持到 `matrix_done_ready_i=1`；握手完成后清除当前任务并回到空闲状态。Direct 与 Scalar 控制通路互斥使用共享 Matrix PE；Vector MUL/FMA 也由同一阵列执行，并由阵列入口仲裁。
 
-#### 11.2.2 共享 Matrix PE 阵列与独立 Vector 乘法单元
+#### 11.2.2 Matrix 与 Vector 共享 PE 阵列
 
-共享 Matrix 阵列保留 16-lane 逻辑接口，由 4 个物理 PE 分四相位执行。每个物理 PE 有 16 个 4×4 基础乘法器；W4A4 直接使用 16 个叶乘法器，W4A8、W6A8、INT8、INT16 分别把它们组织为 8 个 8×4、4 个 8×6、4 个 8×8 或 1 个 16×16 乘积。W4A4、W4A8/W6A8/INT8、INT16 分别复用四条 signed16、两条 signed32、一条 signed64 累加 lane；输出时归一化并加入独立的 signed48 C seed。完成全部 K 步后，结果格式化单元显式饱和到 INT32。M=1 量化输出把 16 列一次映射到已有 32-lane epilogue；非量化 INT32 紧凑 C 按 64-bit L1 接口写八个 beat。Scalar 控制路径以行列掩码 `16'h0001` 发出单点 `array_uop`，从相同阵列取回 `(row0,col0)` 的结果。
+共享阵列保留兼容十六列接口，SoC 配置使用八 plane、每 plane 十六列的统一 PE bank。每个物理 PE 复用 8 个 4×8 乘法叶；W4A8 将其组织为 8 个 INT8×INT4 乘积，W6A8/同类型 INT8 以叶组合实现 4 个完整乘积，INT16 组合全部叶实现 1 个完整乘积。每 PE 每物理周期分别完成 8、4、4、1 个 W4A8、W6A8、INT8、INT16 MAC；实际阵列总量按有效 PE 数计算；W4A4 不受支持。累加上下文和 C seed 的宽度按当前配置及数据类型定义，不能套用已删除的四条 signed16/两条 signed32 子累加通路模型。M=1 量化输出使用 Matrix epilogue；非量化 INT32 紧凑 C 通过 64-bit L1 接口写回。Scalar 控制路径以行列掩码 `16'h0001` 发出单点 `array_uop`，从相同阵列取回 `(row0,col0)` 的结果。
 
 面板读响应到达时，Direct 控制器在该周期无条件给出 `panel_rsp_ready=1`，并把响应写入下一组 A/B 操作数寄存器。PE 阵列在同一时钟沿使用前一组寄存器内容完成当前计算步，因此两个动作不会相互覆盖。L1BUF 看到响应已经被接收后，可以在同一时钟沿接受下一面板请求。`panel_rsp_ready` 不依赖 `panel_req_ready`，避免控制器与 L1BUF 的 ready 信号形成组合环路。L1BUF 按 A、B 两个读阶段生成完整响应；控制器在当前计算步结束后若未取得下一组响应，返回面板等待状态。请求暂停期间必须保持完整面板字段。
 
-Scalar Matrix `array_uop` 包含输入格式、行列使能和两组阵列操作数。当前 Scalar 只启用 row0/col0，单个 A/B 标量位于对应操作数低 16 bit；返回的低 32 bit 符号扩展后进入 signed64 `accum_q`。Vector Multiply Unit 保留自己的 tag、逐元素标志、输入格式、group 使能和两组 256-bit 操作数。`PE_ISSUE_INTERVAL=1` 表示共享 Matrix 阵列与 Vector 单元都可在连续时钟周期接受各自请求，但控制器是否有下一项请求仍取决于操作数读取和前一项结果。
+Scalar Matrix `array_uop` 包含输入格式、行列使能和两组阵列操作数。当前 Scalar 只启用 row0/col0，单个 A/B 标量位于对应操作数低 16 bit；返回的低 32 bit 符号扩展后进入 signed64 `accum_q`。Vector MUL/FMA 保留自己的 tag、逐元素标志、输入格式、group 使能和两组 256-bit 请求载荷，但请求经 Matrix engine 共享阵列 ready/valid 入口。当前 `PE_ISSUE_INTERVAL` 仅为兼容性参数并未参与发射控制；Vector 接收条件要求 `PATH_IDLE`、共享阵列非 busy、无 Matrix task 同周期占用且底层 array ready。阵列完成前 Vector 请求保持有效、载荷稳定。
 
 #### 11.2.3 合并单元内部存储通道
 
@@ -2699,7 +3309,64 @@ Vector 读只有在该 beat 的八个字节全部有效时才由内部寄存响�
 
 #### 11.2.4 Matrix 与 Vector 的并行条件
 
-Matrix 单元本身每次只执行一条任务。Direct 和 Scalar Matrix 控制路径互斥使用同一套 16×16 PE 阵列；Vector Multiply Unit 是独立计算资源。数据依赖允许时，Matrix 与 Vector 任务可同时运行，Matrix PE 请求与 Vector 乘法请求也可同拍被接收。Scalar Matrix 与 Vector 分别经过独立的普通 L1 请求 FIFO；两路可以同拍提交，并由 L1BUF 按 Bank 和方向仲裁。任一路 FIFO 满时，该路上游继续保持请求。
+Matrix 单元每次只保存一条 Matrix 任务；Vector 控制器可同时保存独立的 Vector 任务。Direct、Scalar Matrix 和 Vector MUL/FMA 最终进入同一组物理 PE，Matrix engine 的共享入口按当前活动路径和底层阵列 ready 状态发射，Matrix PE 活动时 Vector 乘法请求不能同拍接收。Vector 轻量整数 ALU不占共享 PE，因此在满足数据依赖时可与 Matrix 计算重叠。Scalar Matrix 与 Vector 仍拥有独立的普通 L1 请求 FIFO，可同拍向内部存储包装提交；之后由 L1BUF 按 bank 和读写方向仲裁，队列独立不代表访存必然并行。任一路 FIFO 满时，该路上游继续保持请求。
+
+#### 11.2.5 分组重量化流水与参数双缓冲
+
+分组重量化不是另一套 GEMM。控制器调用现有 Direct 形成每组的十六列 INT32 部分和，
+然后按原生 W4 affine code 与 zero point 校正。令 $P_{g,j}=\sum_k q^A_k q^W_{k,j}$，
+$S^A_g=\sum_k q^A_k$，权重 zero point 为 $z^W_{g,j}$，则缩放输入为
+
+$$
+\widehat P_{g,j}=P_{g,j}-z^W_{g,j}S^A_g.
+$$
+
+每组静态权重 scale 由非负 Q31 multiplier $M_{g,j}$ 和 shift $N_{g,j}$ 表示。
+已经加载的每列宽状态 $(V_j,E_j)$ 表示 $V_j2^{-E_j}$。合入新组时选择
+
+$$
+E'_j=\max(E_j,N_{g,j}),\qquad
+V'_j=(V_j\ll(E'_j-E_j))+
+       (\widehat P_{g,j}M_{g,j}\ll(E'_j-N_{g,j})).
+$$
+
+公共指数对齐为精确左移，组间不执行独立 RNE。实际 RTL 保存 signed64 宽状态，
+乘法结果为 signed95、对齐临时值为 signed80；profile 必须证明值域可表示，不能因为
+数学公式可任意扩展就假设硬件有 128-bit accumulator。指数差超过 15、乘积高位不满足
+符号扩展或宽加法溢出均形成数值错误，不截断后继续生成 token。
+
+`npu_matrix_group_requant_parallel_accum` 使用四路 II=1 流水，列按 `column % 4` 分配。
+每路依次捕获部分和、activation sum、zero point、multiplier/shift、旧宽状态；准备、
+乘法、指数对齐与宽加法分级。第零路复用 REDUCE/FINAL 乘法器，其余三路只补 ACCUM
+缩放，不复制最终归一化和舍入硬件。
+
+Q31 profile 的有效形式为最高位 1、低七位 0，即 $M=M_{24}\ll7$。
+`npu_matrix_group_requant_scale_mul` 用两个 32×24 limb 乘积重建 64×31 的精确结果，
+最后补回七个零；输入不满足形式时返回错误。该形式不是任意整数 multiplier 的通用假设。
+
+| 阶段/模块 | 保存的数据 | 接受与释放条件 |
+| --- | --- | --- |
+| Direct / 私有结果旁路 | 十六列 INT32 和分组 activation sum | Direct 终态成功且所需 sum 已有效 |
+| `npu_matrix_group_profile_buffer` | 两 bank，各十六列×47 bit | 当前 bank 只读，下一 bank 按 capture mask 写入 |
+| ACCUM 捕获流水 | 每列完整缩放操作数和旧状态 | 每个外部操作数都已捕获后 `released_o=1` |
+| 缩放乘法与 tag FIFO | 精确乘积及列/shift/error | 对应乘法请求和 tag 共同被接受 |
+| 宽加法退休 | 新 signed64 状态和公共指数 | 所有有效 lane 完成且无错误才换组 |
+| REDUCE/FINAL | 行统计、一次 token scale 及最终 code | 一路 II=1 数据流水，仍有加载、归约和写回成本 |
+
+`released_o` 不等于 DONE：它只表示之后不再读取父模块的参数和 partial 输入。
+乘法被反压时，已捕获值和 tag 继续保留。父控制器在 `ACC_PREP` 启动下一组 profile，
+读 bank 为当前 group 奇偶，写 bank 在发起读取时锁存为另一份；不能在换组时重新组合
+反相，否则晚到响应可能改写正在读取的参数。两 bank 共 1504 个数据 bit，较单份增加
+752 bit，不保存 activation/权重张量，也不复制乘法网络。
+
+ACCUM 结束只生成未最终量化的宽状态。REDUCE 跨所有 N tile 求整行 absmax 与共同输出
+指数，FINAL 应用一次 token scale 和最终 RNE/饱和，保持整行尺度一致。当前 GROUP_REQUANT
+描述符没有 bias 字段；含 bias 的 Linear 由编译器另排 DMA 预载和 Complex FP32_MAC 后处理，
+其周期和流量必须计入模型，不能把 bias 写成 Matrix FINAL 内的现成功能。
+不能在每个 tile 各取 absmax，也不能改为每 group 独立重量化后相加。
+
+Direct 和 profile 在错误时分别排空：已接受的 Direct DONE、L1 响应、乘法 tag 和结果均须
+消费后，父任务才能返回保持型错误终态。发生数值错误不允许直接复用旧 context 生成下一项。
 
 ### 11.3 从指令到片上 Task Context
 
@@ -2753,7 +3420,7 @@ Matrix 在任何 A、B 或 C 访问之前完成以下检查：
 
 1. 操作码必须是 `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL` 或 `GEMM_ACCUM_HOLD`。
 2. Task Context 的内部类型标记和字节数必须由 Matrix 解码路径产生。
-3. A、B、C 以及启用的旧部分和和 bias 基地址的 `[63:20]` 必须为 0。
+3. A、B、C 及启用的旧部分和、bias 完整地址必须在 21-bit L1 范围，`[63:21]` 为零；紧凑指令引用另按字段的实际编码范围检查。
 4. `batch_count` 必须非零；GEMM 为 1，BMM 可以大于 1。
 5. M、N、K 的末尾 tile 有效尺寸必须与固定的 8、8、16 配置一致。
 6. A/B 数据格式组合必须属于第 11.1 节的支持表。
@@ -2770,7 +3437,7 @@ Matrix 在任何 A、B 或 C 访问之前完成以下检查：
 字段或组合不合法时返回 `BAD_DESC` 或 `BAD_SHAPE`；数据格式组合不支持时返回 `DTYPE_UNSUPPORTED`；基地址高位非零时返回 `ADDR_FAULT`。检查失败后不写 C。
 
 > [!important] 最终元素地址在发请求前检查
-> 两个分支都会在启动时检查各基地址的 `[63:20]`。Direct Matrix Array 还在每次面板请求前检查面板地址与写回游标。Scalar 分支不会把未经检查的地址截成 20 bit 后发往 L1：C、旧部分和、bias 和外部整数重缩放项使用三拍输出地址生成，A/B 使用三拍操作数地址生成；最后一拍保存完整地址和对应 valid。完整地址高于 `0xfffff`、INT16 或 INT32 元素跨越 8B beat，或外部整数重缩放项没有按 8B 对齐时，valid 为 0。各请求状态先检查 valid，组合输出的 `l1_req_valid_o` 也受同一 valid 控制，因此无效地址只形成 `ADDR_FAULT`，不会产生 L1 请求握手。模型编译器仍应检查整个数组的地址范围，以便在提交前报告模型配置错误。
+> 两个分支都会在启动时检查各基地址的 `[63:21]`。Direct 还在每次面板请求前检查面板地址与写回游标。Scalar 不把未经检查的地址截成 21 bit 后发往 L1：C、旧部分和、bias 和外部整数重缩放项使用三拍输出地址生成，A/B 使用三拍操作数地址生成；最后一拍保存完整地址和对应 valid。完整地址高于 `0x1fffff`、INT16 或 INT32 元素跨越 8B beat，或外部整数重缩放项没有按 8B 对齐时，valid 为 0。各请求状态先检查 valid，组合输出的 `l1_req_valid_o` 也受同一 valid 控制，因此无效地址只形成 `ADDR_FAULT`，不会产生 L1 请求握手。模型编译器仍应检查整个数组的地址范围，以便在提交前报告模型配置错误。
 
 ### 11.5 A、B、C 与 bias 的存储排列
 
@@ -2951,7 +3618,7 @@ $$
 \qquad 0\le i<8,\;0\le c<16.
 $$
 
-每个 signed INT8 激活 $a$ 被分解为无符号低半字节 $a_l$ 与有符号高半字节 $a_h$，满足 $a=a_l+16a_h$。一个 W4A8 乘积复用两个 4×4 叶乘法器计算 $a_lw$ 和 $a_hw$，再把后一项左移 4 位相加；因此每个 PE 每拍完成 8 个 W4A8 MAC，4 个物理 PE 合计 32 MAC/cycle。K 或 N 尾部对应的字节、半字节全部填零。
+每个物理 PE 具有八个共享 4×8 乘法叶，每个叶的接口为 4-bit 操作数和 8-bit 操作数。W4A8 时，一个叶直接接收一个 signed INT4 权重 $w$ 和一个 signed INT8 激活 $a$，计算 $aw$；八个叶处理八个相邻 K 项并形成对应点积贡献。这里不需要把 INT8 激活拆成两个半字节，也不以两个 4×4 乘法叶拼成一个 W4A8 乘积。128 PE 配置因而在满使能时每拍完成 1024 个 W4A8 MAC；四 PE 兼容配置为 32 个。W8A8/W6A8 与 W16A16 通过复用相同叶端口并在后级组合部分积实现；具体符号位与位权见 PE 数据通路小节。K 或 N 尾部对应的操作数按各自面板 ABI 补零。
 
 对于 W6A8，命令头为 INT8 且 `b_q6=1`，令
 
@@ -2969,7 +3636,7 @@ $$
 \qquad 0\le i<4,\;0\le c<16.
 $$
 
-`Bbyte[7:6]` 是填充位，硬件只读取低 6 bit，并把 bit 5 作为符号位。令 $b_l=Bbyte[3:0]$、$b_h=\operatorname{signed}(Bbyte[5:4])$，则 $b=b_l+16b_h$。PE 同时把 INT8 激活分解为低/高半字节，用四个 4×4 叶乘法器组合一个 8×6 乘积，因此每个 PE 每拍完成 4 个 W6A8 MAC，4 个物理 PE 合计 16 MAC/cycle。控制器每四拍覆盖 16 个 K，随后把该原生 scale group 的 16-lane INT32 部分和写成一行 64B。
+`Bbyte[7:6]` 是填充位，硬件只读取低 6 bit，并把 bit 5 作为符号位。令 $b_l=Bbyte[3:0]$、$b_h=\operatorname{signed}(Bbyte[5:4])$，则 $b=b_l+16b_h$。PE 将 Q6 权重分成低四位和带符号高两位，分别用共享 4×8 叶与完整 INT8 激活相乘后按位权合并，因此每个 PE 每拍完成 4 个 W6A8 MAC，四 PE 兼容配置合计 16 MAC/cycle，128 PE 满使能上限为 512 MAC/cycle。控制器每四拍覆盖 16 个 K，随后把该原生 scale group 的 16-lane INT32 部分和写成一行 64B。
 
 对于 INT8，令
 
@@ -3027,7 +3694,7 @@ W4A8、W6A8 和同类型 INT8 的 K 末组不足 8、4、4 个元素时，面板
 
 模型编译器对所有符合 Direct 条件的前端模型启用紧凑 A，并按上述公式分配面板。常量 B 在模型编译和部署包导出阶段完成补零、K-group-major 排列和 N tile 重排，目标 Runtime 直接搬运已经排好的连续权重区间。普通外部输入仍由 Runtime 从行主序转换到紧凑 A；自然 packed INT4 的 `M=1` 行在存储字节数与紧凑 A 一致时可直接别名，不执行转换。此类计划同时启用紧凑 C：W4A8 最终结果由 Matrix `MQR1`/`MQR2` epilogue 原地重量化并直接 packed 写回；profile 0 的 INT32 中间结果可由 NPU DMA 复制逻辑 `4N` byte 到连续目的张量。两种方式均不生成 Runtime 的 Direct 面板记录，也不执行 CPU C 还原。其他 M 或布局仍采用兼容 1024B C 面板。
 
-Direct 路径适用于静态二维 `MatMul` 或 `Linear`：B 为编译期常量，C 为 INT32 或 Matrix profile 量化输出；输入可为 W4A4、同类型 INT8/INT16、W4A8 或 W6A8，每条普通命令的 M、N 为 1～16，W4A4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，且 `output_shift=0`。W6A8 固定为 M=1，并由后继 Complex 归约得到 FP32 逻辑输出。逻辑 M、N 大于 16 时按输出 tile 生成多条命令；逻辑 K 超过单段上限时按量化格式选择 Matrix 续算或 Complex 浮点累加。编译器必须将常量 B 保存为 Direct 面板格式，并为紧凑 A、部分和与输出面板分配工作区。当前普通 Scalar Matrix 路径不接受 INT4 或混合输入。
+Direct 路径适用于静态二维 `MatMul` 或 `Linear`：B 为编译期常量，C 为 INT32 或 Matrix profile 量化输出；当前 Direct geometry 接受 W4A8、W6A8、同类型 INT8 和同类型 INT16，拒绝 W4A4。每条命令的 M、N 为 1～16；W4A8 K 最大为 4864，AWQ group-requant 合同要求 K 为 256～4864 且按 128 对齐；W6A8 K 最大为 2048 并固定 M=1；同类型 INT8/INT16 的范围见具体字段与 geometry 检查。逻辑 M、N 大于 16 时按输出 tile 生成多条命令；逻辑 K 超过相应上限时按量化格式选择 Matrix 续算或 Complex 浮点归约。编译器必须将常量 B 保存为 Direct 面板格式，并为紧凑 A、部分和与输出面板分配工作区。当前普通 Scalar Matrix 路径不接受 INT4 或混合输入。
 
 ### 11.6 四条 Matrix 指令的计算公式
 
@@ -3391,7 +4058,7 @@ Direct Matrix Array 控制器的状态及功能如下：
 | `ST_IDLE` | 接收专用 `DIRECT_GEMM` Task Context。Inline Decode 已经检查操作码、形状、数据格式、地址和面板排布要求；此处只确认已解码的 Direct 操作码并锁存任务字段。 |
 | `ST_PARAM_REQ0`～`ST_PARAM_WAIT1` | profile 非零时读取参数记录。MQR1 顺序读取两个 128-byte panel；MQR2 用第一个 128-byte panel 取得全部 16 个 entry 并直接进入检查。请求或响应错误保存参数地址并结束。 |
 | `ST_PARAM_CHECK` | 校验 header、entry、dtype 范围、K-group 和保留位；通过后才进入 A 缓存或计算准备。 |
-| `ST_TILE_SETUP` | 清零 16×16 PE 局部累加器并复位 K 组读写游标。`accumulate_c=0` 时在同一周期发出第一个 A/B 面板读；`accumulate_c=1` 时发出第一个 C 列对读。 |
+| `ST_TILE_SETUP` | 清零 16×16 逻辑输出的累加上下文并复位 K 组读写游标；物理执行由兼容配置分 phase，128 PE 使用统一并行入口。`accumulate_c=0` 时在同一周期发出第一个 A/B 面板读；`accumulate_c=1` 时发出第一个 C 列对读。 |
 | `ST_ACCUM_LOAD` | 连续读取 C 的其余七个列对，并把八个列对装入 4 个物理 PE 所保存的全部逻辑输出累加上下文。 |
 | `ST_PANEL_PRIME` | C 载入完成后发出第一个 A/B 面板读。 |
 | `ST_PANEL_WAIT` | 等待首组或后续一组面板响应；响应正确时把面板送入操作数寄存器并进入计算。 |
@@ -3447,7 +4114,7 @@ Direct Matrix Array 的主要状态次序为：
 
 标量矩阵通路按地址形成、操作数读取、共享 Matrix `array_uop` 乘法、signed64 累加、可选后处理、写回和索引推进的次序执行；各阶段只有在前一阶段完成握手后才能前进。
 
-两个控制器都不存在从片外读取任务参数的状态。任务接收后，检查直接使用已经锁存的片上 Task Context。Direct 与 Scalar 控制路径共用同一套 16×16 PE 阵列，Scalar 通过单点 `array_uop` 完成逐元素乘法。
+两个控制器都不存在从片外读取任务参数的状态。任务接收后，检查直接使用已经锁存的片上 Task Context。Direct 与 Scalar 控制路径共用同一套 16×16 逻辑阵列，兼容模式按物理 PE 配置分 phase，并行模式使用八个 plane；Scalar 仍通过单点 `array_uop` 完成逐元素乘法。
 
 ### 11.10 功能时序
 
@@ -3457,7 +4124,7 @@ Direct Matrix Array 的主要状态次序为：
 
 1. 矩阵任务控制器把已经通过 Inline Decode 检查的 `DIRECT_GEMM` 交给 Direct Matrix Array。Direct 控制器锁存任务字段，不重复比较整条 Task Context。
 2. `ST_TILE_SETUP` 清零 4 个物理 PE 中覆盖 16×16 逻辑输出的累加上下文，并保存 A、B、C 面板基址。若 `accumulate_c=1`，控制器通过 `ST_ACCUM_LOAD` 连续读取八个 C 列对并装入 PE；兼容 C 使用面板端口，`compact_c=1` 使用普通 64-bit L1 端口。随后由 `ST_PANEL_PRIME` 发出第一个 A/B 面板读。若 `accumulate_c=0`，`ST_TILE_SETUP` 直接发出第一个 A/B 面板读。
-3. A word 使用 16 个 bank 的 port0；B word使用相应 bank 的 port1。
+3. A、B 面板读地址按当前 L1 bank 配置选择物理 bank 端口；通用顶层为十六 bank，SoC 为 64 bank，独立 L1 模块仍可显式使用四 bank。逻辑面板 lane 数不代表同时存在同数量的物理 SRAM bank，面板数据按控制器分阶段收集。
 4. 第一个响应到达后，`ST_PANEL_WAIT` 把面板写入寄存器阵列。`ST_COMPUTE` 用该面板发出第一个 K=4 计算步。
 5. 后续每个计算周期，PE 阵列使用已装入的面板进行一次 K=4 计算，同时控制器在接收下一面板响应时发起再下一面板请求。产品寄存器把乘法和局部累加分为相邻两拍；最后一组经过 `ST_COMPUTE_DRAIN` 排空。
 6. `ST_OUT_PREP` 选择第 0 个输出列对。兼容 C 把 16 个 INT32 行结果组装到 1,024-bit 输出寄存器并连续执行 8 次面板写；`compact_c=1` 只取 row 0 的低、高 INT32，经普通 L1 端口连续写 8 个 64-bit word。第 0～6 个列对发送时，PE 结果选择器同时转到下一列对并在拍末装入下一组数据，因此两种模式的 8 次写请求之间都没有控制空拍。
@@ -3549,7 +4216,7 @@ $$
 
 以及一次 C 写请求。`GEMM_ACCUM` 每个输出再增加一次旧 C 读取。非 INT32 输出的右移参数由 Task Context 直接提供，不增加 L1 读取。
 
-Direct Matrix Array 按当前输出 tile 和 K 组装载 A/B 面板。INT8 每个面板含 16 个 A word 与 8 个 B word，INT16 每个面板含 16 个 A word 与 4 个 B word；K 末组的无效操作数填 0。16×16 PE 阵列在一个计算步中共用已装入的 A 行值和 B 列值，因此同一 A 值参与 16 个输出列计算，同一 B 值参与 16 个输出行计算。具体面板格式见第 11.5.7 节。
+Direct Matrix Array 按当前输出 tile 和 K 组装载 A/B 面板。INT8 每个面板含 16 个 A word 与 8 个 B word，INT16 每个面板含 16 个 A word 与 4 个 B word；K 末组的无效操作数填 0。16×16 是兼容逻辑输出拓扑，不决定物理 PE 数；小配置按 phase、128 PE 按实际并行 packet 覆盖；各计算步共用已装入的 A 行值和 B 列值，因此同一 A 值参与 16 个输出列计算，同一 B 值参与 16 个输出行计算。具体面板格式见第 11.5.7 节。
 
 Matrix 只在以下条件都满足后报告成功：
 
@@ -3560,7 +4227,7 @@ Matrix 只在以下条件都满足后报告成功：
 任一 L1 响应非零时，Matrix 将其转换成任务错误并进入 `ST_DONE`。元素跨越单个 8B beat 或输出按配置处理失败时，`done_fault_addr_o` 保存对应地址；启动检查发现基地址高位非零时，该信号为 0。已经完成的输出不会回退，`done_progress_o` 保留错误发生前的成功写回数量。
 
 > [!important] 吞吐特征
-> Matrix 顶层一次保存一项 Matrix 任务。Direct 与 Scalar Matrix 互斥使用同一套 16×16 PE 阵列；Vector Multiply Unit 是独立计算资源，可与 Matrix 阵列同拍接收请求。Direct 任务内部可使下一 A/B 面板请求与当前 K 组计算重叠；Scalar 和 Vector 分别使用普通 64-bit L1 客户端口和请求 FIFO。性能估算必须分别统计 Direct 面板等待、Scalar `array_uop` 等待、Vector 乘法单元等待、普通 L1 等待以及任务接收和完成周期。
+> Matrix Direct、Scalar Matrix 与 Vector MUL/FMA 共用 4 个物理 PE；Vector 的 ADD、比较、选择等轻量 ALU 不占这些 PE。Vector 乘法端口可能接受并排队任务请求，但只有阵列空闲时才能获得共享 PE 发射。Direct 任务可使下一 A/B 面板请求与当前 K 组计算重叠；Scalar/Vector 使用普通 64-bit L1 请求通路。性能统计应分别观察 Direct 面板等待、共享 PE 发射等待、普通 L1 等待以及任务接收和完成周期。
 
 ---
 
@@ -3570,23 +4237,23 @@ Matrix 只在以下条件都满足后报告成功：
 
 ![Integer Vector 子模块连接](./_assets/npu_vector_submodules.svg)
 
-Integer Vector 子系统执行有符号整数逐元素运算。它包含连续 MUL 快速分支和通用标量分支：符合连续访问条件的 INT4、INT8 或 INT16 MUL 每次各读取一个 64-bit src0 beat 和一个 64-bit src1 beat，并向 Vector Multiply Unit 提交整拍乘法请求；广播、mask、FMA、非乘法操作、未对齐地址和其他步长组合继续逐元素执行。通用分支中的 MUL 和 FMA 也向 Vector Multiply Unit 提交单元素请求，ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 则由 Vector 控制器内的轻量整数 ALU 计算。
+Integer Vector 子系统执行有符号整数逐元素运算。它包含连续 MUL 快速分支和通用标量分支：符合连续访问条件的 MUL 每次各读取一个 64-bit src0 beat 和一个 64-bit src1 beat，再将整拍分组请求送入 Matrix 引擎的共享 PE；广播、mask、FMA、非乘法操作、未对齐地址和其他步长组合继续逐元素执行。通用分支中的 MUL 和 FMA 也提交单元素共享 PE 请求，ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 则由 Vector 控制器内的轻量整数 ALU 计算。乘法请求可能与 Direct/Scalar Matrix 竞争同一阵列，ready 低时 Vector 必须保持完整请求载荷。
 
 
 
-Vector Multiply Unit 的基础计算资源按输入格式组合；Vector 逐元素模式按输入格式选择输入 beat 内的分组位置和返回元素数：
+Vector MUL/FMA 的乘法资源由 `npu_reconfigurable_matrix_vector_array` 提供。Vector 数据通路按 dtype 对输入 beat 分组并转换为共享 PE 请求/响应；它没有独立的 Vector Multiply Unit 或乘法器阵列。当前执行检查拒绝 INT4、INT32 乘数及异类型乘数，MUL/FMA 只接受同类型 INT8 或 INT16；INT4 可以用于轻量逐元素 ALU和存储，但不能通过共享乘法 PE。MUL/FMA 的具体组合由 Vector 描述符检查和共享 PE dtype 合同决定：
 
-| 输入格式 | 一次请求的逻辑结果 | 一个 64-bit 输入 beat 需要的请求组数 | 整个输入 beat 的元素数 |
-| --- | ---: | ---: | ---: |
-| INT4 | 16 个 4×4 | 1 | 16 |
-| INT16 | 1 个 16×16 | 4 | 4 |
-| INT8 | 4 个 8×8 | 2 | 8 |
+| Vector 乘数格式 | 每个共享 PE 请求中的输入 | 返回的乘积元素数 | 限制 |
+| --- | --- | ---: | --- |
+| INT8×INT8 | A、B 各打包 8 个有符号 byte，按相同索引配对 | 8 个 signed32 乘积 | 仅 elementwise 且 `group_enable=0001`；无独立 Vector 乘法器。 |
+| INT16×INT16 | A、B 各打包 4 个有符号 halfword，按相同索引配对 | 4 个 signed32 乘积 | 仅 elementwise 且 `group_enable=0001`；无独立 Vector 乘法器。 |
+| INT4、INT32 或异类型乘数 | 不提交共享阵列 | — | Vector MUL/FMA 任务检查返回 `DTYPE_UNSUPPORTED`。 |
 
-Vector Multiply Unit 按输入格式返回逐元素 signed32 乘积，并登记数据格式、输入 beat 内的分组位置和结果。INT4、INT8、INT16 请求分别返回 16、4、1 个有效结果；Vector 请求设置 `elementwise=1`。该单元不使用共享 Matrix PE 阵列。
+共享 PE 返回逐元素 signed32 乘积与原始 tag、dtype、group 使能和结果数；Vector 控制器依次取回并格式化写回。`elementwise=1` 令 PE 根操作数按相同 lane 索引配对，而矩阵拓扑则按 K group 和输出 lane 选择操作数。不同 dtype 的每拍有效乘积数量取决于共享 4×8 cell 的组合方式，不能再按独立 Vector 乘法阵列的旧表估算。Direct/Scalar Matrix 占用阵列时，Vector 的乘法等待计入共享 PE wait，而非专用 Vector PE wait。
 
-快速分支的使用条件如下：
+连续 MUL 快速分支的有效数据格式为 INT8 或 INT16。虽然 beat 分组器保留 INT4 格式计算代码，但当前 `NPU_VECTOR_MUL` 任务检查在进入快速分支前拒绝 INT4 乘数，因此这段 INT4 分组不代表可执行能力。快速分支的使用条件如下：
 
-- 操作为 `VECTOR_MUL`，src0 与 src1 的格式相同且为 INT4、INT8 或 INT16，目的格式为 INT32；
+- 操作为 `VECTOR_MUL`，src0 与 src1 的格式相同且为 INT8 或 INT16，目的格式为 INT32；
 - 不启用 mask、广播、立即数输入或其他 vector flag；
 - src0、src1、dst 基地址均按 8B 对齐，输入元素步长分别为 0、1 或 2B，目的元素步长为 4B；
 - 多行任务的输入行距等于该行实际字节数，目的行距等于 `length×4`，并且三组行距均满足 8B 请求要求。
@@ -3598,7 +4265,7 @@ Vector Multiply Unit 按输入格式返回逐元素 signed32 乘积，并登记�
 
 每对输入 beat 只读取一次。INT16 和 INT8 在已保存的 beat 上依次切换 4 组或 2 组；结果缓存随后每次取相邻两个 INT32 元素组成一个 64-bit 写请求。地址使用行基址和当前 beat 游标递增，L1 请求不经过 `row×stride+col×stride` 的当拍宽乘法。末拍不足完整输入 beat 时只写 `valid_length` 指定的有效结果。
 
-外部主控处理器 是 SoC 主控 CPU，不属于 NPU 硬件，也不直接连接 IVE。它通过 NPU 的 64 bit AXI Slave 提交指令；Command Front End 把完整指令交给 TaskScheduler。TaskScheduler 任务表保存指令、提交时基地址快照、事件和状态字段，不为每个等待任务保存 2048 bit Task Context。IVE READY 任务在逐槽扫描中获胜并通过结束时复查后，TS 保存发射窄快照，共享发射解码器随后产生展开数据并写入 IVE 发射暂存；下一周期 IVE 接收到 `opcode_i`、`command_id_i` 和 `desc_i[2047:0]`。
+外部主控处理器是 SoC 主控 CPU，不属于 NPU 硬件，也不直接连接 IVE。它通过 NPU 的 64-bit AXI Slave 提交指令；Command Front End 把完整指令交给 TaskScheduler。TaskScheduler 任务表保存指令、提交时基地址快照、事件和状态字段，不为每个等待任务保存 2048-bit Task Context。IVE READY 任务在逐槽扫描中获胜并通过结束时复查后，TS 保存发射窄快照，共享发射解码器随后产生展开数据并写入 IVE 发射暂存；下一周期 IVE 接收到 `opcode_i`、`command_id_i` 和 `desc_i[2047:0]`。Vector MUL/FMA 最终通过 Matrix 引擎的 shared PE 接口执行。
 
 
 
@@ -3625,7 +4292,7 @@ IVE 不读取外部任务参数，不经过 MIF 取得执行字段，也没有�
 | `l1_req_valid_o` | Output | 1 | L1 请求有效 |
 | `l1_req_ready_i` | Input | 1 | L1 接收请求 |
 | `l1_req_write_o` | Output | 1 | 0 为读，1 为写 |
-| `l1_req_addr_o` | Output | 20 | 向下对齐到 8B 的 L1 字节地址 |
+| `l1_req_addr_o` | Output | 21 | 向下对齐到 8B 的 L1 字节地址 |
 | `l1_req_wdata_o` | Output | 64 | 写数据 |
 | `l1_req_wstrb_o` | Output | 8 | 每字节写使能 |
 | `l1_rsp_valid_i` | Input | 1 | L1 返回有效 |
@@ -3638,14 +4305,15 @@ IVE 不读取外部任务参数，不经过 MIF 取得执行字段，也没有�
 | `pe_req_dtype_a_o` / `pe_req_dtype_b_o` | Output | 各 2 | 两个乘数的数据类型 |
 | `pe_req_group_enable_o` | Output | 4 | 本次使用的 PE group |
 | `pe_req_operand_a_o` / `pe_req_operand_b_o` | Output | 各 256 | 四组 64-bit 打包操作数 |
-| `pe_rsp_valid_i` | Input | 1 | Vector Multiply Unit 返回有效 |
+| `pe_rsp_valid_i` | Input | 1 | Matrix engine 共享 PE 返回 Vector 请求结果有效 |
 | `pe_rsp_local_tag_i` | Input | 11 | 返回的 Vector 内部请求编号 |
 | `pe_rsp_element_count_i` | Input | 5 | 返回的 signed32 结果数量 |
-| `pe_rsp_elements_i` | Input | 512 | 逐元素乘积返回接口；当前最多 4 个 signed32 有效结果位于低位 |
+| `pe_rsp_elements_i` | Input | 512 | 逐元素乘积返回接口；INT8 请求最多 8 个、INT16 请求最多 4 个 signed32 有效结果位于低位 |
 
 Vector 控制器只有这一组内部 L1 请求和响应信号。src0、src1、src2、mask、目的旧值和目的写入在时间上共用它，不存在四组同时工作的源读端口。该内部端口先进入 内部存储通路。未命中旁路的 Vector 请求进入本路深度为 2 的 L1 请求队列；Matrix 使用另一队列，两路独立提交给 L1BUF。L1 响应不经过请求 FIFO，而是直接返回 内部存储通路，再送给 Vector 或 Matrix 请求方。Matrix 写回后的完整 64-bit beat 命中内部旁路时，Vector 读响应可由合并单元内部产生。
 
-`reset_n=0` 时，IVE 把 `state_q` 置为 `ST_IDLE`，并清除 status、fault address、progress、快速分支活动标志和乘法未完成记录；Vector Multiply Unit 清除响应 valid 和发射间隔计数。Task Context、地址、循环计数器、输入 beat、乘积数组、结果及写回数据属于 payload 寄存器，不使用复位清零；新任务在进入相应状态前覆盖将要使用的字段。状态回到 `ST_IDLE` 后，L1 请求 valid、乘法请求 valid 和 done valid 均为 0，因此复位后的无效 payload 不会被使用。
+`reset_n=0` 时，IVE 把 `state_q` 置为 `ST_IDLE`，并清除 status、fault address、progress、快速分支活动标志和乘法未完成记录；共享 PE 的 Vector 请求响应寄存器由 Matrix engine 复位，不存在 Vector 私有乘法器或独立发射间隔计数。Task Context、地址、循环计数器、输入 beat、乘积数组、结果及写回数据属于 payload 寄存器，不使用复位清零；新任务在进入相应状态前覆盖将要使用的字段。状态回到 `ST_IDLE` 后，L1 请求 valid、共享 PE 请求 valid 和 done valid 均为 0，因此复位后的无效 payload 不会被使用。
+
 
 ### 12.3 指令展开得到的 IVE Task Context
 
@@ -3687,14 +4355,14 @@ Vector 控制器只有这一组内部 L1 请求和响应信号。src0、src1、s
 | 指令 | src0 | src1 | src2 或 mask | dst |
 | --- | --- | --- | --- | --- |
 | ADD、SUB、MAX、MIN | 公共 dtype | 与 src0 相同 | 不使用 | 与 src0 相同 |
-| MUL | 公共 dtype，只能为 INT4、INT8 或 INT16 | 与 src0 相同 | 不使用 | INT32 |
-| FMA | 公共 dtype，只能为 INT4、INT8 或 INT16 | 与 src0 相同 | INT32 | INT32 |
+| MUL | INT8 或 INT16 | 与 src0 相同 | 不使用 | INT32 |
+| FMA | INT8 或 INT16 | 与 src0 相同 | INT32 | INT32 |
 | CMP | 公共 dtype | 与 src0 相同 | 指令中保存比较类型 | INT8，元素只能为 0 或 1 |
 | SELECT | 公共 dtype | 与 src0 相同 | 同 shape INT8 mask | 与 src0 相同 |
 | CLAMP | 公共 dtype | signed16 下限立即数 | signed16 上限立即数 | 与 src0 相同 |
 | RELU | 公共 dtype | 不使用 | 不使用 | 与 src0 相同 |
 
-公共 dtype 可以是 INT4、INT8、INT16 或 INT32。MUL 和 FMA 只接受 INT4、INT8 或 INT16 乘数；乘积和 FMA 结果写 INT32。
+Vector 的普通逐元素指令可按各自规则处理 INT4、INT8、INT16 或 INT32；MUL/FMA 只接受同类型 INT8 或 INT16 乘数，乘积和 FMA 结果写 INT32。INT4 乘法当前返回 `DTYPE_UNSUPPORTED`，不能因通用格式字段可编码 INT4 就认为乘法硬件支持该类型。
 
 ### 12.4 Shape、整数格式与广播
 
@@ -3747,7 +4415,7 @@ $$
 \end{aligned}
 $$
 
-这里的 FMA 是整数乘法后加法，不是 FP32 fused multiply-add。FMA 与未进入快速分支的 MUL 在 `ST_MUL` 向 Vector Multiply Unit 发出一个逐元素请求；FMA 的第三输入为 signed32。硬件在 `ST_MUL_POST` 等待返回，检查 tag、数据类型、group 使能、错误标志和结果数量，再把 signed32 乘积扩展到 signed64、执行可选加法并处理输出范围。连续 MUL 快速分支不改变数学公式：Vector Multiply Unit 把 INT8 操作数符号扩展为 signed16，INT16 操作数保持 signed16，并直接形成 signed32 乘积。对 INT8、INT16 的最小值、最大值、负数和零，快速分支的 signed32 结果必须与逐元素有符号乘法相同。CLAMP 要求 $l\le h$。
+这里的 FMA 是整数乘法后加法，不是 FP32 fused multiply-add。FMA 与未进入快速分支的 MUL 在 `ST_MUL` 向共享 Matrix PE 提交一个逐元素请求；FMA 的第三输入为 signed32。硬件在 `ST_MUL_POST` 等待返回，检查 tag、数据类型、group 使能、错误标志和结果数量，再把 signed32 乘积扩展到 signed64、执行可选加法并处理输出范围。连续 MUL 快速分支不改变数学公式：Vector 数据通路把输入 beat 转为共享阵列支持的有符号乘积请求，按返回的 lane 和 tag 恢复结果顺序。CLAMP 要求 $l\le h$。
 
 CMP 根据 `compare_mode` 计算
 
@@ -3795,22 +4463,22 @@ IVE 的主控制状态与 硬件 枚举一致：
 | `ST_ADDR_PREP` | 通用分支保存当前元素的五组行偏移 |
 | `ST_ADDR_ROW_ADD` | 分别计算 src0、src1、src2、mask、dst 的基址加行偏移，同时保存五组列偏移 |
 | `ST_ADDR_FINAL` | 在前一拍结果上加入列偏移，形成五组完整字节地址 |
-| `ST_ADDR_CHECK` | 检查五组地址是否位于 20-bit L1 地址范围，并检查各数据元素是否跨越 8B beat；检查结果写入专用 valid 寄存器 |
+| `ST_ADDR_CHECK` | 检查五组地址是否位于 21-bit L1 地址范围，并检查各数据元素是否跨越 8B beat；检查结果写入专用 valid 寄存器 |
 | `ST_MASK_REQ/RSP` | SELECT 读取一个 INT8 mask 字节 |
 | `ST_SRC0_REQ/RSP` | 读取并符号扩展 src0 |
 | `ST_SRC1_REQ/RSP` | 需要时读取并符号扩展 src1 |
 | `ST_SRC2_REQ/RSP` | FMA 读取 INT32 src2 |
 | `ST_KEEP_REQ/RSP` | 内部 mask-false 保持模式读取旧目的值；公开指令不进入该状态 |
 | `ST_EXEC` | 执行 ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 或 RELU，并完成范围处理 |
-| `ST_MUL` | 把一个元素的两个乘数打包，向 Vector Multiply Unit 发出请求，并保存 tag、数据类型、group 使能和预期结果数 |
-| `ST_MUL_POST` | 等待 Vector Multiply Unit 返回并检查保存的请求信息；把 signed32 乘积扩展到 signed64，执行可选 FMA 加法、范围处理和写回状态选择 |
-| `ST_FAST_ADDR_CHECK` | 快速分支检查当前 src0、src1 地址是否位于 20-bit L1 地址范围且按 8B 对齐 |
+| `ST_MUL` | 把一个元素的两个乘数打包，向 Matrix 引擎共享 PE 端口发出请求，并保存 tag、数据类型、group 使能和预期结果数 |
+| `ST_MUL_POST` | 等待共享 PE 返回并检查保存的请求信息；把 signed32 乘积扩展到 signed64，执行可选 FMA 加法、范围处理和写回状态选择 |
+| `ST_FAST_ADDR_CHECK` | 快速分支检查当前 src0、src1 地址是否位于 21-bit L1 地址范围且按 8B 对齐 |
 | `ST_FAST_SRC0_REQ/RSP` | 快速分支读取并保存一个 64-bit src0 beat |
 | `ST_FAST_SRC1_REQ/RSP` | 快速分支读取并保存一个 64-bit src1 beat |
-| `ST_FAST_MUL_REQ` | 向 Vector Multiply Unit 提交当前输入格式、group 使能和整拍操作数 |
-| `ST_FAST_MUL_WAIT` | 等待 Vector Multiply Unit 返回，检查 tag 和结果数，按 INT4、INT8 或 INT16 的组内位置保存 signed32 结果 |
+| `ST_FAST_MUL_REQ` | 向 Matrix 引擎共享 PE 提交当前输入格式、group 使能和整拍操作数 |
+| `ST_FAST_MUL_WAIT` | 等待共享 PE 返回，检查 tag 和结果数，按请求 lane 顺序保存 signed32 结果 |
 | `ST_FAST_WRITE_PREP` | 保存当前输出对的 48-bit 地址、64-bit 写数据和 8-bit strobe；末尾剩一个结果时高 32 bit 写 0，并把 strobe 设为 `8'h0f` |
-| `ST_FAST_WRITE_CHECK` | 检查 `ST_FAST_WRITE_PREP` 保存的目的地址是否位于 20-bit L1 地址范围且按 8B 对齐 |
+| `ST_FAST_WRITE_CHECK` | 检查 `ST_FAST_WRITE_PREP` 保存的目的地址是否位于 21-bit L1 地址范围且按 8B 对齐 |
 | `ST_FAST_WRITE_REQ` | 只用快速写寄存器和地址检查寄存器发出请求；请求握手时保存本次进度增量和写响应后的动作 |
 | `ST_FAST_WRITE_RSP` | 等待写响应；成功时使用保存的进度和动作进入下一输出对、下一输入 beat、下一行或完成状态 |
 | `ST_WRITE_REQ/RSP` | 发出带 `WSTRB` 的目的写，并等待写完成状态 |
@@ -3822,7 +4490,7 @@ IVE 的主控制状态与 硬件 枚举一致：
 
 一个没有 mask 的双输入非乘法元素至少包含四个地址处理周期、两次读请求/响应、一个 `ST_EXEC` 周期和一次写请求/响应。未进入快速分支的 MUL 在两次输入读取后还经过 `ST_MUL` 和 `ST_MUL_POST`；FMA 额外读取一次 src2，再经过相同的两个计算状态。SELECT 额外读取一次 mask。实际周期数还包含 L1 的 `ready` 等待和响应延迟。
 
-连续 MUL 快速分支按输入 beat 工作：每个 beat 有两次 L1 读请求，INT4、INT8、INT16 分别向 Vector Multiply Unit 发出 1、2、4 次请求，然后发出 8、4、2 次 INT32 写请求；每个 64-bit 写 beat 携带两个 INT32，末尾只剩一个有效元素时仅使用低 4B。全部乘法结果保存后，首个输出对先进入 `ST_FAST_WRITE_PREP`；后续每个 `NEXT_PAIR` 也先返回该状态。该状态把 `fast_dst_write_addr`、当前两个结果组成的 64-bit 数据和 strobe 分别保存到 `fast_write_addr_q`、`fast_write_data_q` 与 `fast_write_strb_q`。`ST_FAST_WRITE_REQ` 的 L1 地址、数据和 strobe 只读取这些寄存值，因此请求暂停时三项保持不变。`ST_CHECK` 保存首行元素数和是否为末行；每次进入新行时，`ST_FAST_WRITE_RSP` 提前保存下一行的元素数和末行标志，最后一行使用 `valid_length`，其他行使用 `length`。
+连续 MUL 快速分支按输入 beat 工作：每个 beat 有两次 L1 读请求，INT8 每 beat 处理 8 对输入、INT16 每 beat 处理 4 对输入；每个 beat 只向 Matrix engine 的共享 PE 提交一次打包请求，然后发出 4 或 2 次 INT32 写请求。INT4 虽有遗留的 16 元素分组逻辑，但当前 MUL 任务检查拒绝 INT4，不会进入该执行流程。每个 64-bit 写 beat 携带两个 INT32，末尾只剩一个有效元素时仅使用低 4B。全部乘法结果保存后，首个输出对先进入 `ST_FAST_WRITE_PREP`；后续每个 `NEXT_PAIR` 也先返回该状态。该状态把 `fast_dst_write_addr`、当前两个结果组成的 64-bit 数据和 strobe 分别保存到 `fast_write_addr_q`、`fast_write_data_q` 与 `fast_write_strb_q`。`ST_FAST_WRITE_REQ` 的 L1 地址、数据和 strobe 只读取这些寄存值，因此请求暂停时三项保持不变。`ST_CHECK` 保存首行元素数和是否为末行；每次进入新行时，`ST_FAST_WRITE_RSP` 提前保存下一行的元素数和末行标志，最后一行使用 `valid_length`，其他行使用 `length`。
 
 在 `ST_FAST_WRITE_REQ` 与 L1 完成请求握手时，IVE 根据当前写下标、当前输入 beat 有效元素数、当前列位置、当前行元素数和末行标志，把以下两项写入寄存器：
 
@@ -3831,14 +4499,14 @@ IVE 的主控制状态与 硬件 枚举一致：
 | `fast_write_progress_q` | 1 或 2 | 本次成功写回的 INT32 元素数 |
 | `fast_write_action_q` | `NEXT_PAIR`、`NEXT_BEAT`、`NEXT_ROW`、`DONE` | 写响应成功后要执行的游标更新 |
 
-`ST_FAST_WRITE_RSP` 收到成功响应后只增加保存的进度，并按保存的动作更新游标。`NEXT_PAIR` 把写下标增加 2；`NEXT_BEAT` 把输入地址各增加 8B并把目的地址增加一个输入 beat 对应的 INT32 字节数；`NEXT_ROW` 装入下一行基址并更新当前行元素数；`DONE` 进入完成状态。响应周期不再重新计算“是否末对、末 beat、末行”，L1 返回状态和后续控制选择之间只经过窄寄存字段。该分支在完成当前输入 beat 的全部结果写入后才读取下一 beat，尚未把 L1 访问与 Vector Multiply Unit 请求或写回交叠。周期估算必须依据数据格式、乘法请求数、输出写 beat 数和 L1 等待时间计算。
+`ST_FAST_WRITE_RSP` 收到成功响应后只增加保存的进度，并按保存的动作更新游标。`NEXT_PAIR` 把写下标增加 2；`NEXT_BEAT` 把输入地址各增加 8B并把目的地址增加一个输入 beat 对应的 INT32 字节数；`NEXT_ROW` 装入下一行基址并更新当前行元素数；`DONE` 进入完成状态。响应周期不再重新计算“是否末对、末 beat、末行”，L1 返回状态和后续控制选择之间只经过窄寄存字段。该分支在完成当前输入 beat 的全部结果写入后才读取下一 beat，尚未把 L1 访问与共享 PE 请求或写回交叠。周期估算必须依据数据格式、乘法请求数、输出写 beat 数和 L1 等待时间计算。
 
 > [!example] 快速写后动作
 > 对一行 9 个 INT8 元素，首个输入 beat 包含 8 个有效元素，快速分支产生 4 个 64-bit 目的写请求。每个输出对都先在 `ST_FAST_WRITE_PREP` 保存地址、两个 INT32 结果和 `8'hff` strobe，再进入请求状态。前三次请求分别保存 `NEXT_PAIR`，第 4 次保存 `NEXT_BEAT`；对应写响应成功后才把输入地址各增加 8B并开始读取最后 1 个元素。末拍的准备状态把最后一个结果放在低 32 bit、高 32 bit 写 0，并保存 `8'h0f` strobe；请求握手时 `fast_write_progress_q=1`。若这是最后一行，动作保存为 `DONE`；若后面还有一行，则保存为 `NEXT_ROW`。因此完成进度最终增加 \(8+1=9\)。
 
 标量分支每个目的写响应成功后，`done_progress_o` 增加 1。连续 MUL 分支按本次写 beat 中的有效 INT32 元素数增加 2 或 1。若第 $k$ 个元素失败，进度保留此前已经成功写完的元素数，`done_fault_addr_o` 保存当前相关地址。L1 status 1、2 分别转换成 `BUS_SLVERR`、`BUS_DECERR`，其他非零编码转换成 `ADDR_FAULT`。
 
-Vector Multiply Unit 与共享 Matrix PE 阵列不存在请求仲裁。当 Vector 请求在 `ST_MUL` 或 `ST_FAST_MUL_REQ` 等待其专用单元的发射间隔或返回通路时，操作数、tag、数据类型和 group 使能必须保持不变。ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 不经过乘法单元；所有 Vector 操作仍可能因与 Scalar Matrix 共用普通 L1 端口而等待。
+Vector 不再有独立乘法单元；`ST_MUL` 与 `ST_FAST_MUL_REQ` 通过 Matrix 引擎的共享 PE 请求接口参与阵列 ready/valid 仲裁。等待期间操作数、tag、数据类型、elementwise 标志和 group 使能必须保持不变。Direct/Scalar Matrix 使用阵列时，Vector 乘法无法同周期发射；ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 走轻量 ALU，但仍可能因普通 L1 共享端口而等待。
 
 Matrix 成功写回的 64-bit beat 会在 Matrix-Vector 存储路径中保存写控制字段，并在 L1 成功响应后更新 2 项内部旁路缓存。Vector 读命中且该 beat 的八个字节全部有效时，合并单元直接产生 Vector 响应；未命中、部分字节无效、存在同地址待写请求或早先 Vector L1 读尚未返回时，仍通过 L1BUF 读取。Vector、DMA、CME 或外部 L1 窗口写同一 beat 时，对应缓存字节失效。
 
@@ -3848,15 +4516,34 @@ Matrix 成功写回的 64-bit beat 会在 Matrix-Vector 存储路径中保存写
 
 ### 13.1 定位与内部结构
 
-![Complex Math Engine 子模块连接](./_assets/npu_complex_submodules.svg)
+![Complex可选单物理FMA配置与流前端示意](./_assets/npu_complex_submodules.svg)
 
-Complex Math Engine（CME）接收整数张量，也接收由 INT32/INT16 dtype 分别编码的 binary32/binary16 位型容器。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式把元素转换成内部 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。兼容名称 FP32_ADD、FP32_SUM 和 FP32_MAC 由命令 dtype 选择 FP32 SIMD×2 或 FP16 SIMD×8；I2F/F2I 可显式转换，MIXED_FMA 也可夹带转换参数。软件只复制和提交原始位型，不在 CPU 上执行浮点运算。
+单物理流水是资源对照配置；当前公共后端为两条物理流水，在线 PV 可选八条，详见本节。
 
-CME 只实例化两个相同的 mixed FMA 流水。每个单元可重构为一条 FP32 FMA 或四条独立 FP16 FMA，因此合计为 FP32 SIMD×2/FP16 SIMD×8。ADD 通过 `A×1+B`、乘法通过 `A×B+0` 映射到同一后端；SUM、MAC、显式转换及通用复合函数均由顶层仲裁复用它。通用复合函数通过微状态使用单元 0 的 FP32 模式，不再保留独立浮点乘法器或加法器。
+Complex Math Engine（CME）接收整数张量，也接收由 INT32/INT16 dtype 分别承载的 binary32/binary16 位型。激活函数、Softmax、Norm 和幂指数 ADD_RESCALE 使用内部浮点算术；定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 使用 offset、Q31 multiplier/shift。I2F/F2I 可显式转换，MIXED_FMA 接收混合整数/浮点操作数。软件传送位型和静态参数，不在 CPU 上执行这些浮点算子。
 
-mixed FMA 依次寄存输入/分类、可选 I2F 归一化与舍入、指数对齐、四个 12×12 乘法 tile、FP32 部分积重构、加减、LZC、规格化移位及末端舍入/打包。FP32 将 24×24 尾数拆为四个 tile，FP16 把四个 tile 分配给四个 11×11 lane；加法、LZC 和移位逻辑按模式共享控制边界。流水采用全局弹性使能和 ready/valid，输出阻塞时保持全部级间寄存器。RTL 不使用 `max_fanout`、`keep` 或 `dont_touch` 等综合属性，时序只依靠代码结构、寄存切分与 FIFO 隔离收敛。
+公共 `npu_complex_fma_pair_pipeline` 保留两条物理混合精度 FMA，各自有两项响应 FIFO。
+每条输入 word 为 64 bit，FP32 使用低 32 bit，`FP16_ELEMENTS=4` 可并行处理四个 half。
+两条物理流水的饱和上限为两个 FP32 或八个 FP16/拍，实际仍受输入和写回限制。
+单物理流水是可配置的资源对照方式，不能用旧单流水描述当前默认后端。
 
-RoPE、ADD/SUM/MAC 和 MIXED_FMA 使用流式访存前端；请求槽、地址标签 FIFO、共享算术流水与写回 FIFO 允许 L1 访问、计算和写回重叠。算术核可每拍接收一个 FP32×2 或 FP16×8 计算块，端到端吞吐仍受单个共享 L1 端口的读写流量限制。
+ADD 使用 `A×1+C`，MUL 使用 `A×B+0`，MAC 使用三操作数 FMA，共用乘加组件。
+公共 lane 0 还处理 scalar math，`shared_alu_flight_q` 在此期间保护返回归属并阻止冲突请求。
+因此该标量接口不具备独立的每拍吞吐能力；函数内部的顺序依赖也不会因 FMA 复制而消失。
+
+在线 Softmax/PV 的 `ONLINE_LANES=8` 配置复用公共两路并补六路 FP32 流水，按整组原子发射、
+保留每 lane tag、对应返回一同退休。PV value 读取为 128 bit，内部 numerator bank 保存
+每 lane 的统计状态；Q、V、权重广播和反馈依赖共同决定实际使用率。四路兼容配置应同时
+检查逻辑 lane 数和物理流水数，不能用逻辑端口数量推导算力。
+
+物理 FMA 包含分类、可选 I2F、指数对齐、部分积、加减、LZC、规格化和末端 RNE，反压时
+保持数据及 tag。packed FP16 计算与最终定点写回宽度不同：定点出口每拍转换一个 64-bit
+word，含四个 FP16 或两个 FP32；八个 FP16 的块用两拍输出，不增加虚拟写带宽。
+
+RoPE、ADD/SUM/MAC 和 MIXED_FMA 使用各自的槽、读 tag 和写队列以重叠读、算、写。
+普通请求口和独立写口分别接到 L1 客户端；在线 PV 另有 128-bit 读口。Complex 一次只保存
+一项活动任务，各流复用共享算术，不能把 Matrix/Complex 跨引擎并行等同于多个 Complex
+算子可任意同时运行。归约、供数、返回等待及同 bank 竞争均计入任务周期。
 
 ### 13.2 模块级信号
 
@@ -3865,8 +4552,10 @@ RoPE、ADD/SUM/MAC 和 MIXED_FMA 使用流式访存前端；请求槽、地址�
 | 信号 | 方向 | 位宽 | 作用 |
 | --- | --- | ---: | --- |
 | `clk_i`、`reset_n` | Input | 各 1 | Core 时钟与低有效异步复位 |
+| `external_write_hazard_i` | Input | 1 | 指示外部共享 L1 客户端存在同址写冲突；相关流式引擎据此保持写回或推迟危险访问 |
+| `write_intent_o`、`write_intent_addr_o` | Output | 1 / 21 | 提前声明当前任务的写意图及 L1 字节地址，供顶层共享写冲突检查；不代表写事务已握手 |
 | `task_valid_i`、`task_ready_o` | Input/Output | 各 1 | 任务握手；ready 仅在 `ST_IDLE` 为 1 |
-| `opcode_i` | Input | 8 | `0x80`～`0x84`、`0x86`～`0x8b` 中已经启用的 CME 操作码 |
+| `opcode_i` | Input | 8 | 第 6 章列出的 Complex opcode；具体接受集合受 legacy/stream 参数裁剪影响 |
 | `command_id_i` | Input | 12 | 内部任务编号 |
 | `desc_i` | Input | 2048 | CME 发射暂存提供的当前任务 Task Context |
 | `done_valid_o`、`done_ready_i` | Output/Input | 各 1 | 完成握手 |
@@ -3875,16 +4564,33 @@ RoPE、ADD/SUM/MAC 和 MIXED_FMA 使用流式访存前端；请求槽、地址�
 | `done_progress_o` | Output | 64 | 已成功写完的输出元素数 |
 | `l1_req_valid_o`、`l1_req_ready_i` | Output/Input | 各 1 | L1 请求握手 |
 | `l1_req_write_o` | Output | 1 | 读写方向 |
-| `l1_req_addr_o` | Output | 20 | 8B 对齐的 L1 地址 |
+| `l1_req_addr_o` | Output | 21 | 8B 对齐的 L1 地址 |
 | `l1_req_wdata_o` | Output | 64 | 写数据 |
 | `l1_req_wstrb_o` | Output | 8 | 字节写使能 |
 | `l1_rsp_valid_i`、`l1_rsp_ready_o` | Input/Output | 各 1 | L1 响应握手 |
 | `l1_rsp_rdata_i` | Input | 64 | L1 读数据 |
 | `l1_rsp_status_i` | Input | 3 | L1 状态 |
 
+Complex 另有一组只写方向的独立 L1 端口。它在 `npu_single_core_top` 中接到第七个普通客户端，不与普通 Complex 请求口在引擎内部仲裁；当前主要用于支持读旧数据、计算新数据和写回同时推进的流式操作。没有独立读数据字段，因为该端口不发起读请求。
+
+| 信号 | 方向 | 位宽 | 作用 |
+| --- | --- | ---: | --- |
+| `l1_write_req_valid_o`、`l1_write_req_ready_i` | Output/Input | 各 1 | 独立写请求握手；ready/valid 同时为 1 时接受一次写入 |
+| `l1_write_req_addr_o` | Output | 21 | 8-byte 对齐的 L1 字节地址 |
+| `l1_write_req_wdata_o` | Output | 64 | 写入数据 |
+| `l1_write_req_wstrb_o` | Output | 8 | 每字节写使能 |
+| `l1_write_rsp_valid_i`、`l1_write_rsp_ready_o` | Input/Output | 各 1 | 独立写响应握手 |
+| `l1_write_rsp_status_i` | Input | 3 | L1 写状态；失败按当前任务首错规则形成错误完成 |
+
+独立端口表示引擎可同时提出一笔普通端口请求和一笔专用写请求，不表示 L1 每 bank 有两个读口或任意地址上的双写能力。实际接受率仍受 L1 bank 仲裁、bank/row 冲突、写队列空间及返回背压限制；同一拍的两个引擎请求也不保证落在不同 bank。
+
 模块没有独立的 `busy`、I2F active、FP active、F2I active 或 numeric flag 输出。接口接收任务后至完成握手前视为忙，内部数学阶段不构成软件可见状态。
 
 复杂数学执行单元的复位清除主状态、phase、status、fault address 和 progress。Task Context、行列计数、输入值、统计值、FP32 工作值、数学请求 payload 和写回数据寄存器不依赖复位清零。新任务在 `ST_IDLE` 锁存 Task Context，每行在 `ST_ROW_INIT` 初始化该行所需统计寄存器，数学状态在发出请求前装入操作数。主状态回到 `ST_IDLE` 后，L1 请求 valid 和 done valid 均为 0。
+
+在线 PV 另有 `pv_read_valid_o/ready_i`、21-bit `pv_read_addr_o`、
+`pv_read_rsp_valid_i/ready_o`、128-bit `pv_read_rsp_data_i` 和 3-bit status。
+此口在 fabric 展开为两个有序 64-bit bank lane，错误与数据一同返回，不能仅接低 word。
 
 ### 13.3 指令展开得到的 CME Task Context
 
@@ -3948,6 +4654,12 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | ADD_RESCALE 整数定点模式 | INT8 或 INT16 | 与 src0 相同，可广播 | 与 src0 相同 | 64-byte L1BUF 定点数值参数记录 |
 | MUL_RESCALE | INT8 或 INT16 | 与 src0 相同，可广播 | 与 src0 相同 | 64-byte L1BUF 乘法定点数值参数记录 |
 | REQUANTIZE | INT8、INT16 或 INT32 | 无 | INT4、INT8 或 INT16 | 64-byte L1BUF 重量化定点参数记录 |
+
+ARGMAX 的 `matrix_tiled_c=1`（cmd128 payload bit12）选择单行 Matrix compact-C 布局，支持
+INT8 或 INT16：每 64-byte tile 的前 16 或 32 byte 存放 16 个有效列，其余空间不参与比较。
+元素 $i$ 的地址为 `base + (i/16)*64 + (i%16)*element_bytes`。该模式与 raw binary32 输入互斥；
+PARTIAL/FINAL 链的 dtype 必须一致，索引相对有效元素的拼接序列累计，不包含 tile padding。
+连续读取每拍分别比较八个 INT8 或四个 INT16 候选，输出均为一个 INT32 全局索引。
 
 signed4 指数 $e\in[-8,7]$ 展开成精确 FP32 幂
 
@@ -4514,140 +5226,194 @@ CME 外层状态机如下：
 
 ## 14. MIF 与 AXI Master
 
+本章的 64-bit `npu_axi_mif_master` 接口和单 beat 写描述适用于控制/兼容子通路。
+SoC 外部 Master 是该子通路与原生宽 DMA 的仲裁结果，其参数化端口以第 5.2 节为准。
+不能用本章局部 `RID=0`、`AWLEN=0` 要求覆盖原生 bulk burst 或系统来源 ID。
+
+
 ### 14.1 数据通路与地址规定
 
-![MIF 与 AXI Master 子模块连接](./_assets/npu_mif_submodules.svg)
+![三类请求仲裁、有序读环和独立写上下文](./_assets/npu_mif_burst_architecture.svg)
 
-MIF 接收 DMA 发出的物理地址请求，并通过顶层 `m_axi_*` AXI Master 访问 SoC AXI Fabric。系统存储和其他允许访问的 AXI Slave 都接在 Fabric 上，NPU 不为 DDR 设置专用直连端口。
+系统存储通路接收 DMA、Program Sequencer 和外部描述符装载器三类请求，经两级仲裁与两项请求 FIFO 后交给 AXI MIF Master。Matrix 与 Complex 的普通张量访问通过 L1BUF，不直接占用 AXI Master；其外存数据由 DMA 搬运。程序与描述符读取使用同一个 Master，不是独立 DDR 通道，也不能省略它们对有效带宽的消耗。
 
+NPU 使用物理字节地址，不包含页表翻译。指令基址、程序起始地址及内部请求使用 48-bit 地址容器；Master 的外部地址宽度由 `AXI_ADDR_W` 指定，默认 40 bit。MIF 在检查通过后发送原物理地址的低 `AXI_ADDR_W` 位，不为其增加隐含 DDR 基址。默认配置要求首地址与末 beat 起始地址的 bit `[47:40]` 全零。64-bit CPU 指针只有落在 NPU 可表示的物理范围内才可直接使用，不能通过简单截断获得合法地址。
 
+Master 的参数 `READ_OUTSTANDING` 默认为 8，表示读事务环可保存的读 burst 数；每项保存物理起始地址与 9-bit beat 数。所有读使用 AXI ID 0，因此读返回按发出顺序处理。另有一个独立写上下文，保存地址、一个 64-bit 数据、strobe、AW/W 完成位与 B 结果。活动读流可以与此写上下文重叠，但不提供多个并发写事务或多 beat 写 burst。
 
-软件、编译器、Runtime 和驱动提供给 NPU 的所有全局地址都是物理字节地址。`INPUT_BASE`、`WEIGHT_BASE`、`WORK_BASE`、`OUTPUT_BASE`、`KV_BASE`、DMA 指令中的全局地址引用、运行配置中的输入输出地址和权重地址都遵守这一规定。MIF 不进行地址重写，检查通过后直接把物理地址低 `PA_W` 位送入 AXI `ARADDR` 或 `AWADDR`。
+读请求长度为 1～256 个 64-bit beat，`ARLEN=beat_count-1`。写请求固定 `AWLEN=0`、`WLAST=1`。两方向均使用 INCR burst、`SIZE=3`、ID 0、`LOCK=0`、`CACHE=4'b0011`、`PROT=0`、`QOS=0`。是否能达到连续每拍一个读 beat 取决于外部 R 通道、内部响应消费和请求供给，不能由配置八项环直接推定。
 
-指令和内部接口保留 48-bit 地址容器，顶层 AXI 地址宽度为 40 bit。因此提交给 MIF 的地址必须满足：
+### 14.2 Master 模块级接口
 
-$$
-p[47:40]=0.
-$$
+以下方向以 AXI MIF Master 为参照。系统请求仲裁器的三路接口具有相同单路字段；两项请求 FIFO 保存 `{write,addr,wdata,wstrb,burst_len}`，总宽为 $1+48+64+8+8=129$ bit。响应不穿过该请求 FIFO，而直接从 Master 返回仲裁器。
 
-对任一合法 `PA_W` 参数，地址高于 `PA_W-1` 的全部 bit 必须为 0。MIF 还使用 LSC 配置的物理地址允许范围检查访问；软件必须先配置该范围，再提交 DMA 任务。
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停、错误与复位行为 |
+| --- | --- | ---: | --- | --- | --- |
+| `clk_i` | Input | 1 | 请求、AXI 通道与返回队列工作时钟 | 上升沿 | 当前集成在 Core 时钟域工作 |
+| `reset_n` | Input | 1 | 低有效控制复位 | 低电平有效 | 清读环、写上下文、返回有效及首错状态 |
+| `req_valid_i` | Input | 1 | 当前内部请求有效 | 与 ready 同时为 1 接收 | 发起方等待期间保持整项请求 |
+| `req_ready_o` | Output | 1 | Master 可接收当前请求 | 空闲或允许扩展的读窗口 | 活动窗口还检查地址、读环容量及写上下文状态 |
+| `req_write_i` | Input | 1 | 0 读、1 写 | 请求有效 | 写必须使用单 beat 编码 |
+| `req_addr_i` | Input | 48 | 第一个 beat 的物理字节地址 | 请求握手采样 | 未对齐、越界或不能表示时不发 AXI |
+| `req_wdata_i` | Input | 64 | 单 beat 写数据 | 写请求有效 | 请求暂停时保持；读请求忽略 |
+| `req_wstrb_i` | Input | 8 | 写字节使能 | 写请求有效 | 与写数据保存；不改变地址检查范围 |
+| `req_burst_len_i` | Input | 8 | 读 beat 数减一；写固定为 0 | 请求有效 | 读允许 0～255，仍须满足 4 KiB 检查 |
+| `rsp_valid_o` | Output | 1 | 当前内部返回存在 | 返回选择有效 | 读数据优先，其次挂起写响应，再次内部检查响应 |
+| `rsp_ready_i` | Input | 1 | 当前请求源可消费返回 | 与 valid 同时为 1 消费 | R 队列与写完成记录各自保存待消费结果 |
+| `rsp_rdata_o` | Output | 64 | 读 beat 数据 | 成功或错误读返回 | 写或地址检查返回为零；读错误数据不得用于计算 |
+| `rsp_status_o` | Output | 3 | `NPU_MEM_*` 状态 | 内部返回有效 | 每个读 beat 单独检查；写为对应 B 状态 |
+| `addr_base_i` | Input | 48 | 第一个允许的 beat 起始地址 | 每项请求地址检查 | 活动事务期间软件保持配置，检查通过后不重写地址 |
+| `addr_limit_i` | Input | 48 | 最后允许的 beat 起始地址 | 每项请求地址检查 | 不是最后一个有效字节地址；小于 base 时拒绝 |
+| `error_clear_i` | Input | 1 | 清除 Master 首错有效位 | 工作时钟沿 | 同拍有新错误时新错误保留 |
+| `error_valid_o` | Output | 1 | 已保存首次接口错误 | 保持到明确清除或复位 | 不是单拍脉冲；不随后续成功事务自动清除 |
+| `error_addr_o` | Output | 48 | 首错物理地址 | error valid 时解释 | 读错误为 burst 起始地址，写错误为写请求地址 |
+| `error_status_o` | Output | 3 | 首错内部状态 | error valid 时解释 | 后续错误不覆盖未清除的首错 |
+| `mif_idle_o` | Output | 1 | Master 处于空闲且无独立写或挂起写响应 | 受控排空检查 | 不包括上游仲裁器、请求 FIFO 和外部尚未握手请求 |
 
-MIF 同时最多处理一个内部请求和一个 AXI 事务。读请求支持 1～256 个 64-bit beat，`ARLEN=req_burst_len_i`；写请求固定为一个 beat，`AWLEN=0`、`WLAST=1`。读写都使用 `ARSIZE=AWSIZE=3`、`ARBURST=AWBURST=INCR`，AXI ID 固定为 0。DMA 对齐快速路径直接给出读长度，MIF 不自行合并相邻请求。
+内部响应不带 tag、读写方向或 `last` 信号。接收方根据已经接收的读长度与写请求数跟踪返回，仲裁器保存当前响应归属，读 burst 不能在中途交给另一个客户端。该接口不等价于可按任意事务编号乱序返回的 AXI 网络。AXI 各通道单独列于下表，名称与 Master 端口一致。
 
-### 14.2 DMA 到 MIF 的内部接口
-
-| 信号 | MIF 方向 | 位宽 | 说明 |
-| --- | --- | ---: | --- |
-| `req_valid_i` | Input | 1 | DMA 请求有效 |
-| `req_ready_o` | Output | 1 | MIF 可以接收请求 |
-| `req_write_i` | Input | 1 | 0 为读，1 为写 |
-| `req_addr_i` | Input | 48 | 8B 对齐的物理字节地址 |
-| `req_wdata_i` | Input | 64 | 写数据；读请求忽略 |
-| `req_wstrb_i` | Input | 8 | 每个 bit 控制一个写字节 |
-| `req_burst_len_i` | Input | 8 | beat 数减 1；读请求使用，写请求必须为 0 |
-| `rsp_valid_o` | Output | 1 | 内部响应有效 |
-| `rsp_ready_i` | Input | 1 | DMA 可以接收响应 |
-| `rsp_rdata_o` | Output | 64 | 读数据；写完成时为 0 |
-| `rsp_status_o` | Output | 3 | `NPU_MEM_*` 状态 |
-| `addr_base_i` | Input | 48 | 允许访问的第一个物理 beat 起始地址 |
-| `addr_limit_i` | Input | 48 | 允许访问的最后一个物理 beat 起始地址 |
-
-`req_valid_i && req_ready_o` 时，MIF 保存请求地址、读写方向、写数据、写使能和读长度。请求一旦保存，`req_ready_o` 保持为 0，直到整个 AXI 事务结束并回到 `MIF_IDLE`。接口不携带请求 tag或任务编号；内部响应没有 last 信号，MIF 与 DMA 分别保存剩余 beat 数。
-
-请求 valid 等待 ready 时，DMA 必须保持地址、读写方向、写数据和写使能不变。响应 valid 等待 ready 时，MIF 必须保持读数据和 status 不变。
+| 信号 | 方向 | 位宽 | 功能 | 有效条件 | 暂停、错误与复位行为 |
+| --- | --- | ---: | --- | --- | --- |
+| `m_axi_awid_o` | Output | AXI_M_ID_W，默认8 | 写事务 ID | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awaddr_o` | Output | AXI_M_ADDR_W，默认40 | MIF 检查后的物理字节地址 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awlen_o` | Output | 8 | 固定为 0，每次写一个 64-bit beat | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awsize_o` | Output | 3 | 每个 beat 的字节数；64-bit 满 beat 时为 3 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awburst_o` | Output | 2 | 固定使用 INCR | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awlock_o` | Output | 1 | 固定为 0，不产生独占访问 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awcache_o` | Output | 4 | 写事务存储属性，默认值见下文 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awprot_o` | Output | 3 | 权限和指令/数据属性 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awqos_o` | Output | 4 | 服务质量值固定为 0 | `m_axi_awvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_awvalid_o` | Output | 1 | 写地址有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_awready_i` | Input | 1 | 接收方可接收写地址 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `m_axi_wdata_o` | Output | 64 | 写数据 | `m_axi_wvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_wstrb_o` | Output | 8 | 每个字节一个有效位 | `m_axi_wvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_wlast_o` | Output | 1 | 当前 burst 的最后一个 beat | `m_axi_wvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_wvalid_o` | Output | 1 | 写数据有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_wready_i` | Input | 1 | 接收方可接收写数据 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `m_axi_bid_i` | Input | AXI_M_ID_W，默认8 | 写响应 ID | `m_axi_bvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_bresp_i` | Input | 2 | `OKAY`、`SLVERR` 或 `DECERR` | `m_axi_bvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_bvalid_i` | Input | 1 | 写响应有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_bready_o` | Output | 1 | NPU 可接收写响应 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `m_axi_arid_o` | Output | AXI_M_ID_W，默认8 | 读事务 ID | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_araddr_o` | Output | AXI_M_ADDR_W，默认40 | MIF 检查后的物理字节地址 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arlen_o` | Output | 8 | 读burst的beat数减1；0..255对应1..256个beat | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arsize_o` | Output | 3 | 每个 beat 的字节数 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arburst_o` | Output | 2 | 固定使用 INCR | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arlock_o` | Output | 1 | 固定为 0，不产生独占访问 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arcache_o` | Output | 4 | 读事务存储属性，默认值见下文 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arprot_o` | Output | 3 | 权限和指令/数据属性 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arqos_o` | Output | 4 | 服务质量值固定为 0 | `m_axi_arvalid_o`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_arvalid_o` | Output | 1 | 读地址有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_arready_i` | Input | 1 | 接收方可接收读地址 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
+| `m_axi_rid_i` | Input | AXI_M_ID_W，默认8 | 读返回 ID | `m_axi_rvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_rdata_i` | Input | 64 | 读返回数据 | `m_axi_rvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_rresp_i` | Input | 2 | 读返回状态 | `m_axi_rvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_rlast_i` | Input | 1 | 当前 burst 的最后一个 beat | `m_axi_rvalid_i`有效时 | 发送方在valid且ready为0时保持；valid为0时载荷无效 |
+| `m_axi_rvalid_i` | Input | 1 | 读返回有效 | 本通道载荷有效 | 发送方保持有效和载荷至ready；复位清除发送有效状态 |
+| `m_axi_rready_o` | Output | 1 | NPU 可接收读返回 | 本通道valid与本信号同时为1时接受 | 由接收容量决定，可反压；不表示其他通道同时就绪 |
 
 ### 14.3 物理地址检查
 
-令首 beat 起始地址为 \(p_0\)，读请求长度字段为 \(L=req\_burst\_len_i\)，则末 beat 起始地址为：
+令首地址为 $p_0$，长度字段为 $L$，则实际 beat 数为 $L+1$，末 beat 起始地址和末字节地址分别为：
 
 $$
-p_{\mathrm{last}}=p_0+8L.
+p_{\mathrm{last}}=p_0+8L,\qquad p_{\mathrm{end}}=p_0+8L+7.
 $$
 
-MIF 在发出 AXI 请求前依次检查：
+发出 AXI 前检查：
 
-1. `req_addr_i[2:0]=0`，即首地址按 8B 对齐；
-2. 首地址与末 beat 起始地址都能由 AXI 地址宽度表示；
-3. `p_0+8L` 的 48-bit 加法不发生回绕；
-4. `addr_base_i <= p_0` 且 `p_last <= addr_limit_i`；
-5. `addr_limit_i` 不小于 `addr_base_i`；
-6. 读请求最后一个 beat 的末字节不越过当前 4KiB 段；
-7. 写请求的 `req_burst_len_i` 必须为 0。
+1. $p_0$ 按 8 B 对齐；
+2. 用 49-bit 中间和计算 $p_{\mathrm{last}}$，不允许 48-bit 回绕；
+3. $p_0$ 与 $p_{\mathrm{last}}$ 都可以由外部 `AXI_ADDR_W` 表示；
+4. `addr_limit_i>=addr_base_i`，且 $p_0\ge\mathrm{base}$、$p_{\mathrm{last}}\le\mathrm{limit}$；
+5. 读的 $p_{\mathrm{end}}$ 不越过首地址所在的 4 KiB 段；
+6. 写的长度字段等于零。
 
-`addr_limit_i` 表示最后允许的 beat 起始地址，不是最后允许的字节地址。检查失败时，MIF 不发出 AXI 请求，直接生成 `NPU_MEM_ADDR` 响应并保存出错的物理地址。系统顶层和所有模块级请求方都必须保证 `req_burst_len_i<=15`；MIF 不对大于 15 的编码执行第二次检查。
+在 `MIF_IDLE` 接收检查失败的请求后，Master 不发 AR/AW/W，进入内部响应状态，以 `NPU_MEM_ADDR` 返回一项错误并保存原始请求地址。活动读窗口中的追加请求还在 `req_ready_o` 条件中检查合法性；非法请求不能在该窗口被接收，要等待状态允许空闲检查路径处理。不能假定任何错误请求都可与既有 burst 同拍入环。
 
-> [!note] 检查发生的时刻
-> 指令中的全局地址先由 TaskScheduler 展开并交给 DMA。`PA_W=40` 的高位检查和 `M_AXI_ADDR_BASE/LIMIT` 检查由 MIF 在每个内部请求握手后、发出 AXI 地址前完成，不属于 CFE 接收结果，也不保证在 DMA 任务刚启动时已经完成。软件必须等待任务终态后再认定全部物理地址有效。
+例如 base=`0x1000`、limit=`0x1018` 时，四个允许的 beat 起始地址是 `0x1000/1008/1010/1018`。从 `0x1000` 读取四 beat 合法；从 `0x1008` 读取四 beat 超限；从 `0x1004` 读取一个 beat 因未对齐而失败。从 `0x1ff8` 读取一个 beat 合法，两 beat 则跨越 4 KiB 段。长度字段虽然可以编码 256 beat，也不能绕过地址段检查。
 
-例如 `base=0x1000`、`limit=0x1018` 时，允许的单 beat 起始地址为 `0x1000`、`0x1008`、`0x1010` 和 `0x1018`。若从 `0x1000` 发起 4 beat 读，则 `L=3`、`p_last=0x1018`，请求合法；若从 `0x1008` 发起相同读，则末 beat 起始地址为 `0x1020`，请求被拒绝。地址 `0x1004` 也因未按 8B 对齐而被拒绝。
+允许范围以 beat 起始地址定义，软件配置若来自字节区间 `[B,E]`，应确保最后一个允许 word 的八个字节均属于该区间，再求得相应 limit。全局地址的检查发生在具体存储请求执行时，命令被 CFE 接收或任务被 Scheduler 接纳不证明后续全部地址访问都会成功。
 
-### 14.4 状态机
+### 14.4 主状态与并行控制
 
-![系统存储接口状态机](./_assets/npu_mif_state_machine.svg)
+Master 主状态负责读事务生命周期及从空闲开始的写事务；独立写活动位在读状态之外保存 AW/W/B 进展。因此只画六个主状态而不解释写上下文，会错误地把当前设计理解为纯串行控制。
 
-| 状态 | 主要动作 | 离开条件 |
+| 主状态 | 主要动作 | 离开条件 |
 | --- | --- | --- |
-| `MIF_IDLE` | 等待并保存一个 DMA 请求，同时完成地址检查 | 检查失败进入内部响应；读请求进入读地址状态；写请求进入写发出状态 |
-| `MIF_READ_ADDR` | 保持 AXI AR 通道字段 | AR 握手 |
-| `MIF_READ_DATA` | 等待当前 R beat | R 握手并检查 RID、期望的 RLAST 和 RRESP，随后进入内部响应 |
-| `MIF_WRITE_ISSUE` | 独立保持 AWVALID 和 WVALID | AW 与 W 都完成握手 |
-| `MIF_WRITE_RESP` | 等待 B response | B 握手并检查 BID、BRESP |
-| `MIF_INTERNAL_RESP` | 保持当前 DMA 响应和首错信息 | 响应握手后，读事务还有 beat 时把请求地址增加 8 并返回 `MIF_READ_DATA`，否则回到 `MIF_IDLE` |
+| `MIF_IDLE` | 接收一项请求并检查；读请求初始化读环，写请求初始化写上下文 | 读进入 `MIF_READ_ADDR`；写进入 `MIF_WRITE_ISSUE`；错误进入 `MIF_INTERNAL_RESP` |
+| `MIF_READ_ADDR` | 发出首个 AR，可接收同窗口追加读或允许的独立写 | 首个 AR 握手后装入当前 burst 剩余 beat 数，进入 `MIF_READ_DATA` |
+| `MIF_READ_DATA` | 发后续 AR，接 R、排队并返回；独立写上下文可同时推进 | 所有读与返回、独立写及其响应均排空后回空闲 |
+| `MIF_WRITE_ISSUE` | 从空闲启动的写分别保持 AW 与 W | 两通道均完成握手后进入 `MIF_WRITE_RESP` |
+| `MIF_WRITE_RESP` | 接收 B，检查 ID 与响应并形成内部结果 | B 握手后进入 `MIF_INTERNAL_RESP` |
+| `MIF_INTERNAL_RESP` | 返回地址检查错误或独占写结果 | 返回握手后回空闲 |
 
-AW 与 W 可以在不同周期握手。`aw_done_q` 和 `w_done_q` 分别记录两个通道是否已经完成；只有二者都完成后才进入 `MIF_WRITE_RESP`。任一通道暂停时，已完成的通道不会重复发出请求，未完成通道的 valid 与 payload 保持不变。
+读环分别记录已接收请求位置、尚待 AR 发出位置与当前返回位置。读 burst 的最后一个 AXI R beat 被接收时释放该 burst 的环占用，并前进当前返回指针；这与该 beat 已经被内部客户端消费不同，后者可能仍位于两项响应队列中。环空并不意味着所有 R 返回都已经退休。
+
+在读窗口中，`req_ready_o` 要求读环占用小于 `READ_OUTSTANDING`，因此满环也会暂时阻止追加写。追加读还要求地址及 4 KiB 检查通过；追加写要求长度为零、没有活动写且没有等待交付的写结果。独立写有效期间，合法读仍可继续填充有空位的读环，不因等待 B 而关闭全部读请求。
 
 ### 14.5 读请求功能时序
 
-![系统存储接口 AXI 读时序](./_assets/npu_mif_read_timing.svg)
+一次读窗口可按下表运行；周期间隔由 AXI ready/valid 决定，不把各行假定为相邻周期。
 
-每个读返回都要求 `RID=0`，并检查：
+| 阶段 | 行为 | 允许的重叠 |
+| --- | --- | --- |
+| 请求入环 | 保存地址与 $L+1$ | 先前 AR 或 R 仍可能活动 |
+| AR 发出 | 从尚未发出项生成 ARADDR/ARLEN，ID 固定 0 | 在接收当前 burst 的 R 时可以发下一个 AR |
+| R 接收 | 检查 RID、RLAST、RRESP；写入两项返回队列 | 客户端取走旧队首时可接收新 beat |
+| burst 结束 | 期望最后一拍 R 握手后前进返回指针 | 可装入已发下一个 burst 的剩余 beat 数 |
+| 内部消费 | 按顺序交付每个读 beat 的数据与 status | 与后续 R 接收和独立 AXI 写活动重叠 |
 
-```text
-m_axi_rlast_i == (read_beats_remaining_q == 1)
-```
+R 检查要求 `RID=0`，且 `RLAST == (当前burst剩余beat数==1)`。不满足时该 beat 状态为 `NPU_MEM_PROTOCOL`。RRESP 的 `00/10/11` 分别转成 OK/SLVERR/DECERR，`01` 返回协议错误。接收的 R 数据和状态存入同一项，不能把另一拍错误标志配给当前数据。
 
-条件不满足时，MIF 返回 `NPU_MEM_PROTOCOL`。`RRESP=OKAY` 返回 OK；`SLVERR` 与 `DECERR` 分别转成对应的内部状态，其他响应编码返回协议错误。出错后 MIF 不自行提前终止已经发出的 AXI 事务，DMA 使用 `ST_BURST_DRAIN` 接收剩余内部响应。
+返回队列最多两项。未满时可接 R；满但本拍将消费队首时也可接新 R，从而在持续供给与消费条件下维持每拍一个 beat。客户端暂停且两项已满时 `RREADY=0`，外部 AXI Slave 必须保持 R 字段。AR 被暂停时，当前发出指针不推进，地址、长度与属性保持。
 
-当 `ARREADY=0` 时，MIF 保持 `ARVALID`、地址和 AXI 属性。当当前 R beat 已经形成内部响应但 DMA 尚未接收时，MIF 令 `RREADY=0` 并保持响应数据与状态。内部响应握手后，还有 beat 时 `req_addr_q` 增加 8，再返回 `MIF_READ_DATA`。
+读错误不会由 Master 提前撤销已经发出的后续 burst。上层必须继续接收预定返回并处理错误，不能在错误后立即换请求源或复位通道。内部没有 `rsp_last`，归属仲裁按请求长度累计返回数，并将地址检查的一项错误作为特殊终止情况处理。错误响应的数据即使非零也不能作为有效张量值使用。
 
 ### 14.6 写请求功能时序
 
-![系统存储接口 AXI 写时序](./_assets/npu_mif_write_timing.svg)
+独占写与读窗口中的写都只保存一个 beat。AW 与 W 的握手独立，分别由完成位防止重复发送。AWREADY 暂停时保持 AW 字段；WREADY 暂停时保持 WDATA、WSTRB 与 WLAST。两个通道都完成后才接受对应 B 返回。
 
-写响应要求 `BID=0`。BID 不符时返回 `NPU_MEM_PROTOCOL`；BRESP 按与读响应相同的方法处理。任务成功必须晚于 B response 成功握手，不能把 AW 或 W 握手当作写完成。
+写要求 `BID=0`，BRESP 按读响应相同规则转成内部状态。B 成功握手表示此事务的 AXI 写完成，而内部写结果可能仍需等待仲裁器和客户端接收。任务成功必须晚于此结果被相应 DMA 控制逻辑确认，不能把 AW/W 握手或 `write_active` 清零单独作为任务完成依据。
 
-当 `AWREADY=0` 或 `WREADY=0` 时，对应通道保持 valid 与 payload。两个通道分别握手后，MIF 只等待 B response，不得再次发出相同 AW 或 W。
+读窗口中的写在 B 到达后进入挂起写响应记录。共享内部返回选择优先交付读队列的队首，再交付该写结果，因此读数据与写结果可能不按它们的请求接收先后交替。仲裁器在整个窗口内保持同一请求源，不能将该共享返回当成跨不同客户端的无 tag 乱序网络。写结果未消费以前不接收下一项追加写。
+
+从空闲开始的写走 `MIF_WRITE_ISSUE/RESP/INTERNAL_RESP`，该主状态期间不会建立新的读窗口。因此“支持读写重叠”准确指活动读窗口能够容纳独立写，不表示任何请求排列都能达到全双工。若上游两项 FIFO 的队首写受阻，队尾读也不能越过该写；编译器与 DMA 发射需要利用已建立的读窗口安排写回。
 
 ### 14.7 错误保存、空闲与复位
 
-`mif_idle_o` 只在 `state_q=MIF_IDLE` 且没有待返回响应时为 1。MIF 在内部响应状态发现 status 非 OK 时保存 `error_valid_o`、48-bit 物理地址和 3-bit status，并保持到 `error_clear_i=1`。清除旧错误与保存新错误同周期发生时，新错误优先保留。顶层把该错误送入 LSC 的汇总接口错误输入。
+`error_valid_o` 保持首次错误，直到 `error_clear_i` 或复位。清旧错误与记录新错误同拍时，新错误优先；错误仍有效时后续故障不覆盖其地址和状态。该信号送 LSC 汇总，但不直接等同于外部 CPU 中断线；中断保持与清除规则由 LSC 决定。
 
-地址类错误保存原始物理地址。AXI 写错误保存对应事务的物理起始地址；AXI 读错误保存发生错误的当前 R beat 地址，因为 `req_addr_q` 会在每个内部响应握手后增加 8。软件读取故障地址时得到物理地址，因此可以直接与生成配置和 SoC 地址表比较。
+读错误保存当前返回 burst 的起始地址，而非逐 beat 精确地址。读环只保存起点和长度，没有为首错形成 `burst_base+beat_offset`。写错误保存其请求地址，内部地址检查错误保存原始 48-bit 请求地址。软件可用此地址定位 burst 和缓冲区，但不能据此宣称已经定位到某一个错误字节。
 
-MIF 的 `reset_n` 复位状态机、请求 valid、AW/W 完成位、响应 valid 和错误 valid，并回到 `MIF_IDLE`。复位不要求清零地址、写数据和读数据 payload；相关 valid 为 0 时这些值无效。受控软复位必须先等待 `mif_idle_o=1`，再清除控制状态，避免遗留 AXI 返回被后续任务接收。
+`mif_idle_o` 的条件是主状态为 `MIF_IDLE`，且独立写和挂起写结果均无效。系统存储通路还包含两级仲裁状态与请求 FIFO，上层在受控停止时先禁止新来源继续提交，再等待这些来源的请求、响应计数和 Master 一并排空。Master 的 idle 不能单独证明上游 FIFO 已经为空。
 
-### 14.8 固定吞吐率边界
+异步复位把主状态、环指针/计数、当前读剩余数、AW/W 完成位、写活动位、返回队列与首错状态清零。已发到外部 AXI 的事务不能依靠本地复位取消。受控软复位必须在排空后实施；若外部系统同时强制复位整个 AXI fabric，属于系统级复位流程，不与普通任务 abort 混同。
 
-MIF 与 DMA 使用单请求、单 AXI ID 的固定事务组织。MIF 只在前一项内部响应完成后接受下一项 DMA 请求；AXI ID 固定为 0。读请求为 1～256 个 64-bit beat，写请求固定为 1 个 64-bit beat。该边界使请求接受、错误保存、读返回次序和受控复位具有确定行为。
+### 14.8 吞吐容量与限制
 
-| 字段 | 位宽 | 定义 |
-| --- | ---: | --- |
-| `req_valid`、`req_ready` | 各 1 | DMA 与 MIF 的单请求握手；`req_ready` 只在 MIF 空闲时有效 |
-| `req_write` | 1 | 0 为读，1 为写 |
-| `req_addr` | `PA_W` | 第一个 beat 的物理字节地址；必须 8B 对齐且位于允许范围内 |
-| `req_burst_len` | 8 | 读请求为 beat 数减一，取值 0～15；写请求固定为 0 |
-| `wdata`、`wstrb` | 64、8 | 写请求的唯一一个 64-bit beat 及逐字节写使能 |
-| `rsp_data`、`rsp_status`、`rsp_last` | 64、3、1 | 每个读 beat 或写响应产生一项内部返回；末个读 beat 的 `rsp_last=1` |
+64-bit AXI R 通道在 100 MHz 下的理想载荷速度为 $8\times100\,\mathrm{MHz}=800\,\mathrm{MB/s}$。该值不扣除 DDR 初始延迟、bank 冲突、刷新、读写切换、AR 空隙和内部反压，也不等于模型权重有效速度。W 通道具有同样的单拍数据宽度，但当前写请求是单 beat，AW/B 往返和单上下文限制使其不能直接按此上限估计。
 
-MIF 接收请求时检查整个物理地址范围。若起始地址为 $p_0$，读 beat 数为 $n+1$，最后一个 beat 的起始地址为：
+| 结构 | 当前容量或节拍 | 性能含义 |
+| --- | --- | --- |
+| 请求 FIFO | 2 项，129 bit/项 | 隔离 ready，不允许队尾越过队首 |
+| 有序读事务环 | 默认 8 burst | 用预发 AR 隐藏部分读取延迟，不改变单 R 通道位宽 |
+| 单 burst 长度 | 1～256 beat | 每项仍要满足 4 KiB 和允许地址范围 |
+| R 返回队列 | 2 beat | 同拍进出维持连续流，满后反压 AXI |
+| 写上下文 | 1 beat，1 项 | 读窗口可重叠写；下一写需等旧写结果消费 |
+| 内部返回 | 每拍最多一项 | 读优先，写结果可能等待；无 tag/last |
 
-$$
-p_{\mathrm{last}}=p_0+8n.
-$$
+连续读达到每拍一个 beat 需要环中有已发请求、DDR 持续给 R、返回客户端持续 ready。若程序或描述符切换引起窗口排空、DMA 尚未形成下一请求或 L1 写反压，读环即使有八项容量也会空闲。系统应区分有效权重字节、指令/描述符字节、重复数据、DDR 活动周期和整 token 周期，不能用 AXI 某个局部读窗口的满速替代整个模型的带宽利用率。
 
-$p_0$ 和 $p_{\mathrm{last}}$ 必须均位于允许物理地址范围内，计算不得发生无符号溢出；读请求还不得跨越 4KiB 地址段。地址检查失败时 MIF 不驱动 AXI 地址通道，直接向 DMA 返回地址错误。AXI 返回 `SLVERR`、`DECERR`、ID 不匹配、`RLAST` 时序不符或其他协议错误时，MIF 保存首个故障地址并向 DMA 返回对应状态。
+### 14.9 三类请求的仲裁与公平性
 
-DMA 在收到一项读返回后才接受该 beat 并推进地址；写任务只有在 B response 成功握手后才进入成功终态。受控软复位先停止新请求、等待已经发出的 AR/R 或 AW/W/B 通道事务排空，再复位 MIF 控制状态。因此，软件不得根据地址或数据通道的单独握手判断 DMA 写操作完成。
+第一级仲裁把 DMA 放在 client0、程序取指放在 client1；第二级把前一级结果放在 client0、外部描述符请求放在 client1。空闲且双方均请求时，按上次服务方向轮转选择。一个来源开始取得响应后，归属保持到其累计返回数排空，不把一个读 burst 分给两个来源。
+
+client0 可以在活动窗口追加读，连续窗口大小受 `READ_OUTSTANDING` 限制；client1 正在等待时使用更小的窗口限制。集成的第一级 `DMA_WINDOW_WHILE_PROGRAM_WAITS` 默认为 4，第二级使用仲裁模块的默认等待窗口 2。这里限制的是窗口内的读请求计数，不是保证程序恰好等待四个时钟，也不是 descriptor 具有恒定延迟。
+
+活动 client0 还可向下游提出写请求，由 Master 的单写上下文和 FIFO 空间决定实际接收。写占累计响应数，但不消耗读窗口计数。归属计数按读的 beat 数、写的一项结果进行累计，同拍接收新请求与消费返回时统一计算剩余量。来源切换需要整个返回窗口结束；描述符 Cache 命中和程序预取有助于减少切换次数，但不能省略必要的数据和指令一致性处理。
+
+---
 
 ## 15. LSC、CRG 与 WDT
 
@@ -4810,7 +5576,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | Offset | 名称 | 属性 | 主要字段 |
 | ---: | --- | --- | --- |
 | `0x0000` | `NPU_VERSION` | RO | 主版本、次版本、硬件 build |
-| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x1fe7`；含外部描述符、MQR4、Dynamic A8、Program Context Guard、MQR4_INLINE 和 DYNAMIC_A8_INLINE |
+| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x1fe7`；含外部描述符、GROUP_REQUANT、Dynamic A8、Program Context Guard、GROUP_REQUANT_INLINE 和 DYNAMIC_A8_INLINE |
 | `0x0010` | `BUS_CONFIG` | RO | `BUS_DATA_W=64`、地址宽度、AXI ID 位宽 |
 | `0x0018` | `L1_CONFIG` | RO | 容量、bank 数、读延迟 |
 | `0x0020` | `MATRIX_CONFIG` | RO | `MT`、`KT`、`NT`、可接受的整数格式 |
@@ -4850,6 +5616,15 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | `0x0328` | `PROGRAM_COMPLETED` | RO | 已完成并由 sequencer ACK 的任务数 |
 | `0x0330` | `PROGRAM_CONTEXT` | RW idle-only | `[31:0]` 为绝对 position，`[63:32]` 为有效上下文 token 数；有效长度为 1～262144，且 position 不小于 `valid_tokens-1` |
 
+> [!warning] 当前配置 CSR 与物理实例的差异
+`L1_CONFIG` 的容量与 bank 字段由 `L1_BYTES`、`L1_BANKS` 参数生成，读延迟字段为 5。
+这两个参数从顶层传入 LSC，SoC 因而报告 2 MiB、64 bank，而不是旧固定十六 bank。
+其他部分能力寄存器仍包含固定编码，不能代替构建清单中的精度和裁剪配置。
+尤其 `BUS_CONFIG` 的旧 8-bit 数据宽字段不能直接表示 256，应从实际 Master 参数确认宽度，
+不能把其旧 64-bit 编码当作当前 SoC 的真实外存拍宽。
+
+同样，通用 `ISA_FEATURE=0x1fe7` 不能说明 SoC 实例保留了 Vector、FP16 mixed FMA、通用 SUM 或通用 Softmax/STAT。SoC 默认 `NPU_VECTOR_ENABLE=0`、`NPU_COMPLEX_FP16_MIXED_PIPELINE=0`、`NPU_COMPLEX_GENERIC_SUM_STREAMS=0`、`NPU_COMPLEX_GENERIC_SOFTMAX_STAT=0`，而 `NPU_COMPLEX_QWEN_NORM_ONLY_CONTROLLER=1`。因此参数 manifest 与静态 CSR 的组合才是该镜像的有效能力合同；若命令通过 CFE 但执行单元已裁剪，结果应依 opcode/engine 检查返回 `ILLEGAL_OPCODE` 或对应错误，不得把常量 feature 位当作运行成功保证。
+
 `idle-only` 寄存器在命令入口、CFE、TS、执行单元、L1BUF 或 MIF 忙时写入必须返回 `SLVERR`，原值保持不变。检查该属性时不计入正在处理本次寄存器访问的 AXI Slave 事务，否则每次配置写入都会被自身造成的 `s_axi_idle_i=0` 拒绝。用于复位、断电和状态查询的 `core_idle_o` 仍包含 `s_axi_idle_i`，必须等 AXI Slave 的外部读写事务以及 B/R response 处理完毕后才能置 1；命令响应 FIFO 是否为空要由软件另外确认。
 复位后 `M_AXI_ADDR_BASE=0`，`M_AXI_ADDR_LIMIT=0x00FF_FFFF_FFF8`，对应 40-bit 物理地址空间中最后一个 8B 对齐的 beat 起始地址。软件可在启动 NPU 前缩小该允许访问范围。
 
@@ -4880,7 +5655,7 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 
 `ISA_FEATURE` 固定读 `0x1fe7`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、
 `I2F_I=1`、`DMA_SCATTER_ND=1`、`SET_KV_WINDOW=1`、256-byte 外部描述符、
-MQR4 v2、Dynamic A8、Program Context Guard、MQR4_INLINE 和 DYNAMIC_A8_INLINE 均可用。其余可选功能位保持 0：
+GROUP_REQUANT v2、Dynamic A8、Program Context Guard、GROUP_REQUANT_INLINE 和 DYNAMIC_A8_INLINE 均可用。其余可选功能位保持 0：
 
 | Bit | 名称 | 为 1 时的能力 |
 | ---: | --- | --- |
@@ -4892,10 +5667,10 @@ MQR4 v2、Dynamic A8、Program Context Guard、MQR4_INLINE 和 DYNAMIC_A8_INLINE
 | 5 | `DMA_SCATTER_ND` | 接受 DMA opcode `0x29` |
 | 6 | `SET_KV_WINDOW` | 接受 Control opcode `0x06` 和软件命令字段 46 |
 | 7 | `EXTERNAL_DESC_256` | 支持 256-byte 外部描述符 |
-| 8 | `MQR4_V2` | 支持 Matrix MQR4 v2/v3 描述符 |
+| 8 | `GROUP_REQUANT_V2` | 支持 Matrix GROUP_REQUANT v2/v3 描述符 |
 | 9 | `DYNAMIC_A8` | 支持 per-token Dynamic A8 描述符 |
 | 10 | `PROGRAM_CONTEXT_GUARD` | 支持 `PROGRAM_CONTEXT` 和 Sequencer 字段 53 |
-| 11 | `MQR4_INLINE` | 支持复用 ACCUM/tile0 模板的 MQR4 REDUCE/FINAL tile0 命令字段 55 |
+| 11 | `GROUP_REQUANT_INLINE` | 支持复用 ACCUM/tile0 模板的 GROUP_REQUANT REDUCE/FINAL tile0 命令字段 55 |
 | 12 | `DYNAMIC_A8_INLINE` | 支持使用 M4TS 状态和三个 L1 地址的紧凑 Dynamic-A8 命令字段 56 |
 | 63:13 | `RESERVED` | 固定读 0 |
 
@@ -4915,9 +5690,9 @@ MQR4 v2、Dynamic A8、Program Context Guard、MQR4_INLINE 和 DYNAMIC_A8_INLINE
 
 | Bit | 字段 | V1.1 值 | 含义 |
 | ---: | --- | ---: | --- |
-| 31:0 | `L1_BYTES` | 1048576 | L1BUF 字节容量 |
-| 39:32 | `L1_BANKS` | 16 | SRAM bank 数 |
-| 47:40 | `L1_READ_LATENCY` | 2 | 请求执行到返回可见的固定周期数 |
+| 31:0 | `L1_BYTES` | `L1_BYTES` 参数 | 字节容量；当前顶层为 2097152 |
+| 39:32 | `L1_BANKS` | `L1_BANKS` 参数 | 通用顶层为 16，SoC 为 64 |
+| 47:40 | `L1_READ_LATENCY` | 5 | 普通通路的延迟配置；仲裁、队列和消费者反压另计 |
 | 63:48 | `RESERVED` | 0 | 固定读 0 |
 
 `MATRIX_CONFIG` 位域固定如下：
@@ -4927,7 +5702,7 @@ MQR4 v2、Dynamic A8、Program Context Guard、MQR4_INLINE 和 DYNAMIC_A8_INLINE
 | 7:0 | `MT` | 8 | M 方向 tile 大小 |
 | 15:8 | `KT` | 16 | K 方向 tile 大小 |
 | 23:16 | `NT` | 8 | N 方向 tile 大小 |
-| 27:24 | `DTYPE_MASK` | `0b1011` | bit 0、1、3 分别表示 Matrix Direct 的 A 输入支持 INT4、INT8、INT16；INT4 只对 Direct W4A4 开放，普通 Scalar Matrix 仍拒绝；bit 2 的 INT32 输入未开启 |
+| 27:24 | `DTYPE_MASK` | `0b1011` | Legacy capability mask：bit 0、1、3 表示编码层可见的 INT4、INT8、INT16；bit 0 不表示支持 W4A4。Direct 实际模式由几何检查限定为 W4A8、W6A8、同类型 INT8/INT16；bit 2 的 INT32 输入未开启 |
 | 63:28 | `RESERVED` | 0 | 固定读 0 |
 
 `VECTOR_CONFIG` 位域固定如下：
@@ -5039,10 +5814,10 @@ $$
 \le \texttt{M\_AXI\_ADDR\_LIMIT}.
 $$
 
-两者在每次写入后都必须满足 base 不大于 limit，否则写入返回 `SLVERR` 且原值不变。复位值分别为 0 和 `0x00FF_FFFF_FFF8`；配置较小范围时，软件先写新 base，再写不小于该 base 的新 limit。若修改后的 base 或 limit 会暂时破坏二者关系，软件必须先更新另一项。每个请求的 64-bit beat 起始地址都必须位于该范围内；当起始地址等于 limit 时，该 beat 还会访问 limit 后面的 7 个字节。
+两者在每次写入后都必须满足 base 不大于 limit，否则写入返回 `SLVERR` 且原值不变。复位值分别为 0 和 `0x00FF_FFFF_FFF8`；配置较小范围时，软件先写新 base，再写不小于该 base 的新 limit。若修改后的 base 或 limit 会暂时破坏二者关系，软件必须先更新另一项。兼容 64-bit word 起始地址必须位于该范围；原生宽拍则以 `limit | 7` 检查完整物理拍的末 byte，不得因为起始地址合法而忽略最后 32-byte 拍越界。
 
-`PARAM_L1_BASE` 和 `PARAM_L1_LIMIT` 使用低 20 bit 并要求 8B 对齐。LSC 保证
-base 不大于 limit；从复位值 0 配置非空范围时，应先写 limit，再写 base。
+`PARAM_L1_BASE` 使用 21 bit，`PARAM_L1_LIMIT` 使用 22 bit 并表示排他上限，两者均要求 8 B 对齐。LSC 保证
+`base <= limit <= L1_BYTES`，因此上限可等于 `0x200000`；从复位值 0 配置非空范围时，应先写 limit，再写 base。
 `PARAM_LOCK` 是写 1 置位寄存器，只有 `l1_write_idle_i=1` 时才能设置，受控
 软复位或外部复位清 0。
 
@@ -5258,7 +6033,7 @@ L1BUF 在复位后不自动全区清零。任何任务读取一个 L1 地址前�
 | --- | --- | --- | --- |
 | 1. 提交指令 | 外部主控处理器 / AXI Slave | 指令低 64 bit 与高 64 bit 准备完成 | 固定地址 FIXED burst 的两个 beat 被前端接收 |
 | 2. CFE 排队 | CFE | 两个 beat 已组成完整指令 | 操作码和命令编号检查通过，128 bit 指令进入 CFE FIFO |
-| 3. TS 命令接纳 | TS / 接收检查解码器 / Event Table | CFE 队首有效、任务表存在 FREE 项且接纳寄存级为空 | 保存目标槽、检查结果、指令、五个 48 bit 基地址、20 bit L1 参数区基址、事件引用和 `predecessor_mask`；暂停下一条 CFE 命令与 AXI 控制请求 |
+| 3. TS 命令接纳 | TS / 接收检查解码器 / Event Table | CFE 队首有效、任务表存在 FREE 项且接纳寄存级为空 | 保存目标槽、检查结果、指令、五个 48 bit 基地址、21 bit L1 参数区基址、事件引用和 `predecessor_mask`；暂停下一条 CFE 命令与 AXI 控制请求 |
 | 4. 写入任务表 | TS / 命令接纳寄存级 | 命令接纳 valid 为 1 且 `abort_i=0` | 只使用接纳寄存值建立任务表项、分配 `submit_seq`、更新合法 signal Event并清除接纳 valid |
 | 5. 等待事件与前序任务 | TS / Event Table | 合法任务进入 WAIT_EVENT | WAIT_EVENT 检查器每周期读取一个槽的两个事件引用并寄存检查结果、槽号和 `submit_seq`；下一周期复查任务身份，依赖失败时形成错误终态，依赖成功且 `predecessor_mask & task_live_mask` 为 0 时进入 READY，其余情况继续等待 |
 | 6. 逐槽扫描 | TS / 扫描寄存器 | `abort_i=0` 且没有待展开快照 | 从槽 0 到槽 `TASK_SLOTS-1` 每周期检查一项；非 Control 任务必须为 READY、前序条件满足、目标执行单元没有 RUNNING 任务且对应发射暂存 valid 为 0，扫描器用一次 64-bit 比较保留 `submit_seq` 最小的候选 |
@@ -5449,7 +6224,7 @@ GRU 单时间步的硬件任务如下：
 | 7 | CME | 用 `VADD_RESCALE_I` 合成并转换为 $h_t$ 的整数 scale |
 | 8 | L1BUF | 最后一个 $h_t$ 写响应返回后，允许时间步 $t+1$ 开始 |
 
-Matrix 子系统一次只保存一项活动任务。步骤 1 和步骤 2 必须由 Event 或前序任务关系确定先后；Scalar 与 Direct Matrix 控制路径二选一并共享 16×16 PE。Vector Multiply Unit 与 Matrix PE 独立，但 Matrix/Vector Engine 内部仍对 Scalar 与 Vector 的普通 L1 访问进行仲裁。
+Matrix 子系统一次只保存一项活动任务。步骤 1 和步骤 2 必须由 Event 或前序任务关系确定先后；Scalar 与 Direct Matrix 控制路径二选一并共享同一批物理 PE。Vector 任务可拥有独立控制状态和普通 L1 客户端，但其 MUL/FMA 请求与 Matrix 请求争用同一阵列入口；两类乘法不能同拍接收。轻量 Vector ALU可与 Matrix 计算重叠，L1 bank 仲裁仍可能使数据访问等待。
 
 普通 RNN 每个时间步执行：
 
@@ -5647,7 +6422,7 @@ $$
 | 激活函数 | 选择函数和输入输出 scale | CME 执行 INT→FP32→INT |
 | Softmax / Norm | 生成行数、行长度、mask 和参数 | CME 多遍读取并写整数输出 |
 | 任务依赖 | 为写入任务和读取任务分配事件，把引用直接写入 CMD | Event Table 检查成功或失败终态 |
-| Matrix 执行 | 安排 `DIRECT_GEMM`、GEMM、GEMM_ACCUM、GEMM_ACCUM_HOLD 和清零任务的次序与 L1 区域 | Direct 使用面板端口，公开 GEMM、本地部分和序列与不规则形状使用 Scalar 控制/存储/后处理；所有矩阵乘法复用同一套 16×16 PE |
+| Matrix 执行 | 安排 `DIRECT_GEMM`、GEMM、GEMM_ACCUM、GEMM_ACCUM_HOLD 和清零任务的次序与 L1 区域 | Direct 使用面板端口，公开 GEMM、本地部分和序列与不规则形状使用 Scalar 控制/存储/后处理；所有矩阵乘法复用配置选定的 PE；SoC 为 128 PE，兼容十六列接口与并行 plane 接口按任务互斥使用 |
 | 系统内存地址配置 | 模型编译器分配存储区编号和 24-bit 区内偏移；超过 16 MiB 的权重镜像由静态 `SET_WEIGHT_WINDOW` 分段；部署配置给出各存储区物理基址和允许访问范围，驱动写入 LSC | 非权重区使用提交时保存的基址加区内偏移；权重区使用 `WEIGHT_BASE + (weight_window << 24) + byte_offset`；MIF 检查范围并发起 AXI 访问 |
 | 错误处理 | 读取错误状态，决定重试、复位或停止 | 停止新请求、排空并报告 |
 
@@ -5789,3 +6564,70 @@ Transformer 模型必须由编译器拆分为矩阵计算、张量整理、逐�
 每个阶段的写任务必须向其直接读取者提供事件依赖。存在三个以上前序分支时，编译器必须生成 `EVENT_JOIN` 树。为限制任务槽占用，运行时应按不超过 8 个活动任务的批次提交；批次边界只用于资源管理，不得改变模型中的数据先后关系。
 
 当中间张量跨批次保留时，软件不得在最后一个读取任务进入终态前复用其 L1BUF 区域。KV Cache、循环状态和长期参数区必须具有独立的生命周期；其地址分配不得与临时工作区冲突。
+
+
+## 19. 模型程序、参考一致性与对话验收
+
+### 19.1 静态程序与运行状态
+
+权重、W4 code/zero point、group multiplier/shift、算子参数和程序依赖在编译期确定。
+运行时 token、位置、有效历史、动态 A8 scale 与缓存有效状态分别存放在指令明确指定的
+数据区和程序状态寄存器中。完整 descriptor 中的静态地址可以被内联或缓存；指向动态数据
+的地址不要求 CPU 每个 token 重写整条指令。字段编码范围不足时使用合法的完整描述符，
+不得截掉高地址位。
+
+Q25FUL2 以一份可复用程序和有界上下文循环执行不同 position，32K 表示 KV 容量 32768，
+不是复制 32768 份模型代码。真实 prefill 从空 KV 处理完整 ChatML 前缀，按因果顺序写入
+各层缓存；不得用固定前缀 KV、预计算 token 或共享错误历史替代此过程。
+
+### 19.2 硬件与参考配置
+
+CPU 量化参考验证量化运算顺序，CModel 执行器验证编译指令与数值，RTL SoC 验证真实调度、
+总线、CPU 中断和 UART。三者分别记录模型包、输入历史、采样参数与硬件配置。
+`NPU_CMODEL_MATRIX_PES=128`、`NPU_CMODEL_ONLINE_PV_LANES=8`、
+`NPU_CMODEL_L1_BANKS=64` 显式对应当前 SoC，检查器用 `--describe-hardware` 输出实际值。
+
+CModel 仍包含 64-bit 事务和旧周期近似，标记 `cycle_estimate_only=1`；它的推算不能直接
+作为当前 256-bit、4096-bit L1 的 RTL 速度，也不能只除以四得到宽总线性能。
+短前缀 token 一致只是对应数值测试通过，不证明开放三轮和实际 32K 历史均正确。
+
+### 19.3 正式采样与诊断程序
+
+现有原生尾部提供分片 ARGMAX，INT8/INT16 compact-C 各 tile 的有效十六列参与比较，
+相同值保留更早 token，跨 slice 保存最大值和累计索引。FINAL 才写 token ID；该功能不等于
+Top-K 候选归约、重复惩罚及正式 sampling。
+
+正式 sampling 程序必须由 NPU 生成有相同 score 单位的候选表，再由 CPU 整数采样器选择。
+重复惩罚须在候选截断前应用，候选表、采样状态和实际写入 KV 的 token 保持一致。
+仅链接 `qwen25_fixed_sampler.c` 不等于固件调用了该采样器，不能把 argmax 图的
+`release_sampling_executable` 手工改成 true 来通过启动检查。
+
+当前原生图尚未完成这一候选生成与消费功能，ARGMAX 运行只用于数值、协议和吞吐诊断。
+导出清单应分别声明 `whole_token_capability`、`structural_compile_only` 和
+`release_sampling_executable`，保留实际未完成能力。程序能加载、短问候正确或单项算子
+通过，均不自动允许发布正式对话版本。
+
+### 19.4 计时、并行与验收条件
+
+200 MHz 下，10 token/s 对应每个输出 token 平均不超过 20,000,000 cycles。
+分别记录真实 prefill、首字延迟、持续 decode 及整轮最后 UART 字节完成周期；不能用
+宿主机仿真的 wall time、首个 token 的程序周期或局部流水 II 替代用户可见速度。
+UTF-8 字节未构成完整文字时，不提前记为完整文本输出。
+
+性能验收使用 DDR 时序模型、空初始 KV、32K 容量、三轮中文输入和约 1024 个生成 token。
+同时核对事实约定、干扰后的记忆、历史承接、阐述内容、重复输出和停止条件，与同历史的
+Python 浮点及 CPU 量化参考比较，不要求量化采样逐 token 与浮点完全相同。
+32K 容量配置与实际已填满 32K 的推理分别验证。
+
+DMA、Matrix 和 Complex 的计数可以重叠，不能把各自 busy 相加当作互斥时间占比。
+Matrix 空间/窗口/全时间 PE 利用率分别统计；DDR 统计完整 token 中的 payload 与物理拍，
+包含 prefill 的平均速度和持续 decode 速度分别给出。短窗口估计只能指导下一项优化。
+
+仿真宿主的 UART 控制行先按完整行保存，再与进度统计分别输出；token 文本采用长度帧立即
+传输，不等待整轮结束。非交互输入保留实际问题，`.stdout` 展示用户对话，`.sim.log` 保存
+周期和硬件诊断，避免进度行插入 TURN_END 字段后破坏三轮协议。
+
+功能检查、资源综合、单模块布线及整 SoC 布线各自记录。最新实测和失败定位存放在
+[SoC 三轮对话与吞吐优化记录](logs/SoC三轮对话修复与吞吐优化_20261103.md)，
+规格正文不保存逐次运行过程，也不把未完成的 200 MHz 目标当作部署结果。
+最近运行状态及对应正文核对项见 [SoC 状态与总规格核对记录](logs/SoC仿真状态与总规格核对_20261104.md)。

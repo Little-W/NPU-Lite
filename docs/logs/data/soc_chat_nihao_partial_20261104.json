@@ -1,0 +1,47 @@
+{
+  "clock_hz": 200000000,
+  "target_token_s": 10,
+  "budget_cycles_per_token": 20000000.0,
+  "turns": {
+    "1": {
+      "generated_tokens": 6,
+      "text": "你好! 您好?",
+      "turn_ended": false,
+      "decode_token_s": 9.968740720660005,
+      "cycles_per_token": 20062714.6,
+      "required_cycle_reduction": 0.0031259279339995727,
+      "counter_window_cycles": 99000000,
+      "counter_deltas": {
+        "dma_active": 53999334,
+        "matrix_active": 73027950,
+        "complex_active": 17608032,
+        "matrix_complex_overlap_cycles": 7795126,
+        "soc_ddr_read_bytes": 1317427904,
+        "soc_ddr_write_bytes": 241664,
+        "group_requant_accum_cycles": 30541769,
+        "group_requant_reduce_cycles": 3895792,
+        "group_requant_final_cycles": 13374461,
+        "group_requant_profile_cycles": 8561751,
+        "group_requant_accum_epilogue_cycles": 17773305,
+        "matrix_compute_window_cycles": 9803305,
+        "matrix_active_pe_slots": 318398672,
+        "matrix_available_pe_slots": 1254823040
+      },
+      "overlapping_stage_shares": {
+        "dma_active": 0.5454478181818182,
+        "matrix_active": 0.7376560606060606,
+        "complex_active": 0.1778589090909091,
+        "matrix_complex_overlap_cycles": 0.07873864646464647,
+        "group_requant_accum_cycles": 0.3085027171717172,
+        "group_requant_reduce_cycles": 0.03935143434343434,
+        "group_requant_final_cycles": 0.13509556565656566,
+        "group_requant_profile_cycles": 0.08648233333333333,
+        "group_requant_accum_epilogue_cycles": 0.17952833333333335,
+        "matrix_compute_window_cycles": 0.09902328282828282
+      },
+      "ddr_payload_utilization": 0.4159310505050505,
+      "matrix_window_pe_utilization": 0.25373989945227654
+    }
+  },
+  "errors": []
+}
