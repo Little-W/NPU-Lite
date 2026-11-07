@@ -467,12 +467,12 @@ public:
     config_.decode_columns = u32(header, 156);
     config_.quant_group_size = u32(header, 160);
     const std::uint32_t cpu_reference_marker = u32(header, 168);
-    if (cpu_reference_marker > 3U) {
+    if (cpu_reference_marker > 4U) {
       fail("deployment package has an unknown CPU reference marker");
     }
     config_.awq_cpu_reference = cpu_reference_marker != 0U;
     config_.quantized_cpu_reference = cpu_reference_marker >= 2U;
-    config_.composition_bound_quant_reference = cpu_reference_marker == 3U;
+    config_.composition_bound_quant_reference = cpu_reference_marker >= 3U;
     if (config_.composition_bound_quant_reference &&
         std::all_of(header + 172, header + 192,
                     [](std::uint8_t value) { return value == 0U; })) {
@@ -506,6 +506,20 @@ public:
     const std::uint64_t byte_tokens_offset = u64(header, 144);
     validate_config(vocab_count);
     load_tensors(tensor_offset, tensor_count);
+    const std::size_t head_repeat = lm_head_input_repeat();
+    const bool extended_precision =
+        head_repeat != 1U || activation_residual_passes() != 1U;
+    if (extended_precision != (cpu_reference_marker == 4U)) {
+      fail("paired precision requires CPU package marker 4; rebuild the package");
+    }
+    if (extended_precision &&
+        (!config_.composition_bound_quant_reference ||
+         !quant_global_flag(kQuantFlagFp32BlockOps) ||
+         !quant_global_flag(kQuantFlagMatrixCommonShiftAccum) ||
+         !quant_global_flag(kQuantFlagDynamicLinearOutput) ||
+         !has_tensor("rope.coefficients.fp32", kFloat32))) {
+      fail("paired precision requires the hardware floating Matrix contract");
+    }
     if (config_.quantized_cpu_reference) {
       const TensorView &contract = tensor(
           std::string(kQuantContractName), kFloat32);
@@ -535,7 +549,9 @@ public:
           const std::string name = "lm_head." + suffix;
           if (!has_tensor(name, kDirectInt4) ||
               !has_tensor(name + ":zero", kInt8) ||
-              !has_tensor(name + ":scale", kFloat32)) {
+              !has_tensor(name + ":scale", kFloat32) ||
+              tensor(name).rank != 2U ||
+              tensor(name).shape[1] != config_.hidden_size * head_repeat) {
             fail("composition-bound CPU reference requires a quantized "
                  "INT4 LM Head");
           }
@@ -627,6 +643,28 @@ public:
   bool has_tensor(const std::string &name, std::uint32_t kind) const {
     const auto iterator = tensors_.find(name);
     return iterator != tensors_.end() && iterator->second.kind == kind;
+  }
+
+  std::size_t lm_head_input_repeat() const {
+    const std::string name = "lm_head.input_repeat";
+    if (tensors_.find(name) == tensors_.end()) return 1U;
+    const TensorView &view = tensor(name, kInt8);
+    if (view.rank != 1U || view.shape[0] != 1U || view.bytes != 1U ||
+        view.data[0] != 2U) {
+      fail("invalid paired LM Head input-repeat configuration");
+    }
+    return 2U;
+  }
+
+  std::size_t activation_residual_passes() const {
+    const std::string name = "npu.a8_residual_passes";
+    if (tensors_.find(name) == tensors_.end()) return 1U;
+    const TensorView &view = tensor(name, kInt8);
+    if (view.rank != 1U || view.shape[0] != 1U || view.bytes != 1U ||
+        view.data[0] != 2U) {
+      fail("invalid residual A8 pass configuration");
+    }
+    return 2U;
   }
 
   float quant_global(std::size_t column) const {
@@ -1782,6 +1820,38 @@ public:
                 group_size, group_count, bits);
       if (!package_.config().quantized_cpu_reference) {
         apply_bias(weight_name, result, weight.shape[0]);
+      }
+      if (package_.activation_residual_passes() == 2U &&
+          !a8_residual_active_) {
+        std::vector<float> remainder(source.size());
+        for (std::size_t row = 0U; row < rows; ++row) {
+          const std::vector<float> input(source.begin() + row * inner,
+                                        source.begin() + (row + 1U) * inner);
+          const auto residual = hardware_float_ops().activation_residual(
+              input, quantized_linear_contract(weight_name).activation_clipping_ratio);
+          std::copy(residual.begin(), residual.end(), remainder.begin() + row * inner);
+        }
+        a8_residual_active_ = true;
+        std::vector<float> correction;
+        try {
+          correction = linear(remainder, rows, weight_name);
+        } catch (...) {
+          a8_residual_active_ = false;
+          throw;
+        }
+        a8_residual_active_ = false;
+        // Bias is static model data. Remove the duplicate second-pass bias
+        // with a real Complex ADD before combining the two Matrix results.
+        const std::string bias_name =
+            weight_name.substr(0U, weight_name.size() - 6U) + "bias";
+        if (package_.has_tensor(bias_name, kFloat16)) {
+          const TensorView &bias = package_.tensor(bias_name, kFloat16);
+          std::vector<float> negative_bias(correction.size());
+          for (std::size_t i = 0U; i < negative_bias.size(); ++i)
+            negative_bias[i] = -float16_to_float(bias.data + (i % columns) * 2U);
+          hardware_float_ops().residual(correction, negative_bias);
+        }
+        hardware_float_ops().residual(result, correction);
       }
       return result;
     }
@@ -4543,6 +4613,7 @@ private:
 
   Package &package_;
   std::unordered_map<std::string, CpuWeight> cpu_weights_;
+  bool a8_residual_active_ = false;
   std::unordered_map<std::string, std::vector<float>> cpu_biases_;
   std::unordered_map<std::string, Mqr4Artifact> mqr4_artifacts_;
   std::unique_ptr<RtlSimPlatform> rtl_platform_;
@@ -5384,6 +5455,11 @@ private:
                             std::size_t rows) {
     const Config &config = package_.config();
     std::vector<float> last(values.end() - config.hidden_size, values.end());
+    if (package_.lm_head_input_repeat() == 2U) {
+      // CModel stages the same row for both W4 terms; a native export must
+      // supply the repeated view with DMA, without CPU tensor arithmetic.
+      last.insert(last.end(), values.end() - config.hidden_size, values.end());
+    }
     std::vector<float> result;
     result.reserve(config.vocab_size);
     std::size_t chunk_index = 0;
@@ -5484,10 +5560,16 @@ public:
   }
 
   std::string backend_name() const override {
-    if (linear_.hardware_float_reference())
-      return linear_.mqr4_cmodel()
+    if (linear_.hardware_float_reference()) {
+      std::string name = linear_.mqr4_cmodel()
           ? "CModel W4A8 + RTL Complex descriptor numerics + static FP32 RoPE"
           : "CPU W4A8 reference + RTL Complex descriptor numerics + static FP32 RoPE";
+      if (package_.lm_head_input_repeat() == 2U)
+        name += " + effective W8 LM Head (two W4 terms)";
+      if (package_.activation_residual_passes() == 2U)
+        name += " + two-pass A8 residual";
+      return name;
+    }
     if (linear_.mqr4_cmodel()) {
       return "MQR4 compact-v3 DYNAMIC_A8 + tiled ACCUM/REDUCE/FINAL + FP32_MAC Linear (interleaved DMA; three-engine epilogue wave)";
     }

@@ -1,0 +1,28 @@
+{
+  "passed": true,
+  "stdout": "DMA + FP32_MAC residual exactly matches independent FMA: 48 cases\n",
+  "stderr": "",
+  "compile_command": [
+    "c++",
+    "-std=c++17",
+    "-O3",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-MMD",
+    "-MF",
+    "/home/yusen/opt/npu_precision_20261108/residual_dma_repo_test.d",
+    "-Icmodel/include",
+    "-Icompiler/examples/qwen3_int8",
+    "compiler/tests/qwen25_a8_residual_cmodel_test.cpp",
+    "-L/home/yusen/opt/npu_precision_20261108/bin",
+    "-lqwen25_cmodel",
+    "-Wl,-rpath,/home/yusen/opt/npu_precision_20261108/bin",
+    "-o",
+    "/home/yusen/opt/npu_precision_20261108/residual_dma_repo_test"
+  ],
+  "dependencies": "/home/yusen/opt/npu_precision_20261108/residual_dma_repo_test: \\\n compiler/tests/qwen25_a8_residual_cmodel_test.cpp \\\n cmodel/include/npu_cmodel.h cmodel/include/npu_numeric.h \\\n compiler/examples/qwen3_int8/qwen_hardware_float_ops.hpp\n",
+  "header_sha256": "5a51da0b606f990562475a2592cfa3cc72ad1b7f74ee6fe5841411ccf7a63be5",
+  "test_sha256": "583366e418fec8b507c9023737918f421f7ecd6a773bace1427f8a41c4cbde7d",
+  "cmodel_library_sha256": "42b840193abd201482c39a0f7b786ab9371a50d93272ce9dd84e5fbd22423e90"
+}

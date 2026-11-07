@@ -1,0 +1,159 @@
+{
+  "captured": 1794075984.1452081,
+  "format": "transformer_npu.precision_candidate_provenance.v1",
+  "package": "/home/yusen/opt/npu_precision_20261108/high_precision_candidate_abi4.npu",
+  "package_sha256": "7e4ec4ba2e864bda00df40e71cd440f681e995d55caf7a4871abcc0358ad982e",
+  "executable_sha256": "3ec4e6e37e53f400bb20d074f20b8488e11793944931ea812862f96cb7e6e03f",
+  "cmodel_library_sha256": "42b840193abd201482c39a0f7b786ab9371a50d93272ce9dd84e5fbd22423e90",
+  "source_sha256": {
+    "compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp": "42004ee4cddd43c1081b9496ed50545c29d10a0c1a28952d961d7d9311810a9d",
+    "compiler/examples/qwen3_int8/qwen_hardware_float_ops.hpp": "5a51da0b606f990562475a2592cfa3cc72ad1b7f74ee6fe5841411ccf7a63be5",
+    "compiler/examples/qwen3_int8/export_awq_cpu_package.py": "cf081a268d71e79ccf3551a2c85782b56ce93d566c67e29fc3744bb0e2d0ba49"
+  },
+  "package_reference_marker": 4,
+  "maximum_context_tokens": 32768,
+  "initial_kv_tokens": 0,
+  "forced_tokens": false,
+  "maximum_new_tokens_per_turn": 341,
+  "maximum_new_tokens_total": 1023,
+  "language_acceptance": "pending",
+  "rtl_acceptance": false,
+  "throughput_acceptance": false,
+  "tests": {
+    "python_regressions": 49,
+    "residual_numeric_cases": 48
+  },
+  "launches": {
+    "precision_v8_cmodel_open": {
+      "pid": 3849839,
+      "command": [
+        "/home/yusen/opt/npu_precision_20261108/bin_v8/qwen25_chat",
+        "--package",
+        "/home/yusen/opt/npu_precision_20261108/high_precision_candidate_abi4.npu",
+        "--backend",
+        "cmodel",
+        "--model-label",
+        "Qwen2.5-candidate",
+        "--require-awq",
+        "--max-context-tokens",
+        "32768",
+        "--max-new-tokens",
+        "341",
+        "--do-sample",
+        "--temperature",
+        "0.7",
+        "--top-p",
+        "0.8",
+        "--top-k",
+        "20",
+        "--repetition-penalty",
+        "1.1",
+        "--seed",
+        "42"
+      ],
+      "started": 1794075391.8965478,
+      "input_sha256": "73c4a15e867b6862cab686e73390d46f81d54c4027eba4ab8e98b684307fda4a",
+      "language_acceptance": "pending",
+      "model_options": {
+        "embedding": "native FP16",
+        "decoder": "original AWQ W4",
+        "activation": "two real per-token A8 passes",
+        "head": "effective W8 represented by two W4 terms"
+      },
+      "soc_export_synchronized": false
+    },
+    "precision_v8_cmodel_memory": {
+      "pid": 3849840,
+      "command": [
+        "/home/yusen/opt/npu_precision_20261108/bin_v8/qwen25_chat",
+        "--package",
+        "/home/yusen/opt/npu_precision_20261108/high_precision_candidate_abi4.npu",
+        "--backend",
+        "cmodel",
+        "--model-label",
+        "Qwen2.5-candidate",
+        "--require-awq",
+        "--max-context-tokens",
+        "32768",
+        "--max-new-tokens",
+        "341",
+        "--do-sample",
+        "--temperature",
+        "0.7",
+        "--top-p",
+        "0.8",
+        "--top-k",
+        "20",
+        "--repetition-penalty",
+        "1.1",
+        "--seed",
+        "42"
+      ],
+      "started": 1794075391.8985295,
+      "input_sha256": "0ed1ec4284f6b9358acf0567170755745909a4eb3b84bccaf0e4072d3aa62727",
+      "language_acceptance": "pending",
+      "model_options": {
+        "embedding": "native FP16",
+        "decoder": "original AWQ W4",
+        "activation": "two real per-token A8 passes",
+        "head": "effective W8 represented by two W4 terms"
+      },
+      "soc_export_synchronized": false
+    },
+    "precision_v8_fact_parity": {
+      "pid": 3849841,
+      "command": [
+        "python3",
+        "/media/proj_tmp/Transformer_NPU/compiler/examples/qwen3_int8/qwen25_backend_parity.py",
+        "--chat",
+        "/home/yusen/opt/npu_precision_20261108/bin_v8/qwen25_chat",
+        "--package",
+        "/home/yusen/opt/npu_precision_20261108/high_precision_candidate_abi4.npu",
+        "--output-dir",
+        "/home/yusen/opt/npu_precision_20261108/precision_v8_fact_parity",
+        "--conversation-file",
+        "/home/yusen/opt/npu_precision_20261108/embedding_fact_parity/prompt.input.txt",
+        "--max-context-tokens",
+        "32768",
+        "--max-new-tokens",
+        "32",
+        "--threads",
+        "4"
+      ],
+      "started": 1794075391.902545
+    }
+  },
+  "dependency_checked_residual_test": {
+    "passed": true,
+    "stdout": "DMA + FP32_MAC residual exactly matches independent FMA: 48 cases\n",
+    "stderr": "",
+    "compile_command": [
+      "c++",
+      "-std=c++17",
+      "-O3",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-MMD",
+      "-MF",
+      "/home/yusen/opt/npu_precision_20261108/residual_dma_repo_test.d",
+      "-Icmodel/include",
+      "-Icompiler/examples/qwen3_int8",
+      "compiler/tests/qwen25_a8_residual_cmodel_test.cpp",
+      "-L/home/yusen/opt/npu_precision_20261108/bin",
+      "-lqwen25_cmodel",
+      "-Wl,-rpath,/home/yusen/opt/npu_precision_20261108/bin",
+      "-o",
+      "/home/yusen/opt/npu_precision_20261108/residual_dma_repo_test"
+    ],
+    "dependencies": "/home/yusen/opt/npu_precision_20261108/residual_dma_repo_test: \\\n compiler/tests/qwen25_a8_residual_cmodel_test.cpp \\\n cmodel/include/npu_cmodel.h cmodel/include/npu_numeric.h \\\n compiler/examples/qwen3_int8/qwen_hardware_float_ops.hpp\n",
+    "header_sha256": "5a51da0b606f990562475a2592cfa3cc72ad1b7f74ee6fe5841411ccf7a63be5",
+    "test_sha256": "583366e418fec8b507c9023737918f421f7ecd6a773bace1427f8a41c4cbde7d",
+    "cmodel_library_sha256": "42b840193abd201482c39a0f7b786ab9371a50d93272ce9dd84e5fbd22423e90"
+  },
+  "old_runtime_rejection": {
+    "exit_code": 1,
+    "stderr": "qwen3_chat: deployment package has an unknown CPU reference marker\n",
+    "passed": true
+  }
+}

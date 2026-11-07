@@ -36,7 +36,7 @@ def main() -> int:
         parser.error("output must be a new artifact")
     with args.package.open("rb") as source:
         header = bytearray(source.read(192))
-        if header[:8] != b"QNPUAOT\0" or struct.unpack_from("<I", header, 168)[0] != 3:
+        if header[:8] != b"QNPUAOT\0" or struct.unpack_from("<I", header, 168)[0] not in (3, 4):
             parser.error("expected a composition-bound quantized package")
         count = struct.unpack_from("<I", header, 96)[0]
         table_offset = struct.unpack_from("<Q", header, 112)[0]

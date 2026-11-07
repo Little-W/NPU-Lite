@@ -78,6 +78,7 @@ TENSOR_DIRECT_INT4 = 7
 TENSOR_INT8 = 8
 TENSOR_FLOAT16 = 9
 NPU_QUANTIZED_CPU_PACKAGE_MARKER = 3
+NPU_EXTENDED_QUANTIZED_CPU_PACKAGE_MARKER = 4
 COMPOSITION_ID_BYTES = 20
 QUANT_CONTRACT_NAME = "npu.quantization.contract.v1"
 MQR4_ARTIFACT_NAME = "npu.mqr4.contract.v1"
@@ -309,6 +310,34 @@ def _embedding_payload(value: np.ndarray, dtype: str, scale: float) -> tuple[int
     # Retain the existing INT8 export arithmetic for explicit compatibility.
     quantized = np.clip(np.rint(value / scale), -128, 127).astype(np.int8)
     return TENSOR_INT8, quantized.tobytes(order="C")
+
+
+def _w8_head_as_w4_pair(value: np.ndarray, group_size: int):
+    """Represent symmetric W8 with two W4 terms and one final group merge.
+
+    q8 = (low_signed - (-8)) + 16 * high_signed. The input row is
+    repeated, retaining one token scale. Decoder AWQ tensors are untouched.
+    """
+    from compiler.tvm_backend.awq_w4a8_lowering import AwqGemmWeights
+
+    dense = np.asarray(value, dtype=np.float32)
+    if (dense.ndim != 2 or min(dense.shape) < 1 or group_size != 128
+            or dense.shape[1] % group_size or not np.all(np.isfinite(dense))):
+        raise QwenInt8Error("paired W8 head needs a finite complete group-128 matrix")
+    n, k = dense.shape
+    grouped = dense.T.reshape(k // group_size, group_size, n)
+    scale = np.maximum(np.max(np.abs(grouped), axis=1) / np.float32(127),
+                       np.float32(2.0 ** -24))
+    q8 = np.clip(np.rint(grouped / scale[:, None, :]), -127, 127).astype(np.int16).reshape(k, n)
+    low = (q8 & 15).astype(np.uint8)
+    high = ((q8 >> 4) + 8).astype(np.uint8)
+    return AwqGemmWeights(
+        codes=np.ascontiguousarray(np.concatenate((low, high))),
+        zero_points=np.concatenate((np.zeros(scale.shape, dtype=np.uint8),
+                                    np.full(scale.shape, 8, dtype=np.uint8))),
+        scales=np.concatenate((scale, scale * np.float32(16))),
+        group_size=group_size,
+    )
 
 
 def _write_tensor(
@@ -855,6 +884,16 @@ def export(args: argparse.Namespace) -> None:
         if ratio < 1.0
     }
     mqr4_enabled = QUANT_PROFILE_FLAGS[args.quant_profile] == MQR4_QUANT_FLAGS
+    head_bits = getattr(args, "lm_head_bits", 4)
+    residual_passes = getattr(args, "activation_residual_passes", 1)
+    if residual_passes not in (1, 2) or (residual_passes == 2 and not mqr4_enabled):
+        raise QwenInt8Error("residual A8 requires one or two passes on the hardware MQR4 profile")
+    if head_bits not in (4, 8):
+        raise QwenInt8Error("LM Head effective precision must be 4 or 8 bits")
+    if head_bits == 8 and (not mqr4_enabled or args.lm_head_scale_columns != 1
+            or lm_head_scale_correction is not None
+            or getattr(args, "lm_head_group_profile", None) is not None):
+        raise QwenInt8Error("paired W8 head requires MQR4 per-column scales without W4 corrections")
     if (getattr(args, "embedding_dtype", "int8") == "float16" and
             not mqr4_enabled):
         raise QwenInt8Error(
@@ -863,6 +902,8 @@ def export(args: argparse.Namespace) -> None:
     tensor_count = (
         3
         + 2 * int(mqr4_enabled)
+        + int(head_bits == 8)
+        + int(residual_passes == 2)
         + int(smooth_tensor is not None)
         + sum(1 for _ in norm_names(config))
         + 3 * len(all_linear_names)
@@ -942,6 +983,9 @@ def export(args: argparse.Namespace) -> None:
                 writer, records, QUANT_CONTRACT_NAME, TENSOR_FLOAT32,
                 tuple(int(item) for item in contract.shape), contract.tobytes(),
             )
+            if residual_passes == 2:
+                _write_tensor(writer, records, "npu.a8_residual_passes", TENSOR_INT8,
+                              (1,), bytes((2,)))
             if mqr4_enabled:
                 mqr4_contract = _mqr4_artifact_contract(group_size)
                 _write_tensor(
@@ -1045,11 +1089,16 @@ def export(args: argparse.Namespace) -> None:
             lm_head = tensor("lm_head.weight")
             if lm_head.shape != embedding.shape or not np.array_equal(lm_head, embedding):
                 raise QwenInt8Error("AWQ checkpoint does not preserve tied lm_head weights")
-            lm_head_weights = quantize_dense_symmetric_w4(
-                lm_head,
-                group_size=group_size,
-                shared_output_columns=args.lm_head_scale_columns,
+            lm_head_weights = (
+                _w8_head_as_w4_pair(lm_head, group_size)
+                if head_bits == 8 else quantize_dense_symmetric_w4(
+                    lm_head, group_size=group_size,
+                    shared_output_columns=args.lm_head_scale_columns,
+                )
             )
+            if head_bits == 8:
+                _write_tensor(writer, records, "lm_head.input_repeat", TENSOR_INT8,
+                              (1,), bytes((2,)))
             if getattr(args, "lm_head_group_profile", None) is not None:
                 from compiler.tvm_backend.qwen25_lm_head_group_reconstruction import load_group_scales
                 if args.lm_head_scale_columns != 1:
@@ -1086,7 +1135,7 @@ def export(args: argparse.Namespace) -> None:
                 )
                 _write_tensor(
                     writer, records, name, TENSOR_DIRECT_INT4,
-                    (stop - start, config.hidden_size),
+                    (stop - start, config.hidden_size * (2 if head_bits == 8 else 1)),
                     pack_direct_grouped_matrix_b(
                         signed_codes, group_size, dtype="int4"
                     ),
@@ -1134,7 +1183,10 @@ def export(args: argparse.Namespace) -> None:
         struct.pack_into("<II", header, 152, 0, 0)
         struct.pack_into("<I", header, 160, group_size)
         struct.pack_into("<I", header, 164, 1)
-        struct.pack_into("<I", header, 168, NPU_QUANTIZED_CPU_PACKAGE_MARKER)
+        struct.pack_into("<I", header, 168,
+                         NPU_EXTENDED_QUANTIZED_CPU_PACKAGE_MARKER
+                         if head_bits == 8 or residual_passes == 2
+                         else NPU_QUANTIZED_CPU_PACKAGE_MARKER)
         header[172:172 + COMPOSITION_ID_BYTES] = composition_id
         writer.write_at(0, bytes(header))
         writer.write_at(tensor_table_offset, b"".join(records))
@@ -1164,6 +1216,8 @@ def export(args: argparse.Namespace) -> None:
         f"lm_head_scale_columns={args.lm_head_scale_columns}, "
         f"lm_head_scale_correction={getattr(args, 'lm_head_scale_correction', None) is not None}, "
         f"embedding_dtype={getattr(args, 'embedding_dtype', 'int8')}, "
+        f"lm_head_effective_bits={head_bits}, "
+        f"activation_residual_passes={residual_passes}, "
         f"channel_smooth={args.channel_smooth_profile is not None}, "
         f"output_reconstruction={args.output_reconstruction_profile is not None})"
     )
@@ -1191,6 +1245,14 @@ def parse_args() -> argparse.Namespace:
             "number of adjacent vocabulary columns sharing one LM Head W4 "
             "scale; 1 preserves per-output-channel logit resolution"
         ),
+    )
+    parser.add_argument(
+        "--activation-residual-passes", type=int, choices=(1, 2), default=1,
+        help="CPU/CModel candidate: two real W4A8 passes plus Complex residual arithmetic; native SoC export pending",
+    )
+    parser.add_argument(
+        "--lm-head-bits", type=int, choices=(4, 8), default=4,
+        help="effective head precision; 8 uses two W4 streams in CPU/CModel MQR4 (not a native SoC export)",
     )
     parser.add_argument(
         "--lm-head-group-profile", type=Path,

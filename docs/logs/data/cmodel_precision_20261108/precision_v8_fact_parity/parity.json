@@ -1,0 +1,94 @@
+{
+  "format": "transformer_npu.qwen25_backend_parity.v1",
+  "passed": true,
+  "numerical_consistency_passed": true,
+  "semantic_acceptance": "not_evaluated",
+  "input": "/home/yusen/opt/npu_precision_20261108/precision_v8_fact_parity/prompt.input.txt",
+  "input_sha256": "fb851e4ecc237464618a853e92adf96d56dbd109fb9a0561652a61d4ceab5aa5",
+  "requested_turns": 3,
+  "maximum_context_tokens": 32768,
+  "maximum_new_tokens_per_turn": 32,
+  "shared_hardware_complex_reference": true,
+  "rtl_execution_in_this_check": false,
+  "package": "/home/yusen/opt/npu_precision_20261108/high_precision_candidate_abi4.npu",
+  "package_sha256": "7e4ec4ba2e864bda00df40e71cd440f681e995d55caf7a4871abcc0358ad982e",
+  "executable_sha256": "3ec4e6e37e53f400bb20d074f20b8488e11793944931ea812862f96cb7e6e03f",
+  "commands": {
+    "cpu": [
+      "/home/yusen/opt/npu_precision_20261108/bin_v8/qwen25_chat",
+      "--package",
+      "/home/yusen/opt/npu_precision_20261108/high_precision_candidate_abi4.npu",
+      "--backend",
+      "cpu",
+      "--model-label",
+      "Qwen2.5-0.5B-Instruct",
+      "--require-awq",
+      "--max-context-tokens",
+      "32768",
+      "--max-new-tokens",
+      "32",
+      "--do-sample",
+      "--temperature",
+      "0.7",
+      "--top-p",
+      "0.8",
+      "--top-k",
+      "20",
+      "--repetition-penalty",
+      "1.1",
+      "--seed",
+      "42"
+    ],
+    "cmodel": [
+      "/home/yusen/opt/npu_precision_20261108/bin_v8/qwen25_chat",
+      "--package",
+      "/home/yusen/opt/npu_precision_20261108/high_precision_candidate_abi4.npu",
+      "--backend",
+      "cmodel",
+      "--model-label",
+      "Qwen2.5-0.5B-Instruct",
+      "--require-awq",
+      "--max-context-tokens",
+      "32768",
+      "--max-new-tokens",
+      "32",
+      "--do-sample",
+      "--temperature",
+      "0.7",
+      "--top-p",
+      "0.8",
+      "--top-k",
+      "20",
+      "--repetition-penalty",
+      "1.1",
+      "--seed",
+      "42"
+    ]
+  },
+  "exit_codes": {
+    "cpu": 0,
+    "cmodel": 0
+  },
+  "host_wall_seconds": 397.8546023257077,
+  "comparisons": {
+    "QWEN_CPU_DIAGNOSTIC_HASH": {
+      "cpu_records": 49104,
+      "cmodel_records": 49104,
+      "exact": true,
+      "first_mismatches": []
+    },
+    "QWEN_CHAT_LOGITS_TOPK": {
+      "cpu_records": 24,
+      "cmodel_records": 24,
+      "exact": true,
+      "first_mismatches": []
+    },
+    "QWEN_CHAT_TOKEN_METRIC": {
+      "cpu_records": 24,
+      "cmodel_records": 24,
+      "exact": true,
+      "first_mismatches": []
+    }
+  },
+  "cmodel_library_sha256": "42b840193abd201482c39a0f7b786ab9371a50d93272ce9dd84e5fbd22423e90"
+}

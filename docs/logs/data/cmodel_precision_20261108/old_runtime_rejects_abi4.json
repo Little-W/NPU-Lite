@@ -1,0 +1,5 @@
+{
+  "exit_code": 1,
+  "stderr": "qwen3_chat: deployment package has an unknown CPU reference marker\n",
+  "passed": true
+}

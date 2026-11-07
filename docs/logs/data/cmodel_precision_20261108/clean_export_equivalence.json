@@ -1,0 +1,35 @@
+{
+  "format": "transformer_npu.precision_clean_export_equivalence.v1",
+  "source": "/home/yusen/opt/npu_precision_20261108/high_precision_candidate_abi4.npu",
+  "fresh_export": "/home/yusen/opt/npu_precision_20261108/high_precision_clean_export.npu",
+  "tensor_count": [
+    746,
+    746
+  ],
+  "differing_tensors": [
+    {
+      "name": "npu.mqr4.contract.v1",
+      "reason": "payload bytes"
+    }
+  ],
+  "configuration_equal": true,
+  "vocabulary_equal": true,
+  "merges_equal": true,
+  "byte_tokens_equal": true,
+  "bytes": [
+    836859616,
+    626923200
+  ],
+  "language_acceptance": "pending",
+  "rtl_acceptance": false,
+  "model_data_equal": false,
+  "contract_word_differences": [
+    {
+      "word": 5,
+      "source": 1048576,
+      "fresh_export": 2097152
+    }
+  ],
+  "only_scratchpad_capacity_differs": true,
+  "numerical_inputs_equal": true
+}

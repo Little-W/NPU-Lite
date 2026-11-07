@@ -1,0 +1,25 @@
+{
+  "format": "transformer_npu.qwen25_lm_head_group_reconstruction.v1",
+  "group_size": 128,
+  "vocab_size": 151936,
+  "codes_sha256": "58c5fb0dc6c4c03c01749998dbe154072f837dab099a065a8d0dfac7c77ed3fa",
+  "base_scales_sha256": "04f9c390434cc615f2db0f1537dca7d04374cd5ceb8f2ae757e1b522e1a3c5c7",
+  "corpus_sha256": "3a614f5d5237bd38ab890eaf07c918a5d1e9465d328bc2594da0d8d217676a70",
+  "train_rows": 96,
+  "heldout_rows": 32,
+  "calibration_max_sequence_tokens": 256,
+  "activation": "per-token dynamic A8; real integer partial sums",
+  "ridge": 0.01,
+  "maximum_ratio": 1.25,
+  "metrics": {
+    "accepted_columns": 122253,
+    "columns": 151936,
+    "heldout_squared_error_before": 1359108.5258343546,
+    "heldout_squared_error_after": 732879.4454706223,
+    "heldout_target_squared_norm": 43833136.47186846,
+    "heldout_relative_l2_before": 0.17608639189317496,
+    "heldout_relative_l2_after": 0.1293049042277196
+  },
+  "language_acceptance": false,
+  "rtl_acceptance": false
+}

@@ -1523,8 +1523,8 @@
       "stage": "logits",
       "layer": 24,
       "position": 46,
-      "relative_l2": 1.6116545550117356e-06,
-      "cosine": 0.999999999998715,
+      "relative_l2": 1.6116545550117335e-06,
+      "cosine": 0.9999999999987109,
       "teacher_argmax": 108386,
       "actual_argmax": 108386,
       "top32_overlap": 32,
@@ -3056,8 +3056,8 @@
       "stage": "logits",
       "layer": 24,
       "position": 46,
-      "relative_l2": 0.19511602090115335,
-      "cosine": 0.9812624669027634,
+      "relative_l2": 0.19511602090115152,
+      "cosine": 0.9812624669027578,
       "teacher_argmax": 108386,
       "actual_argmax": 111308,
       "top32_overlap": 27,
@@ -4589,8 +4589,8 @@
       "stage": "logits",
       "layer": 24,
       "position": 46,
-      "relative_l2": 0.1520472399789711,
-      "cosine": 0.9885501677976212,
+      "relative_l2": 0.1520472399789696,
+      "cosine": 0.9885501677976195,
       "teacher_argmax": 108386,
       "actual_argmax": 111308,
       "top32_overlap": 28,
@@ -6122,8 +6122,8 @@
       "stage": "logits",
       "layer": 24,
       "position": 46,
-      "relative_l2": 0.19239580194664488,
-      "cosine": 0.9815383253886268,
+      "relative_l2": 0.19239580194664332,
+      "cosine": 0.9815383253886216,
       "teacher_argmax": 108386,
       "actual_argmax": 111308,
       "top32_overlap": 27,
@@ -6131,6 +6131,6136 @@
       "top32_gap_mae": 0.6111146807670593
     }
   ],
-  "stage_group_int8_embed": [],
-  "stage_group_fp16_embed": []
+  "stage_group_int8_embed": [
+    {
+      "stage": "down_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.023895110742055442,
+      "cosine": 0.9997205703555505
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.029174177799926152,
+      "cosine": 0.9995784777144544
+    },
+    {
+      "stage": "input_norm",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.00795560771159368,
+      "cosine": 0.9999684125901585
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.00014037510480212787,
+      "cosine": 0.9999999903842758
+    },
+    {
+      "stage": "layer_output",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.024396307074154196,
+      "cosine": 0.9997081885467205
+    },
+    {
+      "stage": "o_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.014493013979049466,
+      "cosine": 0.9999018921771284
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.00042449661690558836,
+      "cosine": 0.9999999099877422
+    },
+    {
+      "stage": "up_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.03419136841825634,
+      "cosine": 0.9994204336273294
+    },
+    {
+      "stage": "v_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.010575721053863198,
+      "cosine": 0.9999441635135764
+    },
+    {
+      "stage": "down_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.057536685834335036,
+      "cosine": 0.9983435714185932
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.03654621108299551,
+      "cosine": 0.9993325121268258
+    },
+    {
+      "stage": "input_norm",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.04379391310168524,
+      "cosine": 0.9990578149051562
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0016452249730640614,
+      "cosine": 0.9999986490763244
+    },
+    {
+      "stage": "layer_output",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.023533573206738066,
+      "cosine": 0.9997231662283779
+    },
+    {
+      "stage": "o_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.03966544722859648,
+      "cosine": 0.9992176738326672
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.01620296889980156,
+      "cosine": 0.9998704674795396
+    },
+    {
+      "stage": "up_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.06727189155927508,
+      "cosine": 0.9977484593033977
+    },
+    {
+      "stage": "v_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.033729843699239606,
+      "cosine": 0.999440421190444
+    },
+    {
+      "stage": "down_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.07768335974602925,
+      "cosine": 0.9969780896292565
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.04613086970765055,
+      "cosine": 0.9989382662604024
+    },
+    {
+      "stage": "input_norm",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.05044437702152306,
+      "cosine": 0.9987274944432857
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0024925303131535575,
+      "cosine": 0.9999969131694161
+    },
+    {
+      "stage": "layer_output",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.029168157983061188,
+      "cosine": 0.999574650317162
+    },
+    {
+      "stage": "o_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.056282277646584396,
+      "cosine": 0.9984416938703624
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.019060932705660505,
+      "cosine": 0.9998252868233821
+    },
+    {
+      "stage": "up_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.05730777667427948,
+      "cosine": 0.9983681393148117
+    },
+    {
+      "stage": "v_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.06218947688699393,
+      "cosine": 0.9980702414176872
+    },
+    {
+      "stage": "down_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.2929191570383525,
+      "cosine": 0.9667772816922271
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.13581839330206982,
+      "cosine": 0.9915337584290485
+    },
+    {
+      "stage": "input_norm",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.03442083778805349,
+      "cosine": 0.9994075030292513
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.015137702255104104,
+      "cosine": 0.9998861321445289
+    },
+    {
+      "stage": "layer_output",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.10123295405359914,
+      "cosine": 0.9950197760556676
+    },
+    {
+      "stage": "o_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.3183157769415558,
+      "cosine": 0.968765045460147
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.018715766079081642,
+      "cosine": 0.9998249070498842
+    },
+    {
+      "stage": "up_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.16353937526280946,
+      "cosine": 0.9871730800593371
+    },
+    {
+      "stage": "v_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.07087023020064401,
+      "cosine": 0.9976124869057496
+    },
+    {
+      "stage": "down_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.20517227417063208,
+      "cosine": 0.9795372082054553
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.08708810430240392,
+      "cosine": 0.9962010640009533
+    },
+    {
+      "stage": "input_norm",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.17114497413064403,
+      "cosine": 0.9860266439434923
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.055914953084675645,
+      "cosine": 0.9984684138803115
+    },
+    {
+      "stage": "layer_output",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.10234302635196908,
+      "cosine": 0.9948114672990245
+    },
+    {
+      "stage": "o_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.2338789044661298,
+      "cosine": 0.9724073149225588
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.045154494666631025,
+      "cosine": 0.9989976826386237
+    },
+    {
+      "stage": "up_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.14905176143095755,
+      "cosine": 0.9892585885555932
+    },
+    {
+      "stage": "v_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.2105514683157026,
+      "cosine": 0.9792250521357392
+    },
+    {
+      "stage": "down_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.20105601319947095,
+      "cosine": 0.9800471891079752
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.05608468655487656,
+      "cosine": 0.9984264419704487
+    },
+    {
+      "stage": "input_norm",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.15136678620273167,
+      "cosine": 0.9886695718163786
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.061907296819985455,
+      "cosine": 0.99808862785871
+    },
+    {
+      "stage": "layer_output",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.09470868813488105,
+      "cosine": 0.9955063581603786
+    },
+    {
+      "stage": "o_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.21773577631538796,
+      "cosine": 0.9767674192604796
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.04964755790706992,
+      "cosine": 0.9988081488982395
+    },
+    {
+      "stage": "up_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.1620031656313795,
+      "cosine": 0.9870397388167225
+    },
+    {
+      "stage": "v_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.19129738530942958,
+      "cosine": 0.9816252190025291
+    },
+    {
+      "stage": "down_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.1665173056935901,
+      "cosine": 0.9860969811439881
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.07388592764668507,
+      "cosine": 0.9972705462173622
+    },
+    {
+      "stage": "input_norm",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.15116751338724893,
+      "cosine": 0.9886744126965801
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.043626709087290085,
+      "cosine": 0.999057898105899
+    },
+    {
+      "stage": "layer_output",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.09134700423682819,
+      "cosine": 0.995842145043724
+    },
+    {
+      "stage": "o_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.1287663599009364,
+      "cosine": 0.9917656197779144
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.04633972166057214,
+      "cosine": 0.9989372141801477
+    },
+    {
+      "stage": "up_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.13149654080961456,
+      "cosine": 0.9913166495547073
+    },
+    {
+      "stage": "v_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.13744198136631658,
+      "cosine": 0.9906797915826835
+    },
+    {
+      "stage": "down_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.17496129408211694,
+      "cosine": 0.9845827702969169
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.06769385762841088,
+      "cosine": 0.9977071139091838
+    },
+    {
+      "stage": "input_norm",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.12634335892042195,
+      "cosine": 0.9919868592150904
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.051483389052225915,
+      "cosine": 0.9986769664274073
+    },
+    {
+      "stage": "layer_output",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.08674720877933825,
+      "cosine": 0.9963593194873925
+    },
+    {
+      "stage": "o_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.16594098540293828,
+      "cosine": 0.9861375957779188
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.030813047440739056,
+      "cosine": 0.9995269947002364
+    },
+    {
+      "stage": "up_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.13732464071209902,
+      "cosine": 0.9905262456132718
+    },
+    {
+      "stage": "v_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.1078368149119145,
+      "cosine": 0.9941956491799403
+    },
+    {
+      "stage": "down_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.17423932642878673,
+      "cosine": 0.9850627689455024
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.08919706668316597,
+      "cosine": 0.9963693532572586
+    },
+    {
+      "stage": "input_norm",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.13303709840980435,
+      "cosine": 0.9911883913658243
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.004502799178168421,
+      "cosine": 0.9999902597553052
+    },
+    {
+      "stage": "layer_output",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.08731772160732065,
+      "cosine": 0.9961848887785957
+    },
+    {
+      "stage": "o_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.15491846751417324,
+      "cosine": 0.9880009299442043
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.058162286058772966,
+      "cosine": 0.9984930940733451
+    },
+    {
+      "stage": "up_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.13778557280688153,
+      "cosine": 0.9906316227875167
+    },
+    {
+      "stage": "v_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.13449869980197793,
+      "cosine": 0.9918366392845848
+    },
+    {
+      "stage": "down_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.16714121417989242,
+      "cosine": 0.986349316044326
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.08382485581228322,
+      "cosine": 0.99648053215515
+    },
+    {
+      "stage": "input_norm",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.12150731830313743,
+      "cosine": 0.9926560828100018
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.06821369939972514,
+      "cosine": 0.9976813041494537
+    },
+    {
+      "stage": "layer_output",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.07992110696306692,
+      "cosine": 0.9968389765137954
+    },
+    {
+      "stage": "o_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.1608490102597946,
+      "cosine": 0.9884375553426649
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0387199766562814,
+      "cosine": 0.9992631325364472
+    },
+    {
+      "stage": "up_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.13885399154849346,
+      "cosine": 0.9903283107685328
+    },
+    {
+      "stage": "v_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.1156935772346737,
+      "cosine": 0.9934429930800566
+    },
+    {
+      "stage": "down_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.18379209269707933,
+      "cosine": 0.983259758675657
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.08664338857724244,
+      "cosine": 0.9962396100563834
+    },
+    {
+      "stage": "input_norm",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.13824136714599725,
+      "cosine": 0.9907563003544385
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.06412239005574538,
+      "cosine": 0.9979981410567557
+    },
+    {
+      "stage": "layer_output",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.08382996419477419,
+      "cosine": 0.996493055668316
+    },
+    {
+      "stage": "o_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.16741695189763348,
+      "cosine": 0.9859277874257876
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.040187262519632554,
+      "cosine": 0.9992026136804703
+    },
+    {
+      "stage": "up_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.12873682162185876,
+      "cosine": 0.9916997758891439
+    },
+    {
+      "stage": "v_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.15053639074554676,
+      "cosine": 0.9899406437606529
+    },
+    {
+      "stage": "down_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.16699127086820045,
+      "cosine": 0.9859783732130732
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.08586072822847025,
+      "cosine": 0.9963159177921302
+    },
+    {
+      "stage": "input_norm",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.12727564810580305,
+      "cosine": 0.991903150182341
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.07660788726503583,
+      "cosine": 0.9971283509141763
+    },
+    {
+      "stage": "layer_output",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.08116328651101185,
+      "cosine": 0.9967787635995056
+    },
+    {
+      "stage": "o_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.18838884678943654,
+      "cosine": 0.9821153564733971
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.04711383821277833,
+      "cosine": 0.9990354047201335
+    },
+    {
+      "stage": "up_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.1299779220144841,
+      "cosine": 0.9915245225541179
+    },
+    {
+      "stage": "v_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.1200131670591338,
+      "cosine": 0.9930023216843737
+    },
+    {
+      "stage": "down_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.159035033291973,
+      "cosine": 0.9877693087431259
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.07264322793262598,
+      "cosine": 0.9973599924593253
+    },
+    {
+      "stage": "input_norm",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.13314075475974246,
+      "cosine": 0.991153745092261
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.05188068465205571,
+      "cosine": 0.9987870830697544
+    },
+    {
+      "stage": "layer_output",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.07971725095822041,
+      "cosine": 0.9968418652879965
+    },
+    {
+      "stage": "o_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.17328028447481605,
+      "cosine": 0.9848909486415489
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.03357908563811458,
+      "cosine": 0.9994385561128968
+    },
+    {
+      "stage": "up_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.11731528257193755,
+      "cosine": 0.9931169220498963
+    },
+    {
+      "stage": "v_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.15395845954505993,
+      "cosine": 0.9882631098245221
+    },
+    {
+      "stage": "down_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.1493622041071202,
+      "cosine": 0.989022770423309
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.07182422185214324,
+      "cosine": 0.9974865187720404
+    },
+    {
+      "stage": "input_norm",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.12212942010340846,
+      "cosine": 0.9927665208574109
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.050980923670197006,
+      "cosine": 0.9987153608190248
+    },
+    {
+      "stage": "layer_output",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.08330284213123693,
+      "cosine": 0.9965263717016668
+    },
+    {
+      "stage": "o_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.13866741584006592,
+      "cosine": 0.9904492642283041
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.04147564399327605,
+      "cosine": 0.9991420452021381
+    },
+    {
+      "stage": "up_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.11692176620916915,
+      "cosine": 0.9933260300080129
+    },
+    {
+      "stage": "v_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.11814864528218247,
+      "cosine": 0.9931392600053337
+    },
+    {
+      "stage": "down_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.1598302909552892,
+      "cosine": 0.9875032605630774
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.07430169655913994,
+      "cosine": 0.9972562016820649
+    },
+    {
+      "stage": "input_norm",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.12099721025017315,
+      "cosine": 0.9930473032432958
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.04856715628864284,
+      "cosine": 0.9988321013024112
+    },
+    {
+      "stage": "layer_output",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.08958261518647571,
+      "cosine": 0.9959820815609054
+    },
+    {
+      "stage": "o_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.1593579905960736,
+      "cosine": 0.9884239097277838
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.0404703561000718,
+      "cosine": 0.9992140368479046
+    },
+    {
+      "stage": "up_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.11174504300748454,
+      "cosine": 0.9938934285948224
+    },
+    {
+      "stage": "v_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.1603991424396073,
+      "cosine": 0.988064812595593
+    },
+    {
+      "stage": "down_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.175087898146713,
+      "cosine": 0.9849661994902873
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.07095638289664188,
+      "cosine": 0.9975845359693619
+    },
+    {
+      "stage": "input_norm",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.1302117511714298,
+      "cosine": 0.9920438994066229
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.06950437114301575,
+      "cosine": 0.9976911140558683
+    },
+    {
+      "stage": "layer_output",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.09246271808758667,
+      "cosine": 0.99583842075508
+    },
+    {
+      "stage": "o_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.17897435358449498,
+      "cosine": 0.9874529706692822
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.04682191289525807,
+      "cosine": 0.9989487998022506
+    },
+    {
+      "stage": "up_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.12014940462794645,
+      "cosine": 0.9930660237329414
+    },
+    {
+      "stage": "v_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.12077877100981602,
+      "cosine": 0.9934492658607819
+    },
+    {
+      "stage": "down_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.16840645019524839,
+      "cosine": 0.9868039030318547
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.0732421256039157,
+      "cosine": 0.9975206050453713
+    },
+    {
+      "stage": "input_norm",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.11768928595502631,
+      "cosine": 0.9932074240149378
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.05812117726698564,
+      "cosine": 0.9983147582604113
+    },
+    {
+      "stage": "layer_output",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.10360547925996927,
+      "cosine": 0.994622283844046
+    },
+    {
+      "stage": "o_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.41522670255517186,
+      "cosine": 0.9121507806297524
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.04751801029750057,
+      "cosine": 0.9989170492930759
+    },
+    {
+      "stage": "up_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.12273080573566936,
+      "cosine": 0.9925633445997741
+    },
+    {
+      "stage": "v_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.14938390180409133,
+      "cosine": 0.9889502216728878
+    },
+    {
+      "stage": "down_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.15760076088558914,
+      "cosine": 0.9877791706688046
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.07596202614113685,
+      "cosine": 0.9971893339470208
+    },
+    {
+      "stage": "input_norm",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.13397740215152135,
+      "cosine": 0.9911569218127805
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.06132433848816438,
+      "cosine": 0.9982116399035762
+    },
+    {
+      "stage": "layer_output",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.09950845094507042,
+      "cosine": 0.995037019465249
+    },
+    {
+      "stage": "o_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.16817006872622017,
+      "cosine": 0.9865133489320729
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.04988589532850637,
+      "cosine": 0.9987572932552786
+    },
+    {
+      "stage": "up_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.12572427641832679,
+      "cosine": 0.9921843069831429
+    },
+    {
+      "stage": "v_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.12311109629255948,
+      "cosine": 0.9923935945561873
+    },
+    {
+      "stage": "down_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.1711409814534364,
+      "cosine": 0.9854240797401512
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.08627571030450477,
+      "cosine": 0.9963336435971367
+    },
+    {
+      "stage": "input_norm",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.12886757147092268,
+      "cosine": 0.9918129576878918
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.06321710075173753,
+      "cosine": 0.9980544518880472
+    },
+    {
+      "stage": "layer_output",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.10457663630533935,
+      "cosine": 0.99451810757691
+    },
+    {
+      "stage": "o_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.32409254465591164,
+      "cosine": 0.9692261179117792
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.04774557355788818,
+      "cosine": 0.9988631644945148
+    },
+    {
+      "stage": "up_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.1255390305472957,
+      "cosine": 0.9923084784417221
+    },
+    {
+      "stage": "v_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.1429050199128672,
+      "cosine": 0.9900050639232068
+    },
+    {
+      "stage": "down_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.16432741988871413,
+      "cosine": 0.9866206587035148
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.08303770580372173,
+      "cosine": 0.996592907992748
+    },
+    {
+      "stage": "input_norm",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.12928552771381316,
+      "cosine": 0.9916794765854375
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.05132265061328296,
+      "cosine": 0.9986832146181205
+    },
+    {
+      "stage": "layer_output",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.10230393841725287,
+      "cosine": 0.9947724802265447
+    },
+    {
+      "stage": "o_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.19622180839097336,
+      "cosine": 0.9819052092898638
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.04404264921187409,
+      "cosine": 0.9990311164840728
+    },
+    {
+      "stage": "up_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.1375690851242924,
+      "cosine": 0.9906848150288877
+    },
+    {
+      "stage": "v_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.13532333746227818,
+      "cosine": 0.9909493102676118
+    },
+    {
+      "stage": "down_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.129543552627062,
+      "cosine": 0.9915750551553102
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.0732531848937918,
+      "cosine": 0.9973857924092315
+    },
+    {
+      "stage": "input_norm",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.12660363949650735,
+      "cosine": 0.9919805640799862
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.04264662069646453,
+      "cosine": 0.9991133936720531
+    },
+    {
+      "stage": "layer_output",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.0878212523940547,
+      "cosine": 0.9961661585502973
+    },
+    {
+      "stage": "o_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.13511243171066248,
+      "cosine": 0.990855970386664
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.06285435711667534,
+      "cosine": 0.9980227100728358
+    },
+    {
+      "stage": "up_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.12399651738374086,
+      "cosine": 0.9923926057909281
+    },
+    {
+      "stage": "v_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.1376306992275884,
+      "cosine": 0.990931525690472
+    },
+    {
+      "stage": "down_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.16154511820304235,
+      "cosine": 0.9871753797523982
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.06903235666270886,
+      "cosine": 0.9976162955635297
+    },
+    {
+      "stage": "input_norm",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.1261628630899833,
+      "cosine": 0.9920096561189884
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.04947806093815742,
+      "cosine": 0.9987980162262349
+    },
+    {
+      "stage": "layer_output",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.08255930033121414,
+      "cosine": 0.9965883542666243
+    },
+    {
+      "stage": "o_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.14630206857724212,
+      "cosine": 0.9898850477535781
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.04695752843536111,
+      "cosine": 0.9989202276614314
+    },
+    {
+      "stage": "up_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.13211355724274723,
+      "cosine": 0.9912365768863767
+    },
+    {
+      "stage": "v_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.13681059603386894,
+      "cosine": 0.9909109226344277
+    },
+    {
+      "stage": "down_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.14442910467469225,
+      "cosine": 0.9895163315297989
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.06759244862586118,
+      "cosine": 0.9977174554129119
+    },
+    {
+      "stage": "input_norm",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.1384654090963555,
+      "cosine": 0.9903678019718859
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.039181843721078795,
+      "cosine": 0.9992442167571904
+    },
+    {
+      "stage": "layer_output",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.09091046809818148,
+      "cosine": 0.9958597688474763
+    },
+    {
+      "stage": "o_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.3372244033475916,
+      "cosine": 0.9414254405188415
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.05834230494027993,
+      "cosine": 0.9983081721120903
+    },
+    {
+      "stage": "up_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.13212067517008205,
+      "cosine": 0.9912338921487035
+    },
+    {
+      "stage": "v_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.19708302915345163,
+      "cosine": 0.9804906107247056
+    },
+    {
+      "stage": "down_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.04899125271843638,
+      "cosine": 0.9989570263287758
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.05883871891251325,
+      "cosine": 0.9983001329863108
+    },
+    {
+      "stage": "input_norm",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.14284158819725074,
+      "cosine": 0.9897465270459259
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.0450425645067636,
+      "cosine": 0.9989857676557583
+    },
+    {
+      "stage": "layer_output",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.14605620448759182,
+      "cosine": 0.9895251138801419
+    },
+    {
+      "stage": "o_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.11440492083690225,
+      "cosine": 0.9935899188632105
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.047232880759231294,
+      "cosine": 0.9989037025981827
+    },
+    {
+      "stage": "up_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.12131531288786214,
+      "cosine": 0.9926361820694919
+    },
+    {
+      "stage": "v_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.16770763975946557,
+      "cosine": 0.9859473912677273
+    },
+    {
+      "stage": "final_norm",
+      "layer": 24,
+      "position": 45,
+      "relative_l2": 0.11372340873867148,
+      "cosine": 0.9935150852493825
+    },
+    {
+      "stage": "logits",
+      "layer": 24,
+      "position": 46,
+      "relative_l2": 0.16877020433432224,
+      "cosine": 0.9856921465894616,
+      "teacher_argmax": 108386,
+      "actual_argmax": 108386,
+      "top32_overlap": 28,
+      "teacher_to_candidate_kl": 0.08412043043824549,
+      "top32_gap_mae": 0.46484488248825073
+    }
+  ],
+  "stage_group_fp16_embed": [
+    {
+      "stage": "down_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.02341731277589275,
+      "cosine": 0.9997260395293935
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.02592738812425325,
+      "cosine": 0.9996711394927298
+    },
+    {
+      "stage": "input_norm",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 2.9173531439617024e-05,
+      "cosine": 0.9999999995753878
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 6.940317247687961e-05,
+      "cosine": 0.9999999975917696
+    },
+    {
+      "stage": "layer_output",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.023726444177340666,
+      "cosine": 0.9997186282730227
+    },
+    {
+      "stage": "o_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.013788559180204475,
+      "cosine": 0.999906123756526
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.0002777167361146543,
+      "cosine": 0.999999961573224
+    },
+    {
+      "stage": "up_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.02920370021304454,
+      "cosine": 0.999576936843921
+    },
+    {
+      "stage": "v_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.007021856722283089,
+      "cosine": 0.9999754574003368
+    },
+    {
+      "stage": "down_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.06601144005072589,
+      "cosine": 0.9980607870681144
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.03982337195620508,
+      "cosine": 0.9992078227595333
+    },
+    {
+      "stage": "input_norm",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.042151504506123365,
+      "cosine": 0.9991314898098271
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0017267092899691588,
+      "cosine": 0.9999985102693717
+    },
+    {
+      "stage": "layer_output",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.026801358834574816,
+      "cosine": 0.9996479685756385
+    },
+    {
+      "stage": "o_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.041337417973832016,
+      "cosine": 0.9991464227830645
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.014280388880126208,
+      "cosine": 0.9998982933045614
+    },
+    {
+      "stage": "up_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.06991814432097544,
+      "cosine": 0.9976401232655567
+    },
+    {
+      "stage": "v_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0323040394413048,
+      "cosine": 0.999515017880109
+    },
+    {
+      "stage": "down_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.08064737393114252,
+      "cosine": 0.9967437216236807
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.055429849348390424,
+      "cosine": 0.99849156124758
+    },
+    {
+      "stage": "input_norm",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.05678648493379436,
+      "cosine": 0.9984382125292208
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0027410492708177837,
+      "cosine": 0.9999962589220229
+    },
+    {
+      "stage": "layer_output",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.03432942893928213,
+      "cosine": 0.9994193299218707
+    },
+    {
+      "stage": "o_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0646914106334404,
+      "cosine": 0.9979886965380721
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.021561428334994578,
+      "cosine": 0.9997680654802883
+    },
+    {
+      "stage": "up_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.06547973098109842,
+      "cosine": 0.9978556247900006
+    },
+    {
+      "stage": "v_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.07703211959185621,
+      "cosine": 0.9971646321470209
+    },
+    {
+      "stage": "down_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.29468936388693245,
+      "cosine": 0.9678305165002173
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.13000105187236952,
+      "cosine": 0.9918226283871816
+    },
+    {
+      "stage": "input_norm",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.0419173987108836,
+      "cosine": 0.999122066010806
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.018494898362311808,
+      "cosine": 0.9998298366557198
+    },
+    {
+      "stage": "layer_output",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.104867623439198,
+      "cosine": 0.9948614107505487
+    },
+    {
+      "stage": "o_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.311291035713463,
+      "cosine": 0.9699427368164872
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.022321878228561475,
+      "cosine": 0.9997518563161024
+    },
+    {
+      "stage": "up_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.16150432259777125,
+      "cosine": 0.9875323375795347
+    },
+    {
+      "stage": "v_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.08234383907681732,
+      "cosine": 0.9966104290863056
+    },
+    {
+      "stage": "down_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.21852847670165906,
+      "cosine": 0.9773102123021171
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.09241079604876604,
+      "cosine": 0.995722343383316
+    },
+    {
+      "stage": "input_norm",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.17292137718661052,
+      "cosine": 0.9861102163189326
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.05623752537478855,
+      "cosine": 0.9984418402190928
+    },
+    {
+      "stage": "layer_output",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.10606167248545896,
+      "cosine": 0.9944768289068623
+    },
+    {
+      "stage": "o_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.23574616589430789,
+      "cosine": 0.9721299886442413
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.04676576017644069,
+      "cosine": 0.9989280188768724
+    },
+    {
+      "stage": "up_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.15261007265545046,
+      "cosine": 0.9888847413073834
+    },
+    {
+      "stage": "v_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.21623366159078977,
+      "cosine": 0.9781259653357072
+    },
+    {
+      "stage": "down_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.19911304668855279,
+      "cosine": 0.9806309288306003
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.05830497829718746,
+      "cosine": 0.998306924395175
+    },
+    {
+      "stage": "input_norm",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.15464049379722145,
+      "cosine": 0.9883252597639314
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.06525430883308285,
+      "cosine": 0.9978687674464919
+    },
+    {
+      "stage": "layer_output",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.09383503277969904,
+      "cosine": 0.9955936894073586
+    },
+    {
+      "stage": "o_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.2125643378094007,
+      "cosine": 0.9772807887818877
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.052122936244715506,
+      "cosine": 0.9987302512646601
+    },
+    {
+      "stage": "up_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.16454591756185985,
+      "cosine": 0.986719857640385
+    },
+    {
+      "stage": "v_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.19052869319038374,
+      "cosine": 0.9818242936599385
+    },
+    {
+      "stage": "down_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.16286388611542582,
+      "cosine": 0.9866577743534243
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.07140043629670266,
+      "cosine": 0.9974603035005335
+    },
+    {
+      "stage": "input_norm",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.15029960751666763,
+      "cosine": 0.9888700594166825
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.049207607303235805,
+      "cosine": 0.9988098084919266
+    },
+    {
+      "stage": "layer_output",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.09336597867956463,
+      "cosine": 0.9956551435615417
+    },
+    {
+      "stage": "o_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.12517371697164795,
+      "cosine": 0.9921348932056843
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.043269146806052906,
+      "cosine": 0.9990640819839254
+    },
+    {
+      "stage": "up_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.13147998437048752,
+      "cosine": 0.9913342131039424
+    },
+    {
+      "stage": "v_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.13647297984041298,
+      "cosine": 0.9907861409517547
+    },
+    {
+      "stage": "down_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.1696364959931168,
+      "cosine": 0.9857148479642134
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.06837301904167525,
+      "cosine": 0.9976788093577925
+    },
+    {
+      "stage": "input_norm",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.12850958245780508,
+      "cosine": 0.9917376712447277
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.05089372556934945,
+      "cosine": 0.9987155823913884
+    },
+    {
+      "stage": "layer_output",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.08483937007346726,
+      "cosine": 0.996448405803348
+    },
+    {
+      "stage": "o_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.16614520597302299,
+      "cosine": 0.9865708536389105
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.03059888592486909,
+      "cosine": 0.9995319813598261
+    },
+    {
+      "stage": "up_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.1384563726123008,
+      "cosine": 0.9904162014172836
+    },
+    {
+      "stage": "v_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.10753703716471284,
+      "cosine": 0.9942848545490391
+    },
+    {
+      "stage": "down_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.1736767713829323,
+      "cosine": 0.9848041407089401
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.08138529240988258,
+      "cosine": 0.9966832144559946
+    },
+    {
+      "stage": "input_norm",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.12924336318733545,
+      "cosine": 0.991613409668859
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.003840907858542452,
+      "cosine": 0.9999928179349249
+    },
+    {
+      "stage": "layer_output",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.08546069596524392,
+      "cosine": 0.9964049561321583
+    },
+    {
+      "stage": "o_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.13436921642903238,
+      "cosine": 0.990953711898362
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.04523366069519554,
+      "cosine": 0.9990503053606838
+    },
+    {
+      "stage": "up_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.13235932207923817,
+      "cosine": 0.9912052644872859
+    },
+    {
+      "stage": "v_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.11930210114600757,
+      "cosine": 0.9930747105686448
+    },
+    {
+      "stage": "down_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.14439520245250684,
+      "cosine": 0.9895245681327475
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0745910862164071,
+      "cosine": 0.9972526361479328
+    },
+    {
+      "stage": "input_norm",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.10996960423506956,
+      "cosine": 0.9939487656128111
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.05332676460218579,
+      "cosine": 0.9986571475361815
+    },
+    {
+      "stage": "layer_output",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.06945858775905273,
+      "cosine": 0.9976134977325677
+    },
+    {
+      "stage": "o_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.13869524824314333,
+      "cosine": 0.991042431724055
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.03358272130035295,
+      "cosine": 0.9994370549205412
+    },
+    {
+      "stage": "up_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.1257107534629573,
+      "cosine": 0.9920715764832568
+    },
+    {
+      "stage": "v_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.10680852386729313,
+      "cosine": 0.9944630970297288
+    },
+    {
+      "stage": "down_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.17090496688388923,
+      "cosine": 0.9852879698322395
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.08367955511428185,
+      "cosine": 0.9964979909460676
+    },
+    {
+      "stage": "input_norm",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.10916259909347534,
+      "cosine": 0.9940458663140772
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.03893960282391289,
+      "cosine": 0.9993571661282612
+    },
+    {
+      "stage": "layer_output",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.08196128371475772,
+      "cosine": 0.9967054032614804
+    },
+    {
+      "stage": "o_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.17019476072493236,
+      "cosine": 0.985410446080666
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.029764254150881873,
+      "cosine": 0.99955992705621
+    },
+    {
+      "stage": "up_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.12333676828396452,
+      "cosine": 0.992381151314161
+    },
+    {
+      "stage": "v_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.11183869249633109,
+      "cosine": 0.9937735163324052
+    },
+    {
+      "stage": "down_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.16336849321248845,
+      "cosine": 0.9865671217741455
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.08288002421201136,
+      "cosine": 0.9965894773350673
+    },
+    {
+      "stage": "input_norm",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.11786293199487748,
+      "cosine": 0.9930880712200822
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.0686575139243638,
+      "cosine": 0.9976950155392549
+    },
+    {
+      "stage": "layer_output",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.08362653962935478,
+      "cosine": 0.9966689782738066
+    },
+    {
+      "stage": "o_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.19598273155090115,
+      "cosine": 0.9807292500038174
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.03415007075550328,
+      "cosine": 0.9994175496899556
+    },
+    {
+      "stage": "up_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.13062829900072537,
+      "cosine": 0.9914539389033189
+    },
+    {
+      "stage": "v_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.10364325066297062,
+      "cosine": 0.9946670374683821
+    },
+    {
+      "stage": "down_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.15806181121389296,
+      "cosine": 0.9875828855144987
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.07741668126339676,
+      "cosine": 0.9969990396829801
+    },
+    {
+      "stage": "input_norm",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.13880702239418857,
+      "cosine": 0.9903357958593758
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.0505244555323101,
+      "cosine": 0.998786291252865
+    },
+    {
+      "stage": "layer_output",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.08218318615666131,
+      "cosine": 0.9966402838478137
+    },
+    {
+      "stage": "o_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.15248487382048476,
+      "cosine": 0.9883218639756273
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.03758822663769913,
+      "cosine": 0.9992933165774014
+    },
+    {
+      "stage": "up_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.12171744800139898,
+      "cosine": 0.9925660941448201
+    },
+    {
+      "stage": "v_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.15089086996202597,
+      "cosine": 0.9886104457525913
+    },
+    {
+      "stage": "down_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.15170471849838435,
+      "cosine": 0.988498722349421
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.07549997406154402,
+      "cosine": 0.9971615635802732
+    },
+    {
+      "stage": "input_norm",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.12878762405891925,
+      "cosine": 0.9917000154257033
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.053768492907843274,
+      "cosine": 0.998565436775005
+    },
+    {
+      "stage": "layer_output",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.08536771566138972,
+      "cosine": 0.99643921229925
+    },
+    {
+      "stage": "o_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.14388339958492524,
+      "cosine": 0.9896141198928146
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.03777793548504676,
+      "cosine": 0.999286233939207
+    },
+    {
+      "stage": "up_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.12278638099415719,
+      "cosine": 0.9924457448193584
+    },
+    {
+      "stage": "v_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.12271204894559327,
+      "cosine": 0.9925465843266471
+    },
+    {
+      "stage": "down_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.14434282747201602,
+      "cosine": 0.9897888295126444
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.06587942628805366,
+      "cosine": 0.9978309288971469
+    },
+    {
+      "stage": "input_norm",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.12135124840377591,
+      "cosine": 0.9926111985423965
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.041545279281137666,
+      "cosine": 0.9991684119291205
+    },
+    {
+      "stage": "layer_output",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.08406729534286712,
+      "cosine": 0.9965811126884224
+    },
+    {
+      "stage": "o_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.1423928130194816,
+      "cosine": 0.9898280290726881
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.04016105694780765,
+      "cosine": 0.9991972742999142
+    },
+    {
+      "stage": "up_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.10109947855503294,
+      "cosine": 0.9949251592561427
+    },
+    {
+      "stage": "v_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.18062569493082,
+      "cosine": 0.9837062977186232
+    },
+    {
+      "stage": "down_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.14582719698352528,
+      "cosine": 0.9893263836235148
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.06431965852775859,
+      "cosine": 0.9979410937681498
+    },
+    {
+      "stage": "input_norm",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.11826635024584727,
+      "cosine": 0.9929829490220121
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.051259455318912225,
+      "cosine": 0.9986940682852751
+    },
+    {
+      "stage": "layer_output",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.08438118773373093,
+      "cosine": 0.9965545042871736
+    },
+    {
+      "stage": "o_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.11603633492954694,
+      "cosine": 0.9933072219450464
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.03617880018566527,
+      "cosine": 0.9993477903711545
+    },
+    {
+      "stage": "up_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.10605272568713646,
+      "cosine": 0.9943820223856199
+    },
+    {
+      "stage": "v_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.11178270468423623,
+      "cosine": 0.9937410023779519
+    },
+    {
+      "stage": "down_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.1510456289607964,
+      "cosine": 0.988527524923935
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.06553623042852812,
+      "cosine": 0.9979561324274651
+    },
+    {
+      "stage": "input_norm",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.10939266912869344,
+      "cosine": 0.9940002888811017
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.04947343904092457,
+      "cosine": 0.9988238081893047
+    },
+    {
+      "stage": "layer_output",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.09475175358811835,
+      "cosine": 0.9955225068712971
+    },
+    {
+      "stage": "o_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.35682875974508727,
+      "cosine": 0.9341874406848282
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.04710985129447381,
+      "cosine": 0.9990921520757053
+    },
+    {
+      "stage": "up_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.10934601753741471,
+      "cosine": 0.9940040038520384
+    },
+    {
+      "stage": "v_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.15147425026201058,
+      "cosine": 0.988683795758848
+    },
+    {
+      "stage": "down_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.13563179518886972,
+      "cosine": 0.9908321892310513
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.06856619558508677,
+      "cosine": 0.9976579202649027
+    },
+    {
+      "stage": "input_norm",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.11998537523719655,
+      "cosine": 0.9928075977297756
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.0463714334188071,
+      "cosine": 0.9989268589616762
+    },
+    {
+      "stage": "layer_output",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.09326056287097452,
+      "cosine": 0.9956553865881458
+    },
+    {
+      "stage": "o_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.17527416763369205,
+      "cosine": 0.9849286970277363
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.04531058267952651,
+      "cosine": 0.998981716080914
+    },
+    {
+      "stage": "up_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.11487046413740602,
+      "cosine": 0.9934869311140752
+    },
+    {
+      "stage": "v_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.10992507399994249,
+      "cosine": 0.9939433469872838
+    },
+    {
+      "stage": "down_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.14681200479569634,
+      "cosine": 0.989425765081886
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.08029725476033489,
+      "cosine": 0.9969559971922173
+    },
+    {
+      "stage": "input_norm",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.12038394972329586,
+      "cosine": 0.992777608404715
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.04935864020407075,
+      "cosine": 0.9987849455360859
+    },
+    {
+      "stage": "layer_output",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.09622434473123585,
+      "cosine": 0.9953749130552202
+    },
+    {
+      "stage": "o_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.29640665815608097,
+      "cosine": 0.9718098867943068
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.04491978627129803,
+      "cosine": 0.9989933066893405
+    },
+    {
+      "stage": "up_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.11454461868532392,
+      "cosine": 0.9935298156623208
+    },
+    {
+      "stage": "v_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.11419534606721778,
+      "cosine": 0.9934992830296552
+    },
+    {
+      "stage": "down_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.1478398780328066,
+      "cosine": 0.9892287301534701
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.07302744064139782,
+      "cosine": 0.9974523303399004
+    },
+    {
+      "stage": "input_norm",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.12174532449226273,
+      "cosine": 0.9925791991101917
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.05358741736261759,
+      "cosine": 0.9985656967379385
+    },
+    {
+      "stage": "layer_output",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.09384425750489882,
+      "cosine": 0.9956419040805375
+    },
+    {
+      "stage": "o_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.23023382276334486,
+      "cosine": 0.9756257739819323
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.045840126319406906,
+      "cosine": 0.9989763212973479
+    },
+    {
+      "stage": "up_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.11714104587370117,
+      "cosine": 0.9931733204074855
+    },
+    {
+      "stage": "v_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.13924295550623508,
+      "cosine": 0.990386935515541
+    },
+    {
+      "stage": "down_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.13387681929794443,
+      "cosine": 0.9911833931748324
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.06526504089706563,
+      "cosine": 0.9978837233695913
+    },
+    {
+      "stage": "input_norm",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.1277641289167102,
+      "cosine": 0.9918072028681509
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.04608078007577514,
+      "cosine": 0.9989439043711024
+    },
+    {
+      "stage": "layer_output",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.08224688361824378,
+      "cosine": 0.9966606156526169
+    },
+    {
+      "stage": "o_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.1335737981570601,
+      "cosine": 0.9910394750022227
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.06527038300985154,
+      "cosine": 0.9978676381215961
+    },
+    {
+      "stage": "up_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.11060875260149515,
+      "cosine": 0.9939020240541564
+    },
+    {
+      "stage": "v_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.1342430917483378,
+      "cosine": 0.9910119326218875
+    },
+    {
+      "stage": "down_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.16566153537494738,
+      "cosine": 0.9862310040246328
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.06616182564459532,
+      "cosine": 0.9978870150434598
+    },
+    {
+      "stage": "input_norm",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.12857730531888478,
+      "cosine": 0.991730005551633
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0562181601110416,
+      "cosine": 0.9984243315861134
+    },
+    {
+      "stage": "layer_output",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.07932531087891202,
+      "cosine": 0.9969433493046864
+    },
+    {
+      "stage": "o_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.14463625825036006,
+      "cosine": 0.9895501325587838
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.05040499933158559,
+      "cosine": 0.9987300450168233
+    },
+    {
+      "stage": "up_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.12334480216720366,
+      "cosine": 0.9924253458242315
+    },
+    {
+      "stage": "v_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.10544030286591739,
+      "cosine": 0.9947179063978275
+    },
+    {
+      "stage": "down_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.12919730351285733,
+      "cosine": 0.9916189124199648
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.06603051196264105,
+      "cosine": 0.9978551697774543
+    },
+    {
+      "stage": "input_norm",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.1383549915707163,
+      "cosine": 0.9903829505766603
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.044328118202556,
+      "cosine": 0.9990225804386024
+    },
+    {
+      "stage": "layer_output",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.0876516347437756,
+      "cosine": 0.9962188447005437
+    },
+    {
+      "stage": "o_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.3047525040225701,
+      "cosine": 0.9525439294558109
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.06698866065704358,
+      "cosine": 0.9977557146013329
+    },
+    {
+      "stage": "up_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.12536618894042365,
+      "cosine": 0.9921106324441689
+    },
+    {
+      "stage": "v_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.20685913255785124,
+      "cosine": 0.9783744788482984
+    },
+    {
+      "stage": "down_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.05944471346664501,
+      "cosine": 0.9991986553320898
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.05885756962098757,
+      "cosine": 0.9983974879856874
+    },
+    {
+      "stage": "input_norm",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.13997009413044054,
+      "cosine": 0.990161116404218
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.042375604593917135,
+      "cosine": 0.9991251864019923
+    },
+    {
+      "stage": "layer_output",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.13929465192369056,
+      "cosine": 0.9905451274738593
+    },
+    {
+      "stage": "o_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.11304999828730872,
+      "cosine": 0.9935989208626868
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.04931133784360325,
+      "cosine": 0.9987916858550584
+    },
+    {
+      "stage": "up_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.11536382750486134,
+      "cosine": 0.993344429844655
+    },
+    {
+      "stage": "v_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.17067072566889616,
+      "cosine": 0.9853305875818702
+    },
+    {
+      "stage": "final_norm",
+      "layer": 24,
+      "position": 45,
+      "relative_l2": 0.10579977407010231,
+      "cosine": 0.994389586568101
+    },
+    {
+      "stage": "logits",
+      "layer": 24,
+      "position": 46,
+      "relative_l2": 0.16636136098332652,
+      "cosine": 0.9860659592762816,
+      "teacher_argmax": 108386,
+      "actual_argmax": 108386,
+      "top32_overlap": 28,
+      "teacher_to_candidate_kl": 0.05782840087859443,
+      "top32_gap_mae": 0.6913102567195892
+    }
+  ],
+  "stage_headw8_single_stage": [
+    {
+      "stage": "down_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.02341731277589275,
+      "cosine": 0.9997260395293935
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.02592738812425325,
+      "cosine": 0.9996711394927298
+    },
+    {
+      "stage": "input_norm",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 2.9173531439617024e-05,
+      "cosine": 0.9999999995753878
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 6.940317247687961e-05,
+      "cosine": 0.9999999975917696
+    },
+    {
+      "stage": "layer_output",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.023726444177340666,
+      "cosine": 0.9997186282730227
+    },
+    {
+      "stage": "o_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.013788559180204475,
+      "cosine": 0.999906123756526
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.0002777167361146543,
+      "cosine": 0.999999961573224
+    },
+    {
+      "stage": "up_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.02920370021304454,
+      "cosine": 0.999576936843921
+    },
+    {
+      "stage": "v_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.007021856722283089,
+      "cosine": 0.9999754574003368
+    },
+    {
+      "stage": "down_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.06601144005072589,
+      "cosine": 0.9980607870681144
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.03982337195620508,
+      "cosine": 0.9992078227595333
+    },
+    {
+      "stage": "input_norm",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.042151504506123365,
+      "cosine": 0.9991314898098271
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0017267092899691588,
+      "cosine": 0.9999985102693717
+    },
+    {
+      "stage": "layer_output",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.026801358834574816,
+      "cosine": 0.9996479685756385
+    },
+    {
+      "stage": "o_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.041337417973832016,
+      "cosine": 0.9991464227830645
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.014280388880126208,
+      "cosine": 0.9998982933045614
+    },
+    {
+      "stage": "up_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.06991814432097544,
+      "cosine": 0.9976401232655567
+    },
+    {
+      "stage": "v_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0323040394413048,
+      "cosine": 0.999515017880109
+    },
+    {
+      "stage": "down_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.08064737393114252,
+      "cosine": 0.9967437216236807
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.055429849348390424,
+      "cosine": 0.99849156124758
+    },
+    {
+      "stage": "input_norm",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.05678648493379436,
+      "cosine": 0.9984382125292208
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0027410492708177837,
+      "cosine": 0.9999962589220229
+    },
+    {
+      "stage": "layer_output",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.03432942893928213,
+      "cosine": 0.9994193299218707
+    },
+    {
+      "stage": "o_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0646914106334404,
+      "cosine": 0.9979886965380721
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.021561428334994578,
+      "cosine": 0.9997680654802883
+    },
+    {
+      "stage": "up_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.06547973098109842,
+      "cosine": 0.9978556247900006
+    },
+    {
+      "stage": "v_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.07703211959185621,
+      "cosine": 0.9971646321470209
+    },
+    {
+      "stage": "down_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.29468936388693245,
+      "cosine": 0.9678305165002173
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.13000105187236952,
+      "cosine": 0.9918226283871816
+    },
+    {
+      "stage": "input_norm",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.0419173987108836,
+      "cosine": 0.999122066010806
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.018494898362311808,
+      "cosine": 0.9998298366557198
+    },
+    {
+      "stage": "layer_output",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.104867623439198,
+      "cosine": 0.9948614107505487
+    },
+    {
+      "stage": "o_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.311291035713463,
+      "cosine": 0.9699427368164872
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.022321878228561475,
+      "cosine": 0.9997518563161024
+    },
+    {
+      "stage": "up_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.16150432259777125,
+      "cosine": 0.9875323375795347
+    },
+    {
+      "stage": "v_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.08234383907681732,
+      "cosine": 0.9966104290863056
+    },
+    {
+      "stage": "down_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.21852847670165906,
+      "cosine": 0.9773102123021171
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.09241079604876604,
+      "cosine": 0.995722343383316
+    },
+    {
+      "stage": "input_norm",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.17292137718661052,
+      "cosine": 0.9861102163189326
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.05623752537478855,
+      "cosine": 0.9984418402190928
+    },
+    {
+      "stage": "layer_output",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.10606167248545896,
+      "cosine": 0.9944768289068623
+    },
+    {
+      "stage": "o_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.23574616589430789,
+      "cosine": 0.9721299886442413
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.04676576017644069,
+      "cosine": 0.9989280188768724
+    },
+    {
+      "stage": "up_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.15261007265545046,
+      "cosine": 0.9888847413073834
+    },
+    {
+      "stage": "v_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.21623366159078977,
+      "cosine": 0.9781259653357072
+    },
+    {
+      "stage": "down_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.19911304668855279,
+      "cosine": 0.9806309288306003
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.05830497829718746,
+      "cosine": 0.998306924395175
+    },
+    {
+      "stage": "input_norm",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.15464049379722145,
+      "cosine": 0.9883252597639314
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.06525430883308285,
+      "cosine": 0.9978687674464919
+    },
+    {
+      "stage": "layer_output",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.09383503277969904,
+      "cosine": 0.9955936894073586
+    },
+    {
+      "stage": "o_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.2125643378094007,
+      "cosine": 0.9772807887818877
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.052122936244715506,
+      "cosine": 0.9987302512646601
+    },
+    {
+      "stage": "up_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.16454591756185985,
+      "cosine": 0.986719857640385
+    },
+    {
+      "stage": "v_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.19052869319038374,
+      "cosine": 0.9818242936599385
+    },
+    {
+      "stage": "down_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.16286388611542582,
+      "cosine": 0.9866577743534243
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.07140043629670266,
+      "cosine": 0.9974603035005335
+    },
+    {
+      "stage": "input_norm",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.15029960751666763,
+      "cosine": 0.9888700594166825
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.049207607303235805,
+      "cosine": 0.9988098084919266
+    },
+    {
+      "stage": "layer_output",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.09336597867956463,
+      "cosine": 0.9956551435615417
+    },
+    {
+      "stage": "o_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.12517371697164795,
+      "cosine": 0.9921348932056843
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.043269146806052906,
+      "cosine": 0.9990640819839254
+    },
+    {
+      "stage": "up_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.13147998437048752,
+      "cosine": 0.9913342131039424
+    },
+    {
+      "stage": "v_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.13647297984041298,
+      "cosine": 0.9907861409517547
+    },
+    {
+      "stage": "down_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.1696364959931168,
+      "cosine": 0.9857148479642134
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.06837301904167525,
+      "cosine": 0.9976788093577925
+    },
+    {
+      "stage": "input_norm",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.12850958245780508,
+      "cosine": 0.9917376712447277
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.05089372556934945,
+      "cosine": 0.9987155823913884
+    },
+    {
+      "stage": "layer_output",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.08483937007346726,
+      "cosine": 0.996448405803348
+    },
+    {
+      "stage": "o_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.16614520597302299,
+      "cosine": 0.9865708536389105
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.03059888592486909,
+      "cosine": 0.9995319813598261
+    },
+    {
+      "stage": "up_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.1384563726123008,
+      "cosine": 0.9904162014172836
+    },
+    {
+      "stage": "v_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.10753703716471284,
+      "cosine": 0.9942848545490391
+    },
+    {
+      "stage": "down_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.1736767713829323,
+      "cosine": 0.9848041407089401
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.08138529240988258,
+      "cosine": 0.9966832144559946
+    },
+    {
+      "stage": "input_norm",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.12924336318733545,
+      "cosine": 0.991613409668859
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.003840907858542452,
+      "cosine": 0.9999928179349249
+    },
+    {
+      "stage": "layer_output",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.08546069596524392,
+      "cosine": 0.9964049561321583
+    },
+    {
+      "stage": "o_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.13436921642903238,
+      "cosine": 0.990953711898362
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.04523366069519554,
+      "cosine": 0.9990503053606838
+    },
+    {
+      "stage": "up_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.13235932207923817,
+      "cosine": 0.9912052644872859
+    },
+    {
+      "stage": "v_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.11930210114600757,
+      "cosine": 0.9930747105686448
+    },
+    {
+      "stage": "down_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.14439520245250684,
+      "cosine": 0.9895245681327475
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0745910862164071,
+      "cosine": 0.9972526361479328
+    },
+    {
+      "stage": "input_norm",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.10996960423506956,
+      "cosine": 0.9939487656128111
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.05332676460218579,
+      "cosine": 0.9986571475361815
+    },
+    {
+      "stage": "layer_output",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.06945858775905273,
+      "cosine": 0.9976134977325677
+    },
+    {
+      "stage": "o_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.13869524824314333,
+      "cosine": 0.991042431724055
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.03358272130035295,
+      "cosine": 0.9994370549205412
+    },
+    {
+      "stage": "up_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.1257107534629573,
+      "cosine": 0.9920715764832568
+    },
+    {
+      "stage": "v_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.10680852386729313,
+      "cosine": 0.9944630970297288
+    },
+    {
+      "stage": "down_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.17090496688388923,
+      "cosine": 0.9852879698322395
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.08367955511428185,
+      "cosine": 0.9964979909460676
+    },
+    {
+      "stage": "input_norm",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.10916259909347534,
+      "cosine": 0.9940458663140772
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.03893960282391289,
+      "cosine": 0.9993571661282612
+    },
+    {
+      "stage": "layer_output",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.08196128371475772,
+      "cosine": 0.9967054032614804
+    },
+    {
+      "stage": "o_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.17019476072493236,
+      "cosine": 0.985410446080666
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.029764254150881873,
+      "cosine": 0.99955992705621
+    },
+    {
+      "stage": "up_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.12333676828396452,
+      "cosine": 0.992381151314161
+    },
+    {
+      "stage": "v_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.11183869249633109,
+      "cosine": 0.9937735163324052
+    },
+    {
+      "stage": "down_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.16336849321248845,
+      "cosine": 0.9865671217741455
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.08288002421201136,
+      "cosine": 0.9965894773350673
+    },
+    {
+      "stage": "input_norm",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.11786293199487748,
+      "cosine": 0.9930880712200822
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.0686575139243638,
+      "cosine": 0.9976950155392549
+    },
+    {
+      "stage": "layer_output",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.08362653962935478,
+      "cosine": 0.9966689782738066
+    },
+    {
+      "stage": "o_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.19598273155090115,
+      "cosine": 0.9807292500038174
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.03415007075550328,
+      "cosine": 0.9994175496899556
+    },
+    {
+      "stage": "up_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.13062829900072537,
+      "cosine": 0.9914539389033189
+    },
+    {
+      "stage": "v_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.10364325066297062,
+      "cosine": 0.9946670374683821
+    },
+    {
+      "stage": "down_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.15806181121389296,
+      "cosine": 0.9875828855144987
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.07741668126339676,
+      "cosine": 0.9969990396829801
+    },
+    {
+      "stage": "input_norm",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.13880702239418857,
+      "cosine": 0.9903357958593758
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.0505244555323101,
+      "cosine": 0.998786291252865
+    },
+    {
+      "stage": "layer_output",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.08218318615666131,
+      "cosine": 0.9966402838478137
+    },
+    {
+      "stage": "o_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.15248487382048476,
+      "cosine": 0.9883218639756273
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.03758822663769913,
+      "cosine": 0.9992933165774014
+    },
+    {
+      "stage": "up_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.12171744800139898,
+      "cosine": 0.9925660941448201
+    },
+    {
+      "stage": "v_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.15089086996202597,
+      "cosine": 0.9886104457525913
+    },
+    {
+      "stage": "down_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.15170471849838435,
+      "cosine": 0.988498722349421
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.07549997406154402,
+      "cosine": 0.9971615635802732
+    },
+    {
+      "stage": "input_norm",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.12878762405891925,
+      "cosine": 0.9917000154257033
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.053768492907843274,
+      "cosine": 0.998565436775005
+    },
+    {
+      "stage": "layer_output",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.08536771566138972,
+      "cosine": 0.99643921229925
+    },
+    {
+      "stage": "o_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.14388339958492524,
+      "cosine": 0.9896141198928146
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.03777793548504676,
+      "cosine": 0.999286233939207
+    },
+    {
+      "stage": "up_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.12278638099415719,
+      "cosine": 0.9924457448193584
+    },
+    {
+      "stage": "v_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.12271204894559327,
+      "cosine": 0.9925465843266471
+    },
+    {
+      "stage": "down_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.14434282747201602,
+      "cosine": 0.9897888295126444
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.06587942628805366,
+      "cosine": 0.9978309288971469
+    },
+    {
+      "stage": "input_norm",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.12135124840377591,
+      "cosine": 0.9926111985423965
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.041545279281137666,
+      "cosine": 0.9991684119291205
+    },
+    {
+      "stage": "layer_output",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.08406729534286712,
+      "cosine": 0.9965811126884224
+    },
+    {
+      "stage": "o_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.1423928130194816,
+      "cosine": 0.9898280290726881
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.04016105694780765,
+      "cosine": 0.9991972742999142
+    },
+    {
+      "stage": "up_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.10109947855503294,
+      "cosine": 0.9949251592561427
+    },
+    {
+      "stage": "v_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.18062569493082,
+      "cosine": 0.9837062977186232
+    },
+    {
+      "stage": "down_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.14582719698352528,
+      "cosine": 0.9893263836235148
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.06431965852775859,
+      "cosine": 0.9979410937681498
+    },
+    {
+      "stage": "input_norm",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.11826635024584727,
+      "cosine": 0.9929829490220121
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.051259455318912225,
+      "cosine": 0.9986940682852751
+    },
+    {
+      "stage": "layer_output",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.08438118773373093,
+      "cosine": 0.9965545042871736
+    },
+    {
+      "stage": "o_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.11603633492954694,
+      "cosine": 0.9933072219450464
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.03617880018566527,
+      "cosine": 0.9993477903711545
+    },
+    {
+      "stage": "up_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.10605272568713646,
+      "cosine": 0.9943820223856199
+    },
+    {
+      "stage": "v_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.11178270468423623,
+      "cosine": 0.9937410023779519
+    },
+    {
+      "stage": "down_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.1510456289607964,
+      "cosine": 0.988527524923935
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.06553623042852812,
+      "cosine": 0.9979561324274651
+    },
+    {
+      "stage": "input_norm",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.10939266912869344,
+      "cosine": 0.9940002888811017
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.04947343904092457,
+      "cosine": 0.9988238081893047
+    },
+    {
+      "stage": "layer_output",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.09475175358811835,
+      "cosine": 0.9955225068712971
+    },
+    {
+      "stage": "o_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.35682875974508727,
+      "cosine": 0.9341874406848282
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.04710985129447381,
+      "cosine": 0.9990921520757053
+    },
+    {
+      "stage": "up_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.10934601753741471,
+      "cosine": 0.9940040038520384
+    },
+    {
+      "stage": "v_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.15147425026201058,
+      "cosine": 0.988683795758848
+    },
+    {
+      "stage": "down_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.13563179518886972,
+      "cosine": 0.9908321892310513
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.06856619558508677,
+      "cosine": 0.9976579202649027
+    },
+    {
+      "stage": "input_norm",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.11998537523719655,
+      "cosine": 0.9928075977297756
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.0463714334188071,
+      "cosine": 0.9989268589616762
+    },
+    {
+      "stage": "layer_output",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.09326056287097452,
+      "cosine": 0.9956553865881458
+    },
+    {
+      "stage": "o_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.17527416763369205,
+      "cosine": 0.9849286970277363
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.04531058267952651,
+      "cosine": 0.998981716080914
+    },
+    {
+      "stage": "up_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.11487046413740602,
+      "cosine": 0.9934869311140752
+    },
+    {
+      "stage": "v_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.10992507399994249,
+      "cosine": 0.9939433469872838
+    },
+    {
+      "stage": "down_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.14681200479569634,
+      "cosine": 0.989425765081886
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.08029725476033489,
+      "cosine": 0.9969559971922173
+    },
+    {
+      "stage": "input_norm",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.12038394972329586,
+      "cosine": 0.992777608404715
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.04935864020407075,
+      "cosine": 0.9987849455360859
+    },
+    {
+      "stage": "layer_output",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.09622434473123585,
+      "cosine": 0.9953749130552202
+    },
+    {
+      "stage": "o_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.29640665815608097,
+      "cosine": 0.9718098867943068
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.04491978627129803,
+      "cosine": 0.9989933066893405
+    },
+    {
+      "stage": "up_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.11454461868532392,
+      "cosine": 0.9935298156623208
+    },
+    {
+      "stage": "v_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.11419534606721778,
+      "cosine": 0.9934992830296552
+    },
+    {
+      "stage": "down_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.1478398780328066,
+      "cosine": 0.9892287301534701
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.07302744064139782,
+      "cosine": 0.9974523303399004
+    },
+    {
+      "stage": "input_norm",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.12174532449226273,
+      "cosine": 0.9925791991101917
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.05358741736261759,
+      "cosine": 0.9985656967379385
+    },
+    {
+      "stage": "layer_output",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.09384425750489882,
+      "cosine": 0.9956419040805375
+    },
+    {
+      "stage": "o_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.23023382276334486,
+      "cosine": 0.9756257739819323
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.045840126319406906,
+      "cosine": 0.9989763212973479
+    },
+    {
+      "stage": "up_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.11714104587370117,
+      "cosine": 0.9931733204074855
+    },
+    {
+      "stage": "v_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.13924295550623508,
+      "cosine": 0.990386935515541
+    },
+    {
+      "stage": "down_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.13387681929794443,
+      "cosine": 0.9911833931748324
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.06526504089706563,
+      "cosine": 0.9978837233695913
+    },
+    {
+      "stage": "input_norm",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.1277641289167102,
+      "cosine": 0.9918072028681509
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.04608078007577514,
+      "cosine": 0.9989439043711024
+    },
+    {
+      "stage": "layer_output",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.08224688361824378,
+      "cosine": 0.9966606156526169
+    },
+    {
+      "stage": "o_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.1335737981570601,
+      "cosine": 0.9910394750022227
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.06527038300985154,
+      "cosine": 0.9978676381215961
+    },
+    {
+      "stage": "up_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.11060875260149515,
+      "cosine": 0.9939020240541564
+    },
+    {
+      "stage": "v_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.1342430917483378,
+      "cosine": 0.9910119326218875
+    },
+    {
+      "stage": "down_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.16566153537494738,
+      "cosine": 0.9862310040246328
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.06616182564459532,
+      "cosine": 0.9978870150434598
+    },
+    {
+      "stage": "input_norm",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.12857730531888478,
+      "cosine": 0.991730005551633
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0562181601110416,
+      "cosine": 0.9984243315861134
+    },
+    {
+      "stage": "layer_output",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.07932531087891202,
+      "cosine": 0.9969433493046864
+    },
+    {
+      "stage": "o_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.14463625825036006,
+      "cosine": 0.9895501325587838
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.05040499933158559,
+      "cosine": 0.9987300450168233
+    },
+    {
+      "stage": "up_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.12334480216720366,
+      "cosine": 0.9924253458242315
+    },
+    {
+      "stage": "v_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.10544030286591739,
+      "cosine": 0.9947179063978275
+    },
+    {
+      "stage": "down_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.12919730351285733,
+      "cosine": 0.9916189124199648
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.06603051196264105,
+      "cosine": 0.9978551697774543
+    },
+    {
+      "stage": "input_norm",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.1383549915707163,
+      "cosine": 0.9903829505766603
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.044328118202556,
+      "cosine": 0.9990225804386024
+    },
+    {
+      "stage": "layer_output",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.0876516347437756,
+      "cosine": 0.9962188447005437
+    },
+    {
+      "stage": "o_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.3047525040225701,
+      "cosine": 0.9525439294558109
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.06698866065704358,
+      "cosine": 0.9977557146013329
+    },
+    {
+      "stage": "up_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.12536618894042365,
+      "cosine": 0.9921106324441689
+    },
+    {
+      "stage": "v_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.20685913255785124,
+      "cosine": 0.9783744788482984
+    },
+    {
+      "stage": "down_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.05944471346664501,
+      "cosine": 0.9991986553320898
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.05885756962098757,
+      "cosine": 0.9983974879856874
+    },
+    {
+      "stage": "input_norm",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.13997009413044054,
+      "cosine": 0.990161116404218
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.042375604593917135,
+      "cosine": 0.9991251864019923
+    },
+    {
+      "stage": "layer_output",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.13929465192369056,
+      "cosine": 0.9905451274738593
+    },
+    {
+      "stage": "o_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.11304999828730872,
+      "cosine": 0.9935989208626868
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.04931133784360325,
+      "cosine": 0.9987916858550584
+    },
+    {
+      "stage": "up_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.11536382750486134,
+      "cosine": 0.993344429844655
+    },
+    {
+      "stage": "v_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.17067072566889616,
+      "cosine": 0.9853305875818702
+    },
+    {
+      "stage": "final_norm",
+      "layer": 24,
+      "position": 45,
+      "relative_l2": 0.10579977407010231,
+      "cosine": 0.994389586568101
+    },
+    {
+      "stage": "logits",
+      "layer": 24,
+      "position": 46,
+      "relative_l2": 0.1194200851933347,
+      "cosine": 0.9928479081731834,
+      "teacher_argmax": 108386,
+      "actual_argmax": 108386,
+      "top32_overlap": 28,
+      "teacher_to_candidate_kl": 0.02910390821054281,
+      "top32_gap_mae": 0.42909926176071167
+    }
+  ],
+  "stage_headw8_residual_stage": [
+    {
+      "stage": "down_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.0002604260809412996,
+      "cosine": 0.999999966445703
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.0002752812373523479,
+      "cosine": 0.9999999623862867
+    },
+    {
+      "stage": "input_norm",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 2.9173531439617024e-05,
+      "cosine": 0.9999999995753878
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 2.0754598082681725e-06,
+      "cosine": 0.9999999999978652
+    },
+    {
+      "stage": "layer_output",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.00027074303906555807,
+      "cosine": 0.999999963607038
+    },
+    {
+      "stage": "o_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.00023806647285813535,
+      "cosine": 0.9999999718473969
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 8.968888518429287e-06,
+      "cosine": 0.9999999999598959
+    },
+    {
+      "stage": "up_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 0.000500129673307891,
+      "cosine": 0.9999998752631297
+    },
+    {
+      "stage": "v_projection",
+      "layer": 0,
+      "position": 45,
+      "relative_l2": 6.339890709311697e-05,
+      "cosine": 0.9999999980051306
+    },
+    {
+      "stage": "down_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0005163266859522058,
+      "cosine": 0.9999998677125692
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0002957447921882376,
+      "cosine": 0.9999999566100436
+    },
+    {
+      "stage": "input_norm",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0004821820932036583,
+      "cosine": 0.999999884981266
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 1.6818725842731962e-05,
+      "cosine": 0.9999999998597164
+    },
+    {
+      "stage": "layer_output",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.00021779499159946603,
+      "cosine": 0.999999976573917
+    },
+    {
+      "stage": "o_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0003149850649478386,
+      "cosine": 0.9999999504316199
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.00014771892421733604,
+      "cosine": 0.9999999891170421
+    },
+    {
+      "stage": "up_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0005399035059915503,
+      "cosine": 0.999999854339663
+    },
+    {
+      "stage": "v_projection",
+      "layer": 1,
+      "position": 45,
+      "relative_l2": 0.0002876146769416063,
+      "cosine": 0.9999999591119462
+    },
+    {
+      "stage": "down_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0005915075770056222,
+      "cosine": 0.9999998250621074
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.00039120738274085395,
+      "cosine": 0.9999999236069744
+    },
+    {
+      "stage": "input_norm",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0004484107873535394,
+      "cosine": 0.9999998995988314
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 1.9815227651842102e-05,
+      "cosine": 0.9999999998045553
+    },
+    {
+      "stage": "layer_output",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.00026003479089722637,
+      "cosine": 0.9999999665332082
+    },
+    {
+      "stage": "o_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0004212531038249113,
+      "cosine": 0.9999999189375134
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.00016523819699521626,
+      "cosine": 0.999999986578733
+    },
+    {
+      "stage": "up_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0004947825539189798,
+      "cosine": 0.9999998782439437
+    },
+    {
+      "stage": "v_projection",
+      "layer": 2,
+      "position": 45,
+      "relative_l2": 0.0004870898944535474,
+      "cosine": 0.9999998826841217
+    },
+    {
+      "stage": "down_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.0007961162617341133,
+      "cosine": 0.9999996850224487
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.0005092197984400226,
+      "cosine": 0.999999875389018
+    },
+    {
+      "stage": "input_norm",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.00030194963779148144,
+      "cosine": 0.9999999546180451
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.00012705462773294538,
+      "cosine": 0.9999999919635583
+    },
+    {
+      "stage": "layer_output",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.000355025936574675,
+      "cosine": 0.9999999373569354
+    },
+    {
+      "stage": "o_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.0006936167162543649,
+      "cosine": 0.999999760883734
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.00014281686017873462,
+      "cosine": 0.9999999898673477
+    },
+    {
+      "stage": "up_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.0006162068814906775,
+      "cosine": 0.9999998101932658
+    },
+    {
+      "stage": "v_projection",
+      "layer": 3,
+      "position": 45,
+      "relative_l2": 0.00042601404754782695,
+      "cosine": 0.9999999094187517
+    },
+    {
+      "stage": "down_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.0008413588365696653,
+      "cosine": 0.9999996495909849
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.00035385955142228266,
+      "cosine": 0.9999999374686654
+    },
+    {
+      "stage": "input_norm",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.000568485714843774,
+      "cosine": 0.9999998385728327
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.00012754943450661775,
+      "cosine": 0.9999999918928466
+    },
+    {
+      "stage": "layer_output",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.00039346282670944024,
+      "cosine": 0.9999999230495035
+    },
+    {
+      "stage": "o_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.00081251529795439,
+      "cosine": 0.9999996745609306
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.00014131860736076395,
+      "cosine": 0.9999999900296453
+    },
+    {
+      "stage": "up_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.000561060367891002,
+      "cosine": 0.9999998427360732
+    },
+    {
+      "stage": "v_projection",
+      "layer": 4,
+      "position": 45,
+      "relative_l2": 0.0007141733876180759,
+      "cosine": 0.9999997450230876
+    },
+    {
+      "stage": "down_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.0008875958845326893,
+      "cosine": 0.9999996238859078
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.00025383468737340075,
+      "cosine": 0.9999999701134681
+    },
+    {
+      "stage": "input_norm",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.0005675739084264733,
+      "cosine": 0.9999998401469508
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.0002868894583091733,
+      "cosine": 0.9999999593980069
+    },
+    {
+      "stage": "layer_output",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.00042133728964432234,
+      "cosine": 0.9999999130655158
+    },
+    {
+      "stage": "o_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.0008992200353995918,
+      "cosine": 0.9999995962936923
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.00017847635615960862,
+      "cosine": 0.9999999843611241
+    },
+    {
+      "stage": "up_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.0006419728575037337,
+      "cosine": 0.9999998011666393
+    },
+    {
+      "stage": "v_projection",
+      "layer": 5,
+      "position": 45,
+      "relative_l2": 0.0007224424384037087,
+      "cosine": 0.9999997474107573
+    },
+    {
+      "stage": "down_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.0007676502487847629,
+      "cosine": 0.9999997077832216
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.00040349174576505156,
+      "cosine": 0.9999999382203064
+    },
+    {
+      "stage": "input_norm",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.0006568935446618584,
+      "cosine": 0.9999997877110332
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.0002475300692253332,
+      "cosine": 0.9999999696772754
+    },
+    {
+      "stage": "layer_output",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.00039525719022360503,
+      "cosine": 0.9999999220501485
+    },
+    {
+      "stage": "o_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.0006573916708495853,
+      "cosine": 0.9999997844285737
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.00016700539400950744,
+      "cosine": 0.999999986308352
+    },
+    {
+      "stage": "up_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.0006249908724437737,
+      "cosine": 0.999999811312064
+    },
+    {
+      "stage": "v_projection",
+      "layer": 6,
+      "position": 45,
+      "relative_l2": 0.0006794351938762167,
+      "cosine": 0.9999997843221043
+    },
+    {
+      "stage": "down_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.0007675640495431476,
+      "cosine": 0.999999706138736
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.0003157572376453256,
+      "cosine": 0.9999999503180946
+    },
+    {
+      "stage": "input_norm",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.0005431785160181088,
+      "cosine": 0.9999998526427288
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.00018049514039715785,
+      "cosine": 0.999999984282785
+    },
+    {
+      "stage": "layer_output",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.00036263946411298426,
+      "cosine": 0.9999999342464008
+    },
+    {
+      "stage": "o_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.0007865251475689247,
+      "cosine": 0.9999996959421341
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.00012150952369537144,
+      "cosine": 0.9999999926399487
+    },
+    {
+      "stage": "up_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.0006113088267730455,
+      "cosine": 0.9999998132876716
+    },
+    {
+      "stage": "v_projection",
+      "layer": 7,
+      "position": 45,
+      "relative_l2": 0.00044378556388273085,
+      "cosine": 0.9999999051529566
+    },
+    {
+      "stage": "down_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.0008231015902471674,
+      "cosine": 0.9999996659088857
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.00037265482017928976,
+      "cosine": 0.9999999338200861
+    },
+    {
+      "stage": "input_norm",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.0005672313620732109,
+      "cosine": 0.9999998406725543
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 1.9496811528029917e-05,
+      "cosine": 0.9999999998315541
+    },
+    {
+      "stage": "layer_output",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.00039147574473611454,
+      "cosine": 0.999999923681087
+    },
+    {
+      "stage": "o_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.0007216526007140416,
+      "cosine": 0.9999997421807229
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.00016533319342603778,
+      "cosine": 0.999999986873713
+    },
+    {
+      "stage": "up_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.0005930595474067717,
+      "cosine": 0.9999998258793221
+    },
+    {
+      "stage": "v_projection",
+      "layer": 8,
+      "position": 45,
+      "relative_l2": 0.0005750176405951716,
+      "cosine": 0.9999998358971973
+    },
+    {
+      "stage": "down_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0008072070210680119,
+      "cosine": 0.9999996923079439
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.000393970015841886,
+      "cosine": 0.9999999223979615
+    },
+    {
+      "stage": "input_norm",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0005413448709807207,
+      "cosine": 0.9999998538243843
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0003252608141569264,
+      "cosine": 0.9999999482436812
+    },
+    {
+      "stage": "layer_output",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0003590041067366714,
+      "cosine": 0.9999999371967573
+    },
+    {
+      "stage": "o_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0008485012841183904,
+      "cosine": 0.9999996553310554
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0001610321986206785,
+      "cosine": 0.9999999875485868
+    },
+    {
+      "stage": "up_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0006755180585290394,
+      "cosine": 0.9999997728070367
+    },
+    {
+      "stage": "v_projection",
+      "layer": 9,
+      "position": 45,
+      "relative_l2": 0.0004946242810191599,
+      "cosine": 0.999999879998171
+    },
+    {
+      "stage": "down_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.0009336931690239245,
+      "cosine": 0.9999995644144739
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.0004560352245771491,
+      "cosine": 0.9999998960164933
+    },
+    {
+      "stage": "input_norm",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.0005708316884357003,
+      "cosine": 0.9999998433900434
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.00022666461961645207,
+      "cosine": 0.9999999776417562
+    },
+    {
+      "stage": "layer_output",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.00042410451117003546,
+      "cosine": 0.9999999133087655
+    },
+    {
+      "stage": "o_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.0008467829865364861,
+      "cosine": 0.9999996523590219
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.00016255273041623715,
+      "cosine": 0.9999999870389512
+    },
+    {
+      "stage": "up_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.0006523627663379776,
+      "cosine": 0.999999787410063
+    },
+    {
+      "stage": "v_projection",
+      "layer": 10,
+      "position": 45,
+      "relative_l2": 0.0005581219225321115,
+      "cosine": 0.9999998462531023
+    },
+    {
+      "stage": "down_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.001120095004796097,
+      "cosine": 0.999999386646258
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.0004657915383472194,
+      "cosine": 0.9999998931015173
+    },
+    {
+      "stage": "input_norm",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.0006334028318697382,
+      "cosine": 0.9999998039879773
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.0004085065973469944,
+      "cosine": 0.9999999357959136
+    },
+    {
+      "stage": "layer_output",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.00045888088468696013,
+      "cosine": 0.9999999013340855
+    },
+    {
+      "stage": "o_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.0019162008454900068,
+      "cosine": 0.9999982020188236
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.00019261962682643,
+      "cosine": 0.999999981950543
+    },
+    {
+      "stage": "up_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.0007428847419320793,
+      "cosine": 0.9999997244311561
+    },
+    {
+      "stage": "v_projection",
+      "layer": 11,
+      "position": 45,
+      "relative_l2": 0.0005203320889004953,
+      "cosine": 0.999999873139004
+    },
+    {
+      "stage": "down_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.0009977288899685188,
+      "cosine": 0.9999995073164988
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.00046202759913253156,
+      "cosine": 0.9999998932665879
+    },
+    {
+      "stage": "input_norm",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.0007722426646540332,
+      "cosine": 0.9999997019021807
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.0002556292315000501,
+      "cosine": 0.9999999685279934
+    },
+    {
+      "stage": "layer_output",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.0004921337713306318,
+      "cosine": 0.999999881611304
+    },
+    {
+      "stage": "o_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.0011325904012353715,
+      "cosine": 0.999999359126659
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.00022271825937058038,
+      "cosine": 0.9999999752448926
+    },
+    {
+      "stage": "up_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.0007554893640566154,
+      "cosine": 0.9999997146995063
+    },
+    {
+      "stage": "v_projection",
+      "layer": 12,
+      "position": 45,
+      "relative_l2": 0.0008415840907379862,
+      "cosine": 0.9999996534339051
+    },
+    {
+      "stage": "down_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.0009228186448278936,
+      "cosine": 0.9999995794065265
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.00045560321316261517,
+      "cosine": 0.9999998967897789
+    },
+    {
+      "stage": "input_norm",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.0008080942783587146,
+      "cosine": 0.9999996769864912
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.00042885268317086994,
+      "cosine": 0.9999999184848124
+    },
+    {
+      "stage": "layer_output",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.0005062628059670149,
+      "cosine": 0.9999998723462682
+    },
+    {
+      "stage": "o_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.0010510185278697877,
+      "cosine": 0.9999994613809006
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.00027093383632433254,
+      "cosine": 0.9999999633137354
+    },
+    {
+      "stage": "up_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.0007675690495020657,
+      "cosine": 0.9999997074825827
+    },
+    {
+      "stage": "v_projection",
+      "layer": 13,
+      "position": 45,
+      "relative_l2": 0.0007862327353796777,
+      "cosine": 0.9999996931535636
+    },
+    {
+      "stage": "down_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.0009674446602638881,
+      "cosine": 0.9999995360469793
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.000489386903049063,
+      "cosine": 0.9999998815240195
+    },
+    {
+      "stage": "input_norm",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.0007804976802807653,
+      "cosine": 0.9999996954618472
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.00023976328304027515,
+      "cosine": 0.9999999712698452
+    },
+    {
+      "stage": "layer_output",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.0005417939331592599,
+      "cosine": 0.9999998533146733
+    },
+    {
+      "stage": "o_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.0010456386480785448,
+      "cosine": 0.9999995242522934
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.00027981974215596163,
+      "cosine": 0.9999999611089346
+    },
+    {
+      "stage": "up_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.0007163063507296294,
+      "cosine": 0.9999997448451134
+    },
+    {
+      "stage": "v_projection",
+      "layer": 14,
+      "position": 45,
+      "relative_l2": 0.0008962060711942737,
+      "cosine": 0.9999996054008687
+    },
+    {
+      "stage": "down_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.0010746548677200447,
+      "cosine": 0.99999943294338
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.0004462711174068575,
+      "cosine": 0.999999903330547
+    },
+    {
+      "stage": "input_norm",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.0008072516429823293,
+      "cosine": 0.9999996749651444
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.00036531953801850916,
+      "cosine": 0.9999999475933562
+    },
+    {
+      "stage": "layer_output",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.0005823835786692947,
+      "cosine": 0.9999998330442577
+    },
+    {
+      "stage": "o_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.000831929144505523,
+      "cosine": 0.9999996620357757
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.00023869878167920509,
+      "cosine": 0.9999999716428649
+    },
+    {
+      "stage": "up_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.0007343346791582204,
+      "cosine": 0.9999997309601528
+    },
+    {
+      "stage": "v_projection",
+      "layer": 15,
+      "position": 45,
+      "relative_l2": 0.0007109354594233926,
+      "cosine": 0.9999997555776517
+    },
+    {
+      "stage": "down_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.0009547618419474677,
+      "cosine": 0.99999954456363
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.0004893068629991435,
+      "cosine": 0.9999998822979063
+    },
+    {
+      "stage": "input_norm",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.0007989225532397986,
+      "cosine": 0.9999996810930625
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.0003953613363638538,
+      "cosine": 0.9999999261078243
+    },
+    {
+      "stage": "layer_output",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.0006815664503649625,
+      "cosine": 0.9999997683736546
+    },
+    {
+      "stage": "o_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.003536010922642216,
+      "cosine": 0.9999937930690783
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.00028922522863286925,
+      "cosine": 0.9999999590847976
+    },
+    {
+      "stage": "up_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.0008572581889248477,
+      "cosine": 0.9999996352279424
+    },
+    {
+      "stage": "v_projection",
+      "layer": 16,
+      "position": 45,
+      "relative_l2": 0.0008111121008124928,
+      "cosine": 0.9999996711265102
+    },
+    {
+      "stage": "down_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.0009342688023308148,
+      "cosine": 0.9999995635946136
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.00046293395160703607,
+      "cosine": 0.9999998929911228
+    },
+    {
+      "stage": "input_norm",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.0008641872782237461,
+      "cosine": 0.9999996269723718
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.0003704458195826667,
+      "cosine": 0.9999999345218336
+    },
+    {
+      "stage": "layer_output",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.0006293764940079117,
+      "cosine": 0.9999998027359409
+    },
+    {
+      "stage": "o_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.0009904541955192032,
+      "cosine": 0.9999995095022106
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.00031374288193786794,
+      "cosine": 0.99999995188501
+    },
+    {
+      "stage": "up_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.0007846392769396906,
+      "cosine": 0.9999996921878789
+    },
+    {
+      "stage": "v_projection",
+      "layer": 17,
+      "position": 45,
+      "relative_l2": 0.0007633761750122466,
+      "cosine": 0.9999997107260524
+    },
+    {
+      "stage": "down_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.0009192723656119209,
+      "cosine": 0.9999995776268
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.0005213526025336522,
+      "cosine": 0.9999998641608252
+    },
+    {
+      "stage": "input_norm",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.0008363908750340898,
+      "cosine": 0.9999996502574015
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.0004575958904642823,
+      "cosine": 0.9999998962707128
+    },
+    {
+      "stage": "layer_output",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.0006056477205690149,
+      "cosine": 0.9999998166150549
+    },
+    {
+      "stage": "o_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.001976406294262095,
+      "cosine": 0.9999980780362142
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.00029943616691576163,
+      "cosine": 0.9999999553926946
+    },
+    {
+      "stage": "up_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.0007728604189666485,
+      "cosine": 0.9999997014528442
+    },
+    {
+      "stage": "v_projection",
+      "layer": 18,
+      "position": 45,
+      "relative_l2": 0.000797263566234709,
+      "cosine": 0.9999996830708836
+    },
+    {
+      "stage": "down_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.0009744938625935203,
+      "cosine": 0.999999525248488
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.00043962126450640995,
+      "cosine": 0.9999999033802651
+    },
+    {
+      "stage": "input_norm",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.0007497083693362292,
+      "cosine": 0.9999997189774108
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.00031805598750333754,
+      "cosine": 0.999999950789565
+    },
+    {
+      "stage": "layer_output",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.000608819296679391,
+      "cosine": 0.9999998152225754
+    },
+    {
+      "stage": "o_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.0013334767725232822,
+      "cosine": 0.9999991125490393
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.0002707357337443218,
+      "cosine": 0.9999999633768787
+    },
+    {
+      "stage": "up_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.000736550993899437,
+      "cosine": 0.9999997292660591
+    },
+    {
+      "stage": "v_projection",
+      "layer": 19,
+      "position": 45,
+      "relative_l2": 0.0007415663956855736,
+      "cosine": 0.9999997251138695
+    },
+    {
+      "stage": "down_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.0008171183869735618,
+      "cosine": 0.9999996764764475
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.0004286871351932193,
+      "cosine": 0.9999999081204336
+    },
+    {
+      "stage": "input_norm",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.0008332778378931899,
+      "cosine": 0.9999996528245799
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.00027258032354330935,
+      "cosine": 0.9999999628614371
+    },
+    {
+      "stage": "layer_output",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.0005479419247686674,
+      "cosine": 0.999999850497252
+    },
+    {
+      "stage": "o_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.001132826004086201,
+      "cosine": 0.9999993586707736
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.000408853178526785,
+      "cosine": 0.9999999165536182
+    },
+    {
+      "stage": "up_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.0007289823720783803,
+      "cosine": 0.9999997347479116
+    },
+    {
+      "stage": "v_projection",
+      "layer": 20,
+      "position": 45,
+      "relative_l2": 0.0007703087716525579,
+      "cosine": 0.9999997046062966
+    },
+    {
+      "stage": "down_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0009910490392447677,
+      "cosine": 0.9999995201627006
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.00047334933766382157,
+      "cosine": 0.9999998888821692
+    },
+    {
+      "stage": "input_norm",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0008901753309272654,
+      "cosine": 0.999999604965755
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0003765146624285128,
+      "cosine": 0.9999999316134429
+    },
+    {
+      "stage": "layer_output",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0005086146700146242,
+      "cosine": 0.9999998706716423
+    },
+    {
+      "stage": "o_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0009347957211748529,
+      "cosine": 0.9999995652781564
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0003635042169173542,
+      "cosine": 0.9999999339776157
+    },
+    {
+      "stage": "up_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0008009530971915788,
+      "cosine": 0.9999996793855807
+    },
+    {
+      "stage": "v_projection",
+      "layer": 21,
+      "position": 45,
+      "relative_l2": 0.0009479406455047917,
+      "cosine": 0.9999995589169359
+    },
+    {
+      "stage": "down_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.0013177914384161745,
+      "cosine": 0.999999151743056
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.0005973052639565889,
+      "cosine": 0.9999998226500257
+    },
+    {
+      "stage": "input_norm",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.0009492233428850791,
+      "cosine": 0.9999995494983006
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.0003126178759067314,
+      "cosine": 0.9999999545340886
+    },
+    {
+      "stage": "layer_output",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.000862725226987154,
+      "cosine": 0.9999996300311526
+    },
+    {
+      "stage": "o_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.012266695109339797,
+      "cosine": 0.9999248162815875
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.00048442256382630854,
+      "cosine": 0.9999998837007031
+    },
+    {
+      "stage": "up_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.001125449560406494,
+      "cosine": 0.9999993705373732
+    },
+    {
+      "stage": "v_projection",
+      "layer": 22,
+      "position": 45,
+      "relative_l2": 0.0013092303687028586,
+      "cosine": 0.9999991498054437
+    },
+    {
+      "stage": "down_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.0005922347976979541,
+      "cosine": 0.9999998320069703
+    },
+    {
+      "stage": "gate_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.0006550221987392639,
+      "cosine": 0.9999997921993092
+    },
+    {
+      "stage": "input_norm",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.0013733277242406856,
+      "cosine": 0.9999990628204466
+    },
+    {
+      "stage": "k_pre_rope",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.00039492382498891425,
+      "cosine": 0.9999999263350395
+    },
+    {
+      "stage": "layer_output",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.0016953796858389832,
+      "cosine": 0.9999985628875324
+    },
+    {
+      "stage": "o_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.0033543327106129363,
+      "cosine": 0.9999945893257768
+    },
+    {
+      "stage": "q_pre_rope",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.0004899333528085394,
+      "cosine": 0.9999998800009015
+    },
+    {
+      "stage": "up_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.001299953368677891,
+      "cosine": 0.9999991574927409
+    },
+    {
+      "stage": "v_projection",
+      "layer": 23,
+      "position": 45,
+      "relative_l2": 0.0015247593369325698,
+      "cosine": 0.9999988375678016
+    },
+    {
+      "stage": "final_norm",
+      "layer": 24,
+      "position": 45,
+      "relative_l2": 0.0013220810608921075,
+      "cosine": 0.9999991328724389
+    },
+    {
+      "stage": "logits",
+      "layer": 24,
+      "position": 46,
+      "relative_l2": 0.008446465082879356,
+      "cosine": 0.9999643280515983,
+      "teacher_argmax": 108386,
+      "actual_argmax": 108386,
+      "top32_overlap": 32,
+      "teacher_to_candidate_kl": 0.000539233718435576,
+      "top32_gap_mae": 0.04538148641586304
+    }
+  ]
 }

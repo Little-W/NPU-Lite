@@ -97,6 +97,10 @@ QWEN25_OUTPUT_RECONSTRUCTION_PROFILE ?=
 QWEN25_VALIDATION_PYTHON ?= python3
 QWEN25_EXPORT_CONTEXT_TOKENS ?= 32768
 QWEN25_LM_HEAD_SCALE_COLUMNS ?= 1
+QWEN25_EMBEDDING_DTYPE ?= int8
+QWEN25_LM_HEAD_BITS ?= 4
+QWEN25_ACTIVATION_RESIDUAL_PASSES ?= 1
+QWEN25_LM_HEAD_GROUP_PROFILE ?=
 QWEN25_CHANNEL_SMOOTH_ALPHA ?= 0.5
 QWEN25_CHANNEL_SMOOTH_MAX_FACTOR ?= 8.0
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v8_perchannel_head
@@ -410,6 +414,7 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/tvm_backend/qwen25_channel_smooth_profile.py \
 		compiler/tvm_backend/qwen25_tokenizer.py \
 		$(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE) \
+		$(QWEN25_LM_HEAD_GROUP_PROFILE) \
 		$(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE) \
 		$(QWEN25_LM_HEAD_SCALE_CORRECTION) \
 		$(QWEN25_ATTENTION_CALIBRATION) \
@@ -427,6 +432,10 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 			--quant-profile "$(QWEN25_QUANT_PROFILE)" \
 			--max-context-tokens "$(QWEN25_EXPORT_CONTEXT_TOKENS)" \
 			--lm-head-scale-columns "$(QWEN25_LM_HEAD_SCALE_COLUMNS)" \
+			--embedding-dtype "$(QWEN25_EMBEDDING_DTYPE)" \
+			--lm-head-bits "$(QWEN25_LM_HEAD_BITS)" \
+			--activation-residual-passes "$(QWEN25_ACTIVATION_RESIDUAL_PASSES)" \
+			$(if $(strip $(QWEN25_LM_HEAD_GROUP_PROFILE)),--lm-head-group-profile "$(QWEN25_LM_HEAD_GROUP_PROFILE)") \
 			$(if $(strip $(QWEN25_LM_HEAD_SCALE_CORRECTION)),--lm-head-scale-correction "$(QWEN25_LM_HEAD_SCALE_CORRECTION)") \
 			$(if $(strip $(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)),--channel-smooth-profile "$(QWEN25_ACTIVE_CHANNEL_SMOOTH_PROFILE)") \
 			$(if $(strip $(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE)),--output-reconstruction-profile "$(QWEN25_OUTPUT_RECONSTRUCTION_PROFILE)") \

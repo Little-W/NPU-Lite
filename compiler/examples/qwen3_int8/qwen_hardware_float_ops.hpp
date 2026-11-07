@@ -106,6 +106,64 @@ class HardwareFloatOps {
     return codes;
   }
 
+  // x = s*q + r. DMA sign-extends the I8 codes; Complex computes FMA(q,-s,x).
+  // Data-dependent conversion and subtraction never use Host floating math.
+  std::vector<float> activation_residual(const std::vector<float> &source,
+                                       float clipping) {
+    std::array<std::uint32_t, 16> state;
+    (void)dynamic_a8(source, clipping, state);
+    npu_dma_desc_t widen{};
+    widen.rank = 1U;
+    widen.src_space = widen.dst_space = NPU_SPACE_L1;
+    widen.src_dtype = NPU_DTYPE_INT8;
+    widen.dst_dtype = NPU_DTYPE_INT32;
+    widen.convert_mode = NPU_DMA_SIGN_EXTEND;
+    widen.src_addr = C; widen.dst_addr = B;
+    widen.shape[0] = static_cast<std::uint32_t>(source.size());
+    // DMA innermost elements are contiguous by dtype; their descriptor
+    // strides must be zero (only outer dimensions carry explicit strides).
+    widen.src_region_bytes = source.size();
+    widen.dst_region_bytes = source.size() * 4U;
+    widen.burst_beats = 1U; widen.max_outstanding = 1U;
+    std::uint64_t progress = 0U;
+    const auto status = npu_dma_execute(
+        model_.get(), NPU_DMA_COPY_1D, &widen, &progress);
+    if (status != NPU_STATUS_SUCCESS || progress != source.size() * 4U)
+      throw std::runtime_error("residual A8 sign-extension DMA failed: status=" +
+          std::to_string(status) + " bytes=" + std::to_string(progress) +
+          " expected=" + std::to_string(source.size() * 4U));
+    // All of these values are static model data. Negate the live scale
+    // with one scalar FMA. Using (-q)*s would change the sign of a zero
+    // residual because the row-scale pre-multiply adds positive zero.
+    const std::vector<float> ones(256U, 1.0F);
+    const float minus_one = -1.0F, zero = 0.0F;
+    put(B + 0x8000U, ones.data(), ones.size());
+    put(B + 0x8400U, &minus_one, 1U);
+    put(STATE + 64U, &zero, 1U);
+    auto negate = base(NPU_FUNC_FP32_MAC, 1U);
+    negate.src0 = tensor(STATE + 16U, 1U);
+    negate.src1 = tensor(B + 0x8400U, 1U);
+    negate.dst = tensor(STATE + 64U, 1U);
+    run(NPU_COMPLEX_FP32_MAC, negate);
+    for (std::size_t start = 0U; start < source.size(); start += 256U) {
+      const auto count = std::min<std::size_t>(256U, source.size() - start);
+      auto d = base(NPU_FUNC_FP32_MAC, count);
+      d.src0 = tensor(B + start * 4U, count);
+      d.src1 = tensor(B + 0x8000U, count);
+      d.src1.row_stride_bytes = 0U;
+      d.src1_broadcast = NPU_BROADCAST_FEATURE;
+      d.src2 = tensor(STATE + 64U, 1U);
+      d.src2.row_stride_bytes = 16U;
+      d.src2.region_bytes = 16U;
+      d.dst = tensor(A + start * 4U, count);
+      d.fp32_src0_i32 = d.fp32_row_scale_enable = 1U;
+      run(NPU_COMPLEX_FP32_MAC, d);
+    }
+    std::vector<float> result(source.size());
+    get(A, result.data(), result.size());
+    return result;
+  }
+
   void swiglu(std::vector<float> &gate, const std::vector<float> &up) {
     if (gate.size() != up.size()) throw std::runtime_error("hardware SwiGLU dimensions");
     for (std::size_t start = 0U; start < gate.size(); start += 256U) {

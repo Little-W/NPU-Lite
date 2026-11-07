@@ -1,0 +1,56 @@
+{
+  "command": [
+    "/home/yusen/opt/npu_precision_20261108/bin_v8/qwen25_chat",
+    "--package",
+    "/home/yusen/opt/npu_precision_20261108/high_precision_clean_export.npu",
+    "--backend",
+    "cmodel",
+    "--require-awq",
+    "--max-context-tokens",
+    "32768",
+    "--max-new-tokens",
+    "341"
+  ],
+  "exit_code": 0,
+  "stdout": "Qwen3 INT4 终端对话已就绪（CModel W4A8 + RTL Complex descriptor numerics + static FP32 RoPE + effective W8 LM Head (two W4 terms) + two-pass A8 residual，本机 Runtime）。\n输入 /help 查看命令。\n你> ",
+  "stderr": "",
+  "package_bytes": 626923200,
+  "package_sha256": "cc1e58a280ba4b3b1b99699e5543097fc51b404ba427aef04631a06cc989ade0",
+  "loader_accepted": true,
+  "inference_test": false,
+  "numerical_comparison": {
+    "format": "transformer_npu.precision_clean_export_equivalence.v1",
+    "source": "/home/yusen/opt/npu_precision_20261108/high_precision_candidate_abi4.npu",
+    "fresh_export": "/home/yusen/opt/npu_precision_20261108/high_precision_clean_export.npu",
+    "tensor_count": [
+      746,
+      746
+    ],
+    "differing_tensors": [
+      {
+        "name": "npu.mqr4.contract.v1",
+        "reason": "payload bytes"
+      }
+    ],
+    "configuration_equal": true,
+    "vocabulary_equal": true,
+    "merges_equal": true,
+    "byte_tokens_equal": true,
+    "bytes": [
+      836859616,
+      626923200
+    ],
+    "language_acceptance": "pending",
+    "rtl_acceptance": false,
+    "model_data_equal": false,
+    "contract_word_differences": [
+      {
+        "word": 5,
+        "source": 1048576,
+        "fresh_export": 2097152
+      }
+    ],
+    "only_scratchpad_capacity_differs": true,
+    "numerical_inputs_equal": true
+  }
+}
