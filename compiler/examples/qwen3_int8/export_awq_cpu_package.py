@@ -294,6 +294,23 @@ def _f16_bytes(value: np.ndarray) -> bytes:
     return np.ascontiguousarray(value, dtype="<f2").tobytes()
 
 
+def _embedding_payload(value: np.ndarray, dtype: str, scale: float) -> tuple[int, bytes]:
+    """Lookup precision is independent of the W4A8 projection contract."""
+    value = np.asarray(value)
+    if value.ndim != 2 or not np.all(np.isfinite(value)):
+        raise QwenInt8Error("embedding table must be a finite matrix")
+    if dtype == "float16":
+        converted = np.asarray(value, dtype="<f2")
+        if not np.all(np.isfinite(converted)):
+            raise QwenInt8Error("embedding table exceeds FP16 range")
+        return TENSOR_FLOAT16, converted.tobytes(order="C")
+    if dtype != "int8" or not math.isfinite(scale) or scale <= 0.0:
+        raise QwenInt8Error("invalid embedding dtype or INT8 scale")
+    # Retain the existing INT8 export arithmetic for explicit compatibility.
+    quantized = np.clip(np.rint(value / scale), -128, 127).astype(np.int8)
+    return TENSOR_INT8, quantized.tobytes(order="C")
+
+
 def _write_tensor(
     writer: PackageWriter,
     records: list[bytes],
@@ -802,6 +819,9 @@ def export(args: argparse.Namespace) -> None:
         getattr(args, "lm_head_scale_correction", None),
         vocab_size=config.vocab_size,
     )
+    if (getattr(args, "lm_head_group_profile", None) is not None and
+            lm_head_scale_correction is not None):
+        raise QwenInt8Error("select group reconstruction or vocabulary scale correction, not both")
 
     vocab, byte_ids, merges, special_ids = tokenizer_tables(
         tokenizer_dir, config.vocab_size
@@ -835,6 +855,11 @@ def export(args: argparse.Namespace) -> None:
         if ratio < 1.0
     }
     mqr4_enabled = QUANT_PROFILE_FLAGS[args.quant_profile] == MQR4_QUANT_FLAGS
+    if (getattr(args, "embedding_dtype", "int8") == "float16" and
+            not mqr4_enabled):
+        raise QwenInt8Error(
+            "FP16 embedding requires the hardware floating MQR4 profile"
+        )
     tensor_count = (
         3
         + 2 * int(mqr4_enabled)
@@ -904,15 +929,14 @@ def export(args: argparse.Namespace) -> None:
                 calibration, composition, config.num_hidden_layers,
                 args.quant_profile,
             )
-            embedding_quantized = np.ascontiguousarray(
-                np.clip(
-                    np.rint(embedding / float(contract[0, 0])), -128, 127
-                ).astype(np.int8)
+            embedding_dtype = getattr(args, "embedding_dtype", "int8")
+            embedding_kind, embedding_bytes = _embedding_payload(
+                embedding, embedding_dtype, float(contract[0, 0])
             )
             _write_tensor(
-                writer, records, "model.embed_tokens.weight", TENSOR_INT8,
+                writer, records, "model.embed_tokens.weight", embedding_kind,
                 tuple(int(item) for item in embedding.shape),
-                embedding_quantized.tobytes(),
+                embedding_bytes,
             )
             _write_tensor(
                 writer, records, QUANT_CONTRACT_NAME, TENSOR_FLOAT32,
@@ -1026,6 +1050,19 @@ def export(args: argparse.Namespace) -> None:
                 group_size=group_size,
                 shared_output_columns=args.lm_head_scale_columns,
             )
+            if getattr(args, "lm_head_group_profile", None) is not None:
+                from compiler.tvm_backend.qwen25_lm_head_group_reconstruction import load_group_scales
+                if args.lm_head_scale_columns != 1:
+                    raise QwenInt8Error("group reconstruction requires per-output-channel LM Head")
+                fitted_scales = load_group_scales(
+                    args.lm_head_group_profile, lm_head_weights.codes,
+                    lm_head_weights.scales,
+                )
+                lm_head_weights = type(lm_head_weights)(
+                    codes=lm_head_weights.codes,
+                    zero_points=lm_head_weights.zero_points,
+                    scales=fitted_scales, group_size=lm_head_weights.group_size,
+                )
             if lm_head_scale_correction is not None:
                 if args.lm_head_scale_columns != 1:
                     raise QwenInt8Error(
@@ -1126,6 +1163,7 @@ def export(args: argparse.Namespace) -> None:
         f"quant_profile={args.quant_profile}, "
         f"lm_head_scale_columns={args.lm_head_scale_columns}, "
         f"lm_head_scale_correction={getattr(args, 'lm_head_scale_correction', None) is not None}, "
+        f"embedding_dtype={getattr(args, 'embedding_dtype', 'int8')}, "
         f"channel_smooth={args.channel_smooth_profile is not None}, "
         f"output_reconstruction={args.output_reconstruction_profile is not None})"
     )
@@ -1141,6 +1179,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--vocab-chunk", type=int, default=4096)
     parser.add_argument("--max-context-tokens", type=int, default=32768)
     parser.add_argument(
+        "--embedding-dtype", choices=("int8", "float16"), default="int8",
+        help=("lookup-table storage precision; float16 preserves native embeddings "
+              "without changing W4 codes or per-token A8 projections"),
+    )
+    parser.add_argument(
         "--lm-head-scale-columns",
         type=int,
         default=1,
@@ -1148,6 +1191,10 @@ def parse_args() -> argparse.Namespace:
             "number of adjacent vocabulary columns sharing one LM Head W4 "
             "scale; 1 preserves per-output-channel logit resolution"
         ),
+    )
+    parser.add_argument(
+        "--lm-head-group-profile", type=Path,
+        help="optional fixed-code group-scale reconstruction NPZ with held-out checks",
     )
     parser.add_argument(
         "--lm-head-scale-correction",

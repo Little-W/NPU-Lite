@@ -517,9 +517,14 @@ public:
         fail("NPU quantized CPU reference contract has the wrong shape");
       }
       if (config_.composition_bound_quant_reference) {
-        if (!has_tensor("model.embed_tokens.weight", kInt8)) {
-          fail("composition-bound CPU reference requires the compiled INT8 "
-               "embedding table");
+        const bool hardware_fp16_embedding =
+            has_tensor("model.embed_tokens.weight", kFloat16) &&
+            quant_global_flag(kQuantFlagFp32BlockOps) &&
+            has_tensor("rope.coefficients.fp32", kFloat32);
+        if (!has_tensor("model.embed_tokens.weight", kInt8) &&
+            !hardware_fp16_embedding) {
+          fail("composition-bound CPU reference requires INT8 embedding or "
+               "FP16 embedding with hardware floating block operations");
         }
         const std::size_t chunks =
             (config_.vocab_size + config_.vocab_chunk - 1U) /

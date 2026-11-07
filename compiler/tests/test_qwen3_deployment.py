@@ -25,6 +25,22 @@ from compiler.tests.test_qwen3_int8 import TVM_IMPORT_ERROR
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def package_b_reference(matrix: np.ndarray, dtype: str) -> bytes:
+    """Independent archive-format oracle; native RTL panels use another order."""
+    rows, columns = matrix.shape
+    lanes = 16 if dtype == "int4" else 4
+    groups = (rows + lanes - 1) // lanes
+    data = bytearray(((columns + 15) // 16) * groups * 64 * (2 if dtype == "int4" else 1))
+    for k in range(rows):
+        for n in range(columns):
+            base = (n // 16 * groups + k // lanes) * (128 if dtype == "int4" else 64)
+            if dtype == "int4":
+                data[base + n % 16 * 8 + k % 16 // 2] |= (int(matrix[k, n]) & 15) << (4 * (k % 2))
+            else:
+                data[base + k % 4 * 16 + n % 16] = int(matrix[k, n]) & 255
+    return bytes(data)
+
+
 class Qwen3DirectWeightLayoutTests(unittest.TestCase):
     def test_bpe_merge_accepts_qwen25_string_encoding(self) -> None:
         self.assertEqual(bpe_merge_pair(["left", "right"]), ("left", "right"))
@@ -58,12 +74,7 @@ class Qwen3DirectWeightLayoutTests(unittest.TestCase):
             cursor = 0
             for start in range(0, rows, group_size):
                 group = matrix[start : start + group_size]
-                expected = npu_model_compiler.pack_direct_panel_b_values(
-                    group.reshape(-1).tolist(),
-                    group.shape[0],
-                    columns,
-                    dtype,
-                )
+                expected = package_b_reference(group, dtype)
                 self.assertEqual(
                     packed[cursor : cursor + len(expected)], expected
                 )
@@ -77,15 +88,18 @@ class Qwen3DirectWeightLayoutTests(unittest.TestCase):
         matrix[:, 4096:] = -1
         packed = pack_direct_grouped_matrix_b(matrix, group_size, dtype="int4")
         expected = b"".join(
-            npu_model_compiler.pack_direct_panel_b_values(
-                matrix[:, start : start + 4096].reshape(-1).tolist(),
-                rows,
-                min(4096, columns - start),
-                "int4",
-            )
+            package_b_reference(matrix[:, start : start + 4096], "int4")
             for start in range(0, columns, 4096)
         )
         self.assertEqual(packed, expected)
+
+    def test_archive_padding_and_negative_nibbles(self) -> None:
+        for dtype in ("int4", "int8"):
+            for rows, columns in ((1, 1), (17, 19), (33, 31)):
+                values = (np.arange(rows * columns) % 16 - 8).astype(np.int8).reshape(rows, columns)
+                expected = b"".join(package_b_reference(values[k:k+32], dtype)
+                                    for k in range(0, rows, 32))
+                self.assertEqual(pack_direct_grouped_matrix_b(values, 32, dtype=dtype), expected)
 
 
 def write_linear_fixture(

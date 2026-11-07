@@ -1446,6 +1446,14 @@ def chat_template_token_ids(
         if "input_ids" not in encoded:
             raise QwenInt8Error("chat template result has no input_ids")
         encoded = encoded["input_ids"]
+    # Some tokenizer versions expose a Rust Encoding (or one batch entry)
+    # rather than a Python list. Preserve its IDs without tokenizing again.
+    if hasattr(encoded, "ids"):
+        encoded = encoded.ids
+    if isinstance(encoded, (list, tuple)) and encoded and hasattr(encoded[0], "ids"):
+        if len(encoded) != 1:
+            raise QwenInt8Error("chat template returned more than one token sequence")
+        encoded = encoded[0].ids
     to_list = getattr(encoded, "tolist", None)
     if to_list is not None:
         encoded = to_list()

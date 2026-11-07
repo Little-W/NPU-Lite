@@ -21,7 +21,7 @@ from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 
 
 class Qwen25QuantizedCpuContractTests(unittest.TestCase):
-    def test_mqr4_artifact_contract_is_driver_versioned_and_one_mib(self) -> None:
+    def test_mqr4_artifact_contract_is_driver_versioned_and_two_mib(self) -> None:
         payload = exporter._mqr4_artifact_contract(128)
         self.assertEqual(len(payload), exporter.MQR4_ARTIFACT_BYTES)
         words = struct.unpack("<16I", payload)
@@ -31,7 +31,7 @@ class Qwen25QuantizedCpuContractTests(unittest.TestCase):
             exporter.MQR4_ARTIFACT_BYTES,
             exporter.MQR4_REQUIRED_FLAGS,
             128,
-            1 << 20,
+            2 << 20,
         ))
         self.assertEqual(words[6:10], (1, 1, 1, 128))
         self.assertEqual(words[10:], (0,) * 6)

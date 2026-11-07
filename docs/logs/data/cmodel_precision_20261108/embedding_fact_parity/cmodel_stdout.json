@@ -1,0 +1,5 @@
+{
+  "original_file": "cmodel.stdout",
+  "sha256": "1dc7bca775bb6731f4a5b77830f6b5b944c45126fdd28598e00fff45203539ad",
+  "text": "Qwen2.5-0.5B-Instruct INT4 终端对话已就绪（CModel W4A8 + RTL Complex descriptor numerics + static FP32 RoPE，本机 Runtime）。\n输入 /help 查看命令。\n你> Qwen> 已记住。\n你> Qwen> 314159\n你> Qwen> Qwen 314159\n你> "
+}

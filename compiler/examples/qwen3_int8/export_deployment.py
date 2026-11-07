@@ -135,12 +135,13 @@ def rope_coefficients(position_count: int, head_dim: int, theta: float) -> np.nd
 def pack_direct_grouped_matrix_b(
     values: np.ndarray, group_size: int, *, dtype: str
 ) -> bytes:
-    """Pack KxN weights as independently addressable Direct Array K groups.
+    """Pack KxN weights in the versioned CPU/CModel package tensor order.
 
     Every group begins at a 64-byte boundary and contains complete 16-column
-    tiles. A runtime can therefore select one K group and one aligned column
-    interval with one contiguous byte range, without unpacking scalar Matrix-B
-    tiles or rebuilding the Direct panel.
+    tiles. This archive layout predates the native W4A8 panel order: INT4
+    stores 16 K nibbles per column, while INT8 stores four K rows per group.
+    The runtime decodes it and build_mqr4_artifact emits the current RTL panel
+    order. Do not silently change this file format when hardware packing changes.
     """
 
     matrix = np.asarray(values)
@@ -168,14 +169,18 @@ def pack_direct_grouped_matrix_b(
         # never needs a CPU repack for Qwen2.5's 4864-wide MLP projection.
         for column_start in range(0, columns, DIRECT_MAX_COLUMNS):
             panel = group[:, column_start : column_start + DIRECT_MAX_COLUMNS]
-            packed.extend(
-                npu_model_compiler.pack_direct_panel_b_values(
-                    panel.reshape(-1).tolist(),
-                    int(panel.shape[0]),
-                    int(panel.shape[1]),
-                    dtype,
-                )
-            )
+            lanes = 16 if dtype == "int4" else 4
+            k_groups = (int(panel.shape[0]) + lanes - 1) // lanes
+            n_tiles = (int(panel.shape[1]) + 15) // 16
+            padded = np.zeros((k_groups * lanes, n_tiles * 16), dtype=np.int8)
+            padded[:panel.shape[0], :panel.shape[1]] = panel
+            tiles = padded.reshape(k_groups, lanes, n_tiles, 16)
+            if dtype == "int4":
+                nibbles = tiles.transpose(2, 0, 3, 1).astype(np.uint8) & 15
+                payload = nibbles[..., 0::2] | (nibbles[..., 1::2] << 4)
+            else:
+                payload = tiles.transpose(2, 0, 1, 3)
+            packed.extend(payload.tobytes(order="C"))
     return bytes(packed)
 
 

@@ -17,6 +17,32 @@ import subprocess
 import time
 
 
+def conversation_input(prompt: str, source: Path | None) -> tuple[str, int]:
+    """Keep real persistent turns; reject controls that reset or hide history."""
+    if source is None:
+        if not prompt.strip() or "\n" in prompt or "\r" in prompt or prompt.startswith("/"):
+            raise ValueError("prompt must be one nonempty user turn")
+        return prompt + "\n/exit\n", 1
+    if source.stat().st_size > 1024 * 1024:
+        raise ValueError("conversation input exceeds 1 MiB")
+    turns = []
+    exited = False
+    for line in source.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        if exited:
+            raise ValueError("conversation has input after /exit")
+        if line == "/exit":
+            exited = True
+        elif line.startswith("/"):
+            raise ValueError("persistent parity forbids chat control commands")
+        else:
+            turns.append(line)
+    if not turns:
+        raise ValueError("conversation must contain at least one user turn")
+    return "\n".join(turns) + "\n/exit\n", len(turns)
+
+
 def sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -27,7 +53,10 @@ def main() -> int:
     parser.add_argument("--chat", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--prompt", default="你好")
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--prompt", default="你好")
+    inputs.add_argument("--conversation-file", type=Path)
+    parser.add_argument("--max-context-tokens", type=int, default=32768)
     parser.add_argument("--max-new-tokens", type=int, default=32)
     parser.add_argument("--threads", type=int, default=12)
     args = parser.parse_args()
@@ -35,6 +64,12 @@ def main() -> int:
         parser.error("chat executable and package must exist")
     if args.max_new_tokens < 1 or args.threads < 1:
         parser.error("token and thread counts must be positive")
+    if not 1 <= args.max_context_tokens <= 32768:
+        parser.error("context capacity must be in 1..32768")
+    try:
+        conversation, turn_count = conversation_input(args.prompt, args.conversation_file)
+    except (OSError, UnicodeError, ValueError) as error:
+        parser.error(str(error))
     environment = dict(os.environ, OMP_NUM_THREADS=str(args.threads),
                        OMP_DYNAMIC="FALSE", QWEN_CPU_DIAGNOSTIC_HASH="1",
                        QWEN_CHAT_TOKEN_METRIC="1", QWEN_CHAT_LOGITS_TOPK="32")
@@ -47,14 +82,14 @@ def main() -> int:
     directory = args.output_dir.resolve()
     directory.mkdir(parents=True, exist_ok=True)
     input_path = directory / "prompt.input.txt"
-    input_path.write_text(args.prompt + "\n/exit\n", encoding="utf-8")
+    input_path.write_text(conversation, encoding="utf-8")
     processes = {}
     commands = {}
     start = time.monotonic()
     for backend in ("cpu", "cmodel"):
         command = [str(args.chat.resolve()), "--package", str(args.package.resolve()),
                    "--backend", backend, "--model-label", "Qwen2.5-0.5B-Instruct",
-                   "--require-awq", "--max-context-tokens", "32768",
+                   "--require-awq", "--max-context-tokens", str(args.max_context_tokens),
                    "--max-new-tokens", str(args.max_new_tokens),
                    "--do-sample", "--temperature", "0.7", "--top-p", "0.8",
                    "--top-k", "20", "--repetition-penalty", "1.1", "--seed", "42"]
@@ -85,6 +120,12 @@ def main() -> int:
         (directory / f"{name}.stdout").read_text(errors="replace") for name in processes)
     passed = passed and hardware_blocks
     report = dict(format="transformer_npu.qwen25_backend_parity.v1", passed=passed,
+                  numerical_consistency_passed=passed,
+                  semantic_acceptance="not_evaluated",
+                  input=str(input_path), input_sha256=sha256(input_path),
+                  requested_turns=turn_count,
+                  maximum_context_tokens=args.max_context_tokens,
+                  maximum_new_tokens_per_turn=args.max_new_tokens,
                   shared_hardware_complex_reference=hardware_blocks,
                   rtl_execution_in_this_check=False,
                   package=str(args.package.resolve()), package_sha256=sha256(args.package),

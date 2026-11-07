@@ -1,0 +1,5 @@
+{
+  "original_file": "cpu.stdout",
+  "sha256": "168e26b7174ad553c3f7ce7d5f12aa3ac78d4c0cec7e993a8ed4fd3373f7b2f8",
+  "text": "Qwen2.5-0.5B-Instruct INT4 终端对话已就绪（CPU W4A8 reference + RTL Complex descriptor numerics + static FP32 RoPE，本机 Runtime）。\n输入 /help 查看命令。\n你> Qwen> 已记住。\n你> Qwen> 314159\n你> Qwen> Qwen 314159\n你> "
+}
