@@ -10,6 +10,8 @@
 | 基准结构 | NPU 顶层包含 AXI Slave Frontend、CFE、TaskScheduler、执行单元、L1BUF、MIF、LSC、WDT 和 CRG |
 | 参考文档 | [[NPU 设计 spec 总结]]、[[T100 NPU TOP Architecture Spec]]、[[面向Transformer和LSTM加速的NPU设计目标]] |
 
+详细模块说明见 [二级模块设计文档](module_spec/README.md)，分册解释执行过程、接口、存储与流水组织、设计取舍及利用率限制；指令编码和寄存器定义仍以本文为准。
+
 ---
 
 ## 1. 文档约定
