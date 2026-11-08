@@ -66,10 +66,16 @@ score 顺序、RNE 或覆盖信用。实际器件映射和 hold 余量仍以布�
 
 
 `streams/npu_complex_scaled_quant_streams.sv` 将动态A8和通用FP32重量化接到同一组
-L1/math/FMA客户端。`npu_complex_fp32_requant_stream.sv` 每任务一次倒数，两个FP32/beat
-连续进入原FMA pair和两条标准整数转换流水；四个BRAM bank驻留行结果后按beat写回。
-INT8、INT16、compact-A填充及QFR1参数合同保持不变；不匹配的形状/同址任务走兼容路径。
+L1/math/FMA客户端。`npu_complex_fp32_requant_stream.sv` 的QFR1模式复用倒数和FMA pair；
+QFR2模式由两份 `npu_complex_exact_requant_pipeline` 对输入/scale的精确有理数比执行整数RNE，
+不请求共享浮点算术。两种模式共用四个BRAM bank驻留行结果并按beat写回。
+INT8、INT16、compact-A填充及QFR1参数合同保持不变；QFR1不匹配的形状或输入输出重叠可走
+兼容路径。QFR2仅支持单行对齐的16..256项高速流，不支持的形状拒绝，不能悄悄改用近似倒数。
 数学请求入口另用两项CUT_READY FIFO，保持标量单在途、同类EXP连续流的原准入规则。
+
+`make -C rtl/engines complex-exact-requant` 以独立Fraction有理数向量对照CModel整数原语和RTL，
+并检查逐拍连续输入、中途复位、实际L1背压及故障排空。模型算子数值转换测试使用
+`make qwen25-exact-static-quant-test`，不需要加载模型权重。
 
 `make -C rtl/engines complex-fp32-requant-stream` 对照原标量执行和新流式执行的实际完整
 引擎，覆盖任意正有限scale、特殊值、clamp、compact填充、错误排空和同址回退；第二个

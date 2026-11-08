@@ -153,6 +153,7 @@ COMPLEX_SRCS := \
 	complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv \
 	complex/streams/npu_complex_mixed_fma_stream.sv \
 	complex/arithmetic/npu_complex_scaled_stream_pkg.sv \
+	complex/arithmetic/npu_complex_exact_requant_pipeline.sv \
 	complex/streams/npu_complex_fp32_requant_stream.sv \
 	complex/streams/npu_complex_scaled_quant_streams.sv \
 	complex/streams/npu_complex_dynamic_a8_stream.sv \
@@ -1142,6 +1143,7 @@ complex-fp32-requant-stream:
 		--Mdir $(OBJ_ROOT)/complex-fp32-requant-asymmetric \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv \
+		complex/arithmetic/npu_complex_exact_requant_pipeline.sv \
 		complex/streams/npu_complex_fp32_requant_stream.sv \
 		tb/npu_quant_fault_memory_model.sv tb/tb_npu_complex_fp32_requant_asymmetric.sv
 	$(OBJ_ROOT)/complex-fp32-requant-asymmetric/Vtb_npu_complex_fp32_requant_asymmetric
@@ -1239,3 +1241,24 @@ mixed-fma-native-input:
 			tb/tb_npu_mixed_fma_native_input.sv; \
 		$(OBJ_ROOT)/mixed-fma-native-input_$$lanes/Vtb_npu_mixed_fma_native_input; \
 	done
+
+# 精确RNE的独立有理数向量与真实L1流检查；生成器不复用CModel整数算法。
+.PHONY: complex-exact-requant
+complex-exact-requant:
+	mkdir -p $(OBJ_ROOT)/exact-vectors
+	python3 ../../compiler/tests/generate_exact_requant_vectors.py --output $(OBJ_ROOT)/exact-vectors
+	$(CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic -I../../cmodel/include \
+		../../compiler/tests/npu_exact_requant_vector_runner.c -o $(OBJ_ROOT)/exact-vectors/cmodel_integer_check
+	$(OBJ_ROOT)/exact-vectors/cmodel_integer_check $(OBJ_ROOT)/exact-vectors/exact_vectors.txt
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 32 \
+		--top-module tb_npu_complex_exact_requant_pipeline --Mdir $(OBJ_ROOT)/exact-leaf \
+		complex/arithmetic/npu_complex_exact_requant_pipeline.sv tb/tb_npu_complex_exact_requant_pipeline.sv
+	$(OBJ_ROOT)/exact-leaf/Vtb_npu_complex_exact_requant_pipeline +vectors=$(OBJ_ROOT)/exact-vectors/exact_vectors.txt
+	$(OBJ_ROOT)/exact-leaf/Vtb_npu_complex_exact_requant_pipeline +vectors=$(OBJ_ROOT)/exact-vectors/exact_vectors.txt +skip_reset +continuous
+	$(VERILATOR) $(VFLAGS) --assert -O3 -CFLAGS -O3 -j 32 \
+		--top-module tb_npu_complex_exact_requant_stream --Mdir $(OBJ_ROOT)/exact-stream \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv \
+		complex/arithmetic/npu_complex_exact_requant_pipeline.sv complex/streams/npu_complex_fp32_requant_stream.sv \
+		tb/npu_quant_fault_memory_model.sv tb/tb_npu_complex_exact_requant_stream.sv
+	$(OBJ_ROOT)/exact-stream/Vtb_npu_complex_exact_requant_stream +rows=$(OBJ_ROOT)/exact-vectors/exact_rows.txt

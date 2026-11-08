@@ -1155,6 +1155,23 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter in
       if (l1.mem['hec0 + round_index] != 8'ha5)
         $fatal(1, "compact-A FP32_REQUANTIZE overwrote padding");
 
+    // QFR2经过完整Complex路由；0.5码的tie和相邻FP32值必须严格区分。
+    for(round_index=0;round_index<16;round_index++)l1_put32('he00+4*round_index,0);
+    l1_put32('he00,32'h3e19999a);l1_put32('he04,32'h3e19999b);
+    l1_put32('he08,32'hbe19999a);l1_put32('he0c,32'hbe19999b);
+    l1_put32('he40,32'h32524651);l1_put32('he44,32'h3e99999a);
+    l1_put32('he48,0);l1_put32('he4c,32'hffff8000);l1_put32('he50,32767);
+    for(round_index=5;round_index<16;round_index++)l1_put32('he40+4*round_index,0);
+    setup_fp_task(NPU_COMPLEX_FP32_REQUANTIZE,32'd19,
+      64'he00,64'd0,64'd0,64'he80,32'd16,32'd0,32'd0,32'd0,32'd0,32'd0);
+    put32('h38,32'h000190c2);put32('h50,32'd64);put32('h54,0);
+    put32('h58,0);put32('h5c,32'd32);put64('ha0,64'he40);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if(done_progress!=16 || {l1.mem['he81],l1.mem['he80]}!=0 ||
+       {l1.mem['he83],l1.mem['he82]}!=16'd1 ||
+       {l1.mem['he85],l1.mem['he84]}!=0 ||
+       {l1.mem['he87],l1.mem['he86]}!=16'hffff)$fatal(1,"QFR2 full engine tie mismatch");
+
     l1.mem['h100] = 8'hfe;
     l1.mem['h101] = 8'h00;
     l1.mem['h102] = 8'h02;

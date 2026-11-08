@@ -350,6 +350,8 @@ typedef enum {
 #define NPU_QNORM_PARAMS_MAGIC UINT32_C(0x314d4e51)
 #define NPU_QNORM_PARAMS_BYTES 64u
 #define NPU_QFP32_REQUANT_PARAMS_MAGIC UINT32_C(0x31524651)
+/* QFR2 uses exact binary32-ratio integer RNE, without reciprocal approximation. */
+#define NPU_QFP32_REQUANT_EXACT_PARAMS_MAGIC UINT32_C(0x32524651)
 #define NPU_QFP32_REQUANT_PARAMS_BYTES 64u
 
 typedef struct {

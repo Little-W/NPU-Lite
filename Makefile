@@ -515,6 +515,20 @@ $(QWEN25_CHAT_DIR)/qwen25_hardware_float_test: \
 qwen25-hardware-numerics-test: $(QWEN25_CHAT_DIR)/qwen25_hardware_float_test
 	"$<" "$(QWEN25_CHAT_DIR)/hardware_float_reference.mem"
 
+.PHONY: qwen25-exact-static-quant-test
+QWEN25_EXACT_STATIC_TEST ?= $(QWEN25_CHAT_DIR)/qwen25_exact_static_quant_test
+$(QWEN25_EXACT_STATIC_TEST): compiler/tests/qwen25_exact_static_quant_cmodel_test.cpp \
+		compiler/examples/qwen3_int8/qwen_hardware_float_ops.hpp $(QWEN25_CHAT_CMODEL_LIB)
+	mkdir -p "$(dir $@)"
+	$(QWEN25_CHAT_CXX) $(QWEN25_CHAT_CXXFLAGS) $(QWEN25_CHAT_ARCH_FLAGS) \
+		-Icmodel/include -Icompiler/examples/qwen3_int8 \
+		compiler/tests/qwen25_exact_static_quant_cmodel_test.cpp \
+		-L"$(dir $(QWEN25_CHAT_CMODEL_LIB))" -lqwen25_cmodel \
+		-Wl,-rpath,"$(abspath $(dir $(QWEN25_CHAT_CMODEL_LIB)))" -o "$@"
+
+qwen25-exact-static-quant-test: $(QWEN25_EXACT_STATIC_TEST)
+	"$<"
+
 qwen25-backend-parity: qwen25-cpu-chat-build
 	$(QWEN25_VALIDATION_PYTHON) compiler/examples/qwen3_int8/qwen25_backend_parity.py \
 		--chat "$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" \

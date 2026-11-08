@@ -79,6 +79,53 @@ class HardwareFloatOps {
     }
   }
 
+  // 静态输出量化由QFR2整数流水执行，随后由Complex恢复FP32数值。
+  // 仅按实际RTL流支持的16..256项对齐分片；尾项补零后丢弃，不改变有效数据。
+  void quantize_static(std::vector<float> &values, float scale, int bits) {
+    std::uint32_t scale_bits;
+    std::memcpy(&scale_bits, &scale, 4U);
+    if ((bits != 8 && bits != 16) || (scale_bits >> 31) ||
+        !(scale_bits & 0x7fffffffU) || (scale_bits & 0x7f800000U) == 0x7f800000U)
+      throw std::runtime_error("hardware static quantization parameters");
+    for (std::size_t start = 0U; start < values.size(); start += 256U) {
+      const auto count = std::min<std::size_t>(256U, values.size() - start);
+      const auto padded = std::max<std::size_t>(16U, (count + 7U) & ~std::size_t(7U));
+      std::vector<float> input(padded, 0.0F);
+      std::copy_n(values.data() + start, count, input.data());
+      put(A, input.data(), padded);
+      std::array<std::uint32_t, 16> params{};
+      params[0] = NPU_QFP32_REQUANT_EXACT_PARAMS_MAGIC; params[1] = scale_bits;
+      params[3] = bits == 16 ? UINT32_C(0xffff8000) : UINT32_C(0xffffff80);
+      params[4] = bits == 16 ? 32767U : 127U;
+      std::memcpy(l1_.data() + STATE, params.data(), sizeof(params));
+      auto d = base(NPU_FUNC_FP32_REQUANTIZE, padded);
+      d.src0 = tensor(A, padded); d.dst = tensor(C, padded);
+      d.dst.dtype = bits == 16 ? NPU_DTYPE_INT16 : NPU_DTYPE_INT8;
+      d.dst.elem_stride_bytes = bits == 16 ? 2U : 1U;
+      d.dst.region_bytes = d.dst.row_stride_bytes = padded * d.dst.elem_stride_bytes;
+      d.quantized_fp32_requant = 1U; d.quant_params_addr = STATE;
+      run(NPU_COMPLEX_FP32_REQUANTIZE, d);
+      npu_dma_desc_t widen{};
+      widen.rank = 1U; widen.src_space = widen.dst_space = NPU_SPACE_L1;
+      widen.src_dtype = d.dst.dtype; widen.dst_dtype = NPU_DTYPE_INT32;
+      widen.convert_mode = NPU_DMA_SIGN_EXTEND; widen.src_addr = C; widen.dst_addr = B;
+      widen.shape[0] = static_cast<std::uint32_t>(padded);
+      widen.src_region_bytes = d.dst.region_bytes; widen.dst_region_bytes = padded * 4U;
+      widen.burst_beats = widen.max_outstanding = 1U;
+      std::uint64_t progress = 0U;
+      if (npu_dma_execute(model_.get(), NPU_DMA_COPY_1D, &widen, &progress) != NPU_STATUS_SUCCESS ||
+          progress != padded * 4U) throw std::runtime_error("static quantization DMA widening failed");
+      const std::vector<float> scales(padded, scale), zeros(padded, 0.0F);
+      put(B + 0x8000U, scales.data(), padded); put(A, zeros.data(), padded);
+      auto recover = base(NPU_FUNC_FP32_MAC, padded);
+      recover.src0 = tensor(B, padded); recover.src1 = tensor(B + 0x8000U, padded);
+      recover.dst = tensor(A, padded); recover.fp32_src0_i32 = 1U;
+      run(NPU_COMPLEX_FP32_MAC, recover);
+      get(A, input.data(), padded);
+      std::copy_n(input.data(), count, values.data() + start);
+    }
+  }
+
   // 用于独立核对 CPU 的快速 A8 实现与实际 DYNAMIC_A8 指令。
   std::vector<std::int8_t> dynamic_a8(const std::vector<float> &source,
                                     float clipping,

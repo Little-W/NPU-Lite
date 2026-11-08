@@ -108,6 +108,7 @@ rtl/engines/complex/arithmetic/npu_complex_float_to_fixed_lane.sv
 rtl/engines/complex/arithmetic/npu_complex_float_to_fixed_word_pipeline.sv
 rtl/engines/complex/streams/npu_complex_mixed_fma_stream.sv
 rtl/engines/complex/arithmetic/npu_complex_scaled_stream_pkg.sv
+rtl/engines/complex/arithmetic/npu_complex_exact_requant_pipeline.sv
 rtl/engines/complex/streams/npu_complex_fp32_requant_stream.sv
 rtl/engines/complex/streams/npu_complex_scaled_quant_streams.sv
 rtl/engines/complex/streams/npu_complex_dynamic_a8_stream.sv

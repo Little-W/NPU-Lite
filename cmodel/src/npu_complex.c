@@ -1,5 +1,6 @@
 #include "npu_internal.h"
 #include "npu_engine_data_cycle.h"
+#include "npu_exact_requant.h"
 
 #include <limits.h>
 #include <math.h>
@@ -458,7 +459,8 @@ static int npu_qfp32_requant_params_valid(
     int32_t value_max;
     uint32_t index;
 
-    if (params->magic != NPU_QFP32_REQUANT_PARAMS_MAGIC ||
+    if ((params->magic != NPU_QFP32_REQUANT_PARAMS_MAGIC &&
+         params->magic != NPU_QFP32_REQUANT_EXACT_PARAMS_MAGIC) ||
         params->output_layout != 0u) {
         return 0;
     }
@@ -1503,6 +1505,19 @@ static npu_status_t npu_complex_fp32_requant_validate(
     if (status != NPU_STATUS_SUCCESS) {
         return status;
     }
+    /* QFR2 is implemented by the aligned single-row stream. The legacy
+     * controller deliberately rejects this new magic for other shapes. */
+    if (params.magic == NPU_QFP32_REQUANT_EXACT_PARAMS_MAGIC &&
+        (desc->rows != 1u || desc->length < 16u ||
+         (desc->dst.dtype != NPU_DTYPE_INT8 && desc->dst.dtype != NPU_DTYPE_INT16) ||
+         desc->length % ((desc->dst.dtype == NPU_DTYPE_INT16 ||
+                          desc->matrix_compact_a) ? 4u : 8u) != 0u ||
+         ((desc->src0.addr | desc->dst.addr) & 7u) ||
+         !(desc->dst.addr + destination_row_bytes <= desc->src0.addr ||
+           desc->src0.addr + padded_source_row_bytes <= desc->dst.addr) ||
+         !(desc->dst.addr + destination_row_bytes <= desc->quant_params_addr ||
+           desc->quant_params_addr + NPU_QFP32_REQUANT_PARAMS_BYTES <= desc->dst.addr)))
+        return NPU_STATUS_BAD_DESC;
     return npu_qfp32_requant_params_valid(&params, desc->dst.dtype)
         ? NPU_STATUS_SUCCESS : NPU_STATUS_BAD_DESC;
 }
@@ -5329,6 +5344,19 @@ static npu_status_t npu_complex_fp32_requantize(
         return status;
     }
     scale_bits.bits = params.output_scale_bits;
+    /* The exact RTL stream commits output only after all inputs are checked. */
+    if (params.magic == NPU_QFP32_REQUANT_EXACT_PARAMS_MAGIC) {
+        for (element = 0u; element < desc->length; ++element) {
+            status = npu_tensor_read(model, &desc->src0, 0u, 0u, element, &raw_source);
+            if (status != NPU_STATUS_SUCCESS) return status;
+            if (((uint32_t)raw_source & UINT32_C(0x7f800000)) == UINT32_C(0x7f800000)) {
+                npu_engine_data_record_cme_numeric(model,
+                    ((uint32_t)raw_source & UINT32_C(0x007fffff)) ?
+                    NPU_ENGINE_DATA_CME_FP_NAN : NPU_ENGINE_DATA_CME_FP_INF);
+                return NPU_STATUS_NUMERIC_EXCEPTION;
+            }
+        }
+    }
     for (row = 0u; row < desc->rows; row++) {
         for (element = 0u; element < desc->length; element++) {
             status = npu_tensor_read(
@@ -5337,6 +5365,18 @@ static npu_status_t npu_complex_fp32_requantize(
                 return status;
             }
             source_bits.bits = (uint32_t)raw_source;
+            if (params.magic == NPU_QFP32_REQUANT_EXACT_PARAMS_MAGIC) {
+                int32_t exact;
+                if (!npu_exact_requant_code(source_bits.bits,
+                        params.output_scale_bits, params.output_zero_point, &exact))
+                    return NPU_STATUS_NUMERIC_EXCEPTION;
+                output = exact < params.activation_min ? params.activation_min :
+                    exact > params.activation_max ? params.activation_max : exact;
+                status = npu_complex_output_write(model, desc, row, element, output);
+                if (status != NPU_STATUS_SUCCESS) return status;
+                (*progress)++;
+                continue;
+            }
             value = source_bits.value;
             if (npu_float_is_nan(value)) {
                 npu_engine_data_record_cme_numeric(

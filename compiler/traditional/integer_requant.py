@@ -15,6 +15,7 @@ QMUL_PARAMS_BYTES = 64
 QREQUANT_PARAMS_MAGIC = 0x31515251
 QREQUANT_PARAMS_BYTES = 64
 QFP32_REQUANT_PARAMS_MAGIC = 0x31524651
+QFP32_REQUANT_EXACT_PARAMS_MAGIC = 0x32524651
 QFP32_REQUANT_PARAMS_BYTES = 64
 QACT_PARAMS_MAGIC = 0x31544151
 QACT_PARAMS_BYTES = 64
@@ -169,13 +170,14 @@ class QFP32RequantParameters:
     activation_min: int
     activation_max: int
     output_layout: int = 0
+    exact: bool = False
 
     def _unsigned_words(self) -> tuple[int, ...]:
         output_scale_bits = struct.unpack(
             "<I", struct.pack("<f", self.output_scale)
         )[0]
         return (
-            QFP32_REQUANT_PARAMS_MAGIC,
+            QFP32_REQUANT_EXACT_PARAMS_MAGIC if self.exact else QFP32_REQUANT_PARAMS_MAGIC,
             output_scale_bits,
             self.output_zero_point & 0xFFFFFFFF,
             self.activation_min & 0xFFFFFFFF,
@@ -663,16 +665,26 @@ def prepare_qfp32_requant_parameters(
     activation_min: int | None = None,
     activation_max: int | None = None,
     output_layout: int = 0,
+    exact: bool = False,
 ) -> QFP32RequantParameters:
     """Prepare the 64-byte record consumed by ``FP32_REQUANTIZE``."""
 
     normalized_dtype = str(dtype).lower()
+    if not isinstance(exact, bool) or (exact and normalized_dtype not in ("int8", "int16")):
+        raise IntegerRequantError("QFR2 exact requantization requires INT8 or INT16")
     if normalized_dtype not in _REQUANT_DTYPE_LIMITS:
         raise IntegerRequantError(
             "FP32 requantization output supports int4, int8 or int16"
         )
     value_min, value_max = _REQUANT_DTYPE_LIMITS[normalized_dtype]
     scale_out = _positive_finite(output_scale, "output_scale")
+    if exact:
+        try:
+            scale_bits = struct.unpack("<I", struct.pack("<f", scale_out))[0]
+        except OverflowError as error:
+            raise IntegerRequantError("QFR2 output_scale must be finite positive FP32") from error
+        if not scale_bits or scale_bits >= 0x7F800000:
+            raise IntegerRequantError("QFR2 output_scale must be finite positive FP32")
     zero_out = _integer(
         output_zero_point, "output_zero_point", value_min, value_max
     )
@@ -697,6 +709,7 @@ def prepare_qfp32_requant_parameters(
         activation_min=clamp_min,
         activation_max=clamp_max,
         output_layout=layout,
+        exact=exact,
     )
 
 

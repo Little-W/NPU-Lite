@@ -1,5 +1,5 @@
-// FP32→整数重量化：复用原共享RECIP、两条FMA与标准转换流水，不新增浮点乘法器。
-// 输入响应连续进入FMA，结果经RNE/零点/激活范围检查后驻留同步RAM，全部成功才写回。
+// FP32→整数重量化：QFR1复用RECIP/FMA；QFR2通过整数尾数除法精确执行RNE。
+// 两种模式共用零点/激活范围检查与同步RAM，整行成功才写回，不新增浮点乘法器。
 module npu_complex_fp32_requant_stream #(
   parameter bit REUSE_SCALE_RECIPROCAL=1'b1
 ) (
@@ -42,6 +42,8 @@ module npu_complex_fp32_requant_stream #(
   logic [63:0] progress_q;
   logic dst16_q,compact_q,error_q,held_q;
   logic [31:0] param_q[0:15],inverse_q;
+  // QFR2选择纯整数精确比例量化；QFR1保留原RECIP/FMA数值规则。
+  wire exact_mode=param_q[0]==32'h3252_4651;
   // inverse_q本身保存最近一次已完成的RECIP结果；只增加scale标签与有效位。
   // 以完整FP32位模式匹配，不缓存地址或qparams，不跳过每条指令的参数校验。
   logic [31:0] inverse_scale_q;
@@ -61,7 +63,7 @@ module npu_complex_fp32_requant_stream #(
   function automatic logic fits_dtype(input logic [31:0] value,input logic out16);
     return out16 ? value[31:15]=={17{value[15]}} : value[31:7]=={25{value[7]}};
   endfunction
-  wire parameters_ok=param_q[0]==32'h3152_4651 && !param_q[1][31] &&
+  wire parameters_ok=(param_q[0]==32'h3152_4651 || exact_mode) && !param_q[1][31] &&
     param_q[1][30:23]!=255 && param_q[1][30:0]!=0 &&
     fits_dtype(param_q[2],dst16_q) && fits_dtype(param_q[3],dst16_q) && fits_dtype(param_q[4],dst16_q) &&
     $signed(param_q[3])<=$signed(param_q[4]) &&
@@ -82,10 +84,11 @@ module npu_complex_fp32_requant_stream #(
   wire [7:0] source_tag_q;
   logic [1:0] source_sent_q;
   wire [1:0] lane_fire={fma1_req_valid_o && fma1_req_ready_i,fma0_req_valid_o && fma0_req_ready_i};
-  wire source_consumed=source_valid_q && &(source_sent_q|lane_fire);
+  wire exact_input=source_phase && source_valid_q && exact_mode;
+  wire source_consumed=exact_mode ? exact_input : source_valid_q && &(source_sent_q|lane_fire);
   wire source_slot_ready,unused_source_empty;
-  assign fma0_req_valid_o=source_phase && source_valid_q && !source_sent_q[0];
-  assign fma1_req_valid_o=source_phase && source_valid_q && !source_sent_q[1];
+  assign fma0_req_valid_o=source_phase && source_valid_q && !source_sent_q[0] && !exact_mode;
+  assign fma1_req_valid_o=source_phase && source_valid_q && !source_sent_q[1] && !exact_mode;
   assign fma0_req_a_o=source_data_q[31:0];
   assign fma1_req_a_o=source_data_q[63:32];
   assign fma0_req_b_o=inverse_q;
@@ -97,7 +100,7 @@ module npu_complex_fp32_requant_stream #(
   // 两路返回可不等延迟；较早结果保持到另一lane就绪，同一tag才共同进入转换。
   assign fma0_rsp_ready_o=source_phase && fma1_rsp_valid_i;
   assign fma1_rsp_ready_o=source_phase && fma0_rsp_valid_i;
-  wire pair_result=source_phase && fma0_rsp_valid_i && fma1_rsp_valid_i;
+  wire pair_result=source_phase && !exact_mode && fma0_rsp_valid_i && fma1_rsp_valid_i;
   wire pair_accepted=source_good && source_slot_ready;
   npu_sync_fifo #(.WIDTH(72),.DEPTH(2),.CUT_READY(1)) u_source_queue(
     .clk_i,.reset_n,.clear_i(start),.s_valid_i(source_good),.s_ready_o(source_slot_ready),
@@ -112,6 +115,9 @@ module npu_complex_fp32_requant_stream #(
   wire [31:0] float_result[0:1];
   wire [1:0] converted_valid;
   wire signed [33:0] converted[0:1];
+  wire [1:0] legacy_valid,exact_valid,exact_exception;
+  wire signed [33:0] legacy_value[0:1],exact_value[0:1];
+  wire [6:0] exact_tag[0:1];
   wire [1:0] unused_exception;
   // tag与转换数据逐拍同行；短SRL到FF的时钟偏差会形成hold违例，保留这49个FF。
   (* shreg_extract="no" *) logic [6:0] tag_q[0:6];
@@ -121,17 +127,27 @@ module npu_complex_fp32_requant_stream #(
     npu_complex_fp32_to_int_pipeline u_convert(
       .clk_i,.reset_n,.start_i(pair_result),.fp32_i(float_result[lane]),
       .zero_point_i($signed(param_q[2])),.round_mode_i(2'd0),
-      .valid_o(converted_valid[lane]),.exceptional_o(unused_exception[lane]),.value_o(converted[lane]));
+      .valid_o(legacy_valid[lane]),.exceptional_o(unused_exception[lane]),.value_o(legacy_value[lane]));
+    npu_complex_exact_requant_pipeline u_exact(
+      .clk_i,.reset_n,.valid_i(exact_input),.value_i(source_data_q[lane*32+:32]),
+      .scale_i(param_q[1]),.zero_point_i($signed(param_q[2])),.tag_i(source_tag_q[6:0]),
+      .valid_o(exact_valid[lane]),.exceptional_o(exact_exception[lane]),
+      .value_o(exact_value[lane]),.tag_o(exact_tag[lane]));
+    assign converted_valid[lane]=exact_mode ? exact_valid[lane] : legacy_valid[lane];
+    assign converted[lane]=exact_mode ? exact_value[lane] : legacy_value[lane];
   end
+  wire [6:0] result_index=exact_mode ? exact_tag[0] : tag_q[6];
   always_ff @(posedge clk_i)begin
     if(pair_result)tag_q[0]<=fma0_rsp_tag_i[6:0];
     for(integer stage=1;stage<7;stage++)tag_q[stage]<=tag_q[stage-1];
   end
   logic signed [31:0] clamped[0:1];
+  wire signed [33:0] clamp_min={{2{param_q[3][31]}},param_q[3]};
+  wire signed [33:0] clamp_max={{2{param_q[4][31]}},param_q[4]};
   always_comb begin
     for(integer lane=0;lane<2;lane++)begin
-      if(converted[lane]<$signed(param_q[3]))clamped[lane]=$signed(param_q[3]);
-      else if(converted[lane]>$signed(param_q[4]))clamped[lane]=$signed(param_q[4]);
+      if(converted[lane]<clamp_min)clamped[lane]=$signed(param_q[3]);
+      else if(converted[lane]>clamp_max)clamped[lane]=$signed(param_q[4]);
       else clamped[lane]=converted[lane][31:0];
     end
   end
@@ -147,8 +163,8 @@ module npu_complex_fp32_requant_stream #(
   wire [4:0] output_addr=(dst16_q || compact_q) ? next_write[5:1] : next_write[4:0];
   for(genvar bank=0;bank<4;bank++)begin:g_output
     npu_sync_sdp_ram #(.WIDTH(32),.DEPTH(32),.BLOCK_RAM(1)) u_ram(
-      .clk_i,.write_valid_i(converted_valid[0] && !error_q && tag_q[6][1:0]==2'(bank)),
-      .write_addr_i(tag_q[6][6:2]),.write_data_i(packed_pair),
+      .clk_i,.write_valid_i(converted_valid[0] && !error_q && result_index[1:0]==2'(bank)),
+      .write_addr_i(result_index[6:2]),.write_data_i(packed_pair),
       .read_valid_i(output_read),.read_addr_i(output_addr),.read_data_o(output_bank[bank]));
   end
   always_ff @(posedge clk_i or negedge reset_n)begin
@@ -210,6 +226,12 @@ module npu_complex_fp32_requant_stream #(
       else if(request_fire)held_q<=0;
       if(pair_accepted)pair_issue_q<=pair_issue_q+1'b1;
       if(converted_valid[0])pair_retired_q<=pair_retired_q+1'b1;
+      if(exact_mode && converted_valid[0] && |exact_exception && !error_q)begin
+        error_q<=1;status_q<=NPU_STATUS_NUMERIC_EXCEPTION;
+        // 高32位单独出现非有限值时，报告该元素地址而不是64位读拍首地址。
+        fault_q<={27'd0,src_q+{11'd0,result_index,3'd0}+
+            (exact_exception[0] ? 21'd0 : 21'd4)};
+      end
       case(state_q)
         PARAM:begin
           if(request_fire)param_req_q<=param_req_q+1'b1;
@@ -229,7 +251,7 @@ module npu_complex_fp32_requant_stream #(
           end
         end
         CHECK:begin
-          if(parameters_ok)state_q<=inverse_reuse ? RUN : RECIP_REQ;
+          if(parameters_ok)state_q<=exact_mode || inverse_reuse ? RUN : RECIP_REQ;
           else begin status_q<=NPU_STATUS_BAD_DESC;fault_q<={27'd0,params_q};state_q<=DONE;end
         end
         RECIP_REQ:if(math_req_ready_i)state_q<=RECIP_RSP;
@@ -249,7 +271,8 @@ module npu_complex_fp32_requant_stream #(
           if(error_q)begin
             if(read_req_after==read_rsp_after && !blocked && pair_retired_after==pair_issue_after)
               state_q<=DONE;
-          end else if(converted_valid[0] && pair_retired_after=={1'b0,pairs_q})state_q<=WRITE;
+          end else if(converted_valid[0] && !(exact_mode && |exact_exception) &&
+                      pair_retired_after=={1'b0,pairs_q})state_q<=WRITE;
         end
         WRITE:begin
           if(request_fire)write_req_q<=write_req_q+1'b1;
@@ -274,6 +297,8 @@ module npu_complex_fp32_requant_stream #(
   always_ff @(posedge clk_i)if(reset_n)begin
     if(pair_result)assert(fma0_rsp_tag_i==fma1_rsp_tag_i)else $fatal(1,"requant FMA pair tag mismatch");
     assert(converted_valid[0]==converted_valid[1])else $fatal(1,"requant conversion pair mismatch");
+    if(exact_mode && exact_valid[0])assert(exact_tag[0]==exact_tag[1])
+      else $fatal(1,"requant exact pair tag mismatch");
     if(write_request)assert(payload_index_q==write_req_q)else $fatal(1,"requant write prefetch tag mismatch");
     if(done_valid_o)assert(pair_issue_q==pair_retired_q)else $fatal(1,"requant done before arithmetic drain");
   end

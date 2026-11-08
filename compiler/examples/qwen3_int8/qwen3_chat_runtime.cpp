@@ -1633,10 +1633,14 @@ public:
   }
 
   void quantize_static(std::vector<float> &values, float scale,
-                       int bits) const {
+                       int bits) {
     if (!std::isfinite(scale) || scale <= 0.0F ||
         (bits != 8 && bits != 16)) {
       fail("invalid static quantization boundary");
+    }
+    if (hardware_float_reference()) {
+      hardware_float_ops().quantize_static(values, scale, bits);
+      return;
     }
     const double lower = bits == 8 ? -128.0 : -32768.0;
     const double upper = bits == 8 ? 127.0 : 32767.0;

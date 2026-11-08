@@ -2,8 +2,9 @@
 
 ## 1. 修改目标与实施条件
 
-本设计给出当前高精度 CPU/CModel 候选进入原生 NPU、SoC 程序的修改方案，尚不表示新增
-RTL 已实现或通过综合。首先保持参考程序规定的数值次序，再通过流水与数据复用降低成本。
+本设计给出当前高精度 CPU/CModel 候选进入原生 NPU、SoC 程序的修改方案。静态输出量化的
+QFR2 整数流水已经实现，结构与数值规则见第 10 节；其余待完成项仍以各节说明为准，不能
+据此认定整模型或整机已通过。首先保持参考程序规定的数值次序，再通过流水与数据复用降低成本。
 完整长对话内容仍需验收；在此之前，不更换默认硬件模型，也不把单前缀 logits 改善视为整机通过。
 数值实验及证据保存在[精度排查记录](logs/CModel长对话精度排查与修复_20261108.md)，不在此重复运行日志。
 
@@ -23,7 +24,7 @@ CPU 参考包的 marker 4 只是文件版本标识，不是硬件操作码。RTL
 | FP32 残差 | 现有 FP32_MAC 能数值转换 INT32，并应用行 scale | 当前 INT8→INT32 高速 DMA 转换不完备，展开流程较长 |
 | 有效 W8 Head | 可以分解为两个现有 W4 项 | 原生 Head 仍需改用宽分组缩放，保持低/高两项合并后一次舍入 |
 | FP16 嵌入 | CPU 在读取静态常量时精确展开到 FP32 | 原生导出需保留相同数值，不能把 FP16 位串当 INT16 数字做 I2F |
-| 最终 logits 静态量化 | CPU 使用 double 除法、RNE 与饱和 | RTL 的近似倒数乘法不是天然逐位等价，需单独统一 |
+| 最终 logits 静态量化 | 硬件参考模式使用 QFR2 整数流水；旧浮点参考保留 double | 原生整模型导出仍需采用相同指令与参数版本 |
 | 输出选择 | 原生程序已有分片 ARGMAX | ARGMAX 不能替代正式 Top-K/Top-P sampling 的质量检查 |
 
 上述缺口不要求立即增加 PE。现有 SoC 已有 1024 W4A8 MAC/拍的物理峰值；先检查数据供给、
@@ -281,3 +282,81 @@ group requant 只接收明确的 pass/context，不再把两套控制复制到�
 - [组缩放控制定义](../rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_control_pkg.sv)、[组累加流水](../rtl/engines/matrix/group_requant/datapath/npu_matrix_group_requant_parallel_accum.sv)、[激活和 cache 控制](../rtl/engines/matrix/group_requant/control/npu_matrix_group_requant_accum_step.sv)。
 - [高精度 CPU/CModel 运行程序](../compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp)、[硬件算子程序](../compiler/examples/qwen3_int8/qwen_hardware_float_ops.hpp)、[量化包导出](../compiler/examples/qwen3_int8/export_awq_cpu_package.py)。
 - [原生整模型编译器](../compiler/tvm_backend/qwen25_static_full_token.py)、[Matrix 现有设计与限制](module_spec/06_Matrix矩阵计算单元.md)。
+
+## 10. 精确静态输出量化：QFR2 整数流水
+
+### 10.1 与近似倒数模式的区别
+
+`FP32_REQUANTIZE` 保留原操作码。64 byte 参数记录的 magic 为 `0x31524651` 时，继续使用
+QFR1 的共享 RECIP、FP32 乘法和 F2I；为 `0x32524651` 时，选择 QFR2。两者的参数位置完全
+相同，包含输出 scale 位串、zero point、激活下限及上限，其余保留字必须为零。编译器通过
+`prepare_qfp32_requant_parameters(..., exact=True)` 明确选择新模式，不能让旧程序静默改变算法。
+
+QFR2 对有限 binary32 输入和有限正 binary32 scale 执行
+
+$$
+q=\operatorname{clip}_{[q_{\min},q_{\max}]}
+\left(\operatorname{RNE}_{\mathrm{even}}(x/s)+z\right).
+$$
+
+除法按两份 binary32 表示的精确有理数定义，不先形成近似倒数。zero point 在舍入后相加。
+结果仅支持 INT8、INT16；NaN 或无穷输入报告数值异常，并且不提交该行的任何输出。
+QFR1 的特殊值规则不变，两种模式不能混为同一种精度保证。
+
+### 10.2 从 binary32 到整数商
+
+把 normal 与 subnormal 的非零尾数统一规格化为 24 bit 整数 $m_x,m_s$，并校正相应指数，得到
+
+$$
+\frac{|x|}{s}=\frac{m_x}{m_s}2^{\Delta},\qquad
+2^{23}\le m_x,m_s<2^{24}.
+$$
+
+若 $\Delta<-1$，比值严格小于 $1/2$，舍入整数为零；若 $\Delta\ge17$，比值大于 65536，
+在合法 INT8/INT16 zero point 下必定饱和，可以用带符号的大整数代替后续除法。其余情况构造
+
+$$
+N=m_x2^{\max(\Delta,0)},\qquad
+D=m_s2^{[\Delta=-1]}.
+$$
+
+依次处理商的第 16 位至第 0 位。每一级只执行 $N\ge D2^k$ 的比较、条件减法和商位设置，
+级间寄存剩余数、除数及任务 tag。最后由整数商 $u$、余数 $r$ 执行一次 RNE：
+
+$$
+\widehat u=u+
+\left[2r>D\ \lor\ (2r=D\land(u\bmod2=1))\right].
+$$
+
+剩余数寄存采用 41 bit，除数 25 bit，商 17 bit，舍入后幅值 18 bit；带 zero point 的公共
+输出采用 34 bit，之后由现有激活范围检查裁剪。这些宽度针对 INT8/INT16 的输出范围推导，
+不表示可以无条件用于 INT32 输出。零输入最终恢复成规范的正零。
+
+### 10.3 流水、缓存和异常处理
+
+[整数算术模块](../rtl/engines/complex/arithmetic/npu_complex_exact_requant_pipeline.sv)
+包含规格化准备、分子/除数准备、17 级商位运算及最终舍入，共 20 个寄存阶段。单实例每拍
+可接受一项；现有 64-bit Complex 输入中放置两份实例，对应每拍两项 FP32。无浮点乘法器、
+倒数器或 FP64 硬件，QFR2 执行期间不会请求共享 FMA/RECIP。
+
+两份结果通过原同步 RAM 保持，整行检查通过后才写回 L1。接收的数据与返回 tag 必须一一
+对应；输入失败后停止新的读请求，并等待已接受请求和算术结果排空。数值异常报告具体
+32-bit 元素地址，读访问错误报告 64-bit 请求地址。完成信息保持到下游接受。
+
+当前只对齐单行高速流开放 QFR2：长度 16～256，输入与输出 8 byte 对齐，普通 INT8 长度
+为 8 的倍数，INT16 或 compact-A 为 4 的倍数。输出不得覆盖输入或参数记录。其他形状由
+编译器分片并补齐；不允许回退到 QFR1 的近似算法。流水 II=1 不等于整条指令每拍完成两项，
+参数读取、启动、排空、整行写回以及共享 L1 端口仍产生额外周期。
+
+### 10.4 CPU/CModel 使用与尚未完成的工作
+
+硬件参考模式的 `quantize_static` 现在发出 QFR2，再使用 DMA 把 INT8/INT16 数值扩展到 INT32，
+最后由实际 `FP32_MAC` 恢复 $\operatorname{FP32}(q\times s+0)$。不足一片的逻辑长度补零至
+高速流要求，恢复时只取有效元素。CModel 用相同整数商位算法执行 QFR2，独立 Fraction
+参考用于测试，不参与推理。旧浮点参考的宿主 double 计算仅用于对照。
+
+模型参数中的常量计算、词表选择与 Top-K/Top-P sampling 仍须逐项检查。当前 sampling
+仍含宿主浮点计算，原生 SoC 程序也尚未完整采用本候选；不能据此宣称完整对话只需已有 RTL
+就可无修改部署。CModel 的功能调用耗时也不能代替真实指令取数、DMA 及流水周期测量。
+逐项数值、完整 Complex 回归和单路 FPGA 实现结果见
+[精确整数重量化验证记录](logs/精确整数重量化RTL与CModel验证_20261108.md)。
