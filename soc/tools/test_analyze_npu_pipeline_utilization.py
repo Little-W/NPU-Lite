@@ -26,7 +26,7 @@ class PipelineUtilizationTest(unittest.TestCase):
         self.assertEqual(result['pe']['active_slots_per_window'],0.75)
         self.assertEqual(result['pe']['active_step_fraction'],0.07)
         self.assertTrue(result['pe']['reliable'])
-        self.assertTrue(result['pe']['window_includes_operand_fifo_gaps'])
+        self.assertFalse(result['pe']['window_includes_operand_fifo_gaps'])
         end['matrix_perf_contract']=1
         self.assertFalse(analyze(end,start)['pe']['reliable'])
 
@@ -48,6 +48,7 @@ class PipelineUtilizationTest(unittest.TestCase):
                             matrix_available_pe_slots=3200,matrix_active_step_cycles=16,
                             matrix_compute_window_cycles=25))
         self.assertTrue(result['pe']['reliable'])
+        self.assertTrue(result['pe']['window_includes_operand_fifo_gaps'])
         self.assertEqual(result['pe']['active_slots_per_window'],0.64)
 
     def test_counter_reset_and_invalid_configuration(self):

@@ -50,6 +50,7 @@ def _token_artifact(position: int, command: bytes, state: bytes) -> dict[str, ob
         "persistent_long_context_deployment_ready": False,
         "whole_token_executable": True,
         "shortconv_l1_state_init_required": True,
+        "effective_final_weight_window": 0,
         "shortconv_l1_state_init_artifact": {
             "artifact_kind": "lfm2_static_decode_state_init_cmd128",
             "file": "state-init.bin",
