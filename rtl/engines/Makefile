@@ -1320,3 +1320,26 @@ matrix-mqr-parity: matrix-parity-vectors
 		+vectors=$(OBJ_ROOT)/matrix-parity/mqr_vectors.txt +l1_stalls
 
 matrix-cmodel-rtl-parity: matrix-direct-w4a8-parity matrix-mqr-parity
+
+# CModel-vs-RTL Complex Engine 0-LSB 位级一致性回归（覆盖 ONLINE_SOFTMAX_PV/DYNAMIC_A8/FP32_MAC/RMSNORM/ROPE/QACT/EXACT_REQUANT）。
+.PHONY: complex-cmodel-parity
+complex-cmodel-parity:
+	mkdir -p $(OBJ_ROOT)/complex-cmodel-parity
+	$(MAKE) -C ../../cmodel build/libnpu_cmodel.a
+	$(CC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
+		-fno-fast-math -ffp-contract=off -fexcess-precision=standard \
+		-I../../cmodel/include -I../../cmodel/src \
+		../../cmodel/tools/gen_cmodel_rtl_complex_parity.c \
+		../../cmodel/build/libnpu_cmodel.a -lm \
+		-o $(OBJ_ROOT)/complex-cmodel-parity/gen_cmodel_rtl_complex_parity
+	$(OBJ_ROOT)/complex-cmodel-parity/gen_cmodel_rtl_complex_parity \
+		$(OBJ_ROOT)/complex-cmodel-parity/complex_parity_vectors.txt
+	$(VERILATOR) $(VFLAGS) --assert -O2 -CFLAGS -O2 -j $(VERILATOR_BUILD_JOBS) -Itb \
+		--top-module tb_npu_cmodel_rtl_complex_parity \
+		--Mdir $(OBJ_ROOT)/complex-cmodel-parity/obj \
+		$(COMPLEX_SRCS) $(MEM) tb/npu_pipelined_memory_model.sv \
+		tb/tb_npu_cmodel_rtl_complex_parity.sv
+	$(OBJ_ROOT)/complex-cmodel-parity/obj/Vtb_npu_cmodel_rtl_complex_parity \
+		+vectors=$(OBJ_ROOT)/complex-cmodel-parity/complex_parity_vectors.txt
+	$(OBJ_ROOT)/complex-cmodel-parity/obj/Vtb_npu_cmodel_rtl_complex_parity \
+		+vectors=$(OBJ_ROOT)/complex-cmodel-parity/complex_parity_vectors.txt +stall

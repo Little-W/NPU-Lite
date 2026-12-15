@@ -801,7 +801,7 @@ module npu_complex_online_softmax_pv #(
                           l1_rsp_status_i == 3'd3 ? NPU_STATUS_BUS_SLVERR : NPU_STATUS_ADDR_FAULT;
               fault_addr_q <= {27'd0, wr_addr_m_data};
             end
-          end else if (!wr_fault_q) begin
+          end else if (!wr_fault_q && write_kind_q == WR_FINAL_NUM) begin
             progress_q <= progress_q + 1'b1;
           end
         end
@@ -819,8 +819,13 @@ module npu_complex_online_softmax_pv #(
               end
             end
           end else if (wr_addr_empty_after) begin
-            if (!wr_fault_q && !(wr_rsp_fire && l1_rsp_status_i != 3'd0))
+            if (!wr_fault_q && !(wr_rsp_fire && l1_rsp_status_i != 3'd0)) begin
               status_q <= NPU_STATUS_SUCCESS;
+              // 与 CModel 对齐：FINAL 上报 64 通道进度，INIT_UPDATE/UPDATE 上报 valid_length * (64 + 2)。
+              progress_q <= (mode_q == 2'd2)
+                  ? 64'd64
+                  : ({50'd0, valid_length_q, 6'd0} + {55'd0, valid_length_q, 1'b0});
+            end
             state_q <= ST_DONE;
           end
         end
