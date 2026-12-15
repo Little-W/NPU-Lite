@@ -373,12 +373,14 @@ class ConversationState:
     processed_ids: list[int] = field(default_factory=list)
     pending_user: str | None = None
     pending_delta: list[int] = field(default_factory=list)
+    exact_history_ids: list[int] = field(default_factory=list)
 
     def clear(self) -> None:
         self.messages.clear()
         self.processed_ids.clear()
         self.pending_user = None
         self.pending_delta.clear()
+        self.exact_history_ids.clear()
 
     def begin_turn(self, tokenizer: Any, user_text: str) -> list[int]:
         if self.pending_user is not None:
@@ -430,12 +432,40 @@ class ConversationState:
             if len(full_ids) != 1:
                 raise SocChatError("chat template returned batched input_ids")
             full_ids = list(full_ids[0])
-        if full_ids[: len(self.processed_ids)] != self.processed_ids:
-            raise SocChatError(
-                "tokenized history no longer matches the persistent SoC KV prefix; "
-                "use /clear before continuing"
-            )
-        delta = [int(token) for token in full_ids[len(self.processed_ids) :]]
+        if full_ids[: len(self.processed_ids)] == self.processed_ids:
+            delta = [int(token) for token in full_ids[len(self.processed_ids) :]]
+        else:
+            # Real BPE tokenizers are not strictly invertible across
+            # decode()->re-encode() boundaries (e.g., split Chinese UTF-8 or
+            # whitespace merges). When the persistent KV prefix matches our
+            # recorded exact token history, build the append-only ChatML delta
+            # directly from the unconsumed last generated token.
+            encode_fn = getattr(tokenizer, "encode", None)
+            convert_fn = getattr(tokenizer, "convert_tokens_to_ids", None)
+            im_end_id = convert_fn("<|im_end|>") if callable(convert_fn) else None
+            if (
+                callable(encode_fn)
+                and isinstance(im_end_id, int)
+                and im_end_id >= 0
+                and len(self.exact_history_ids) == len(self.processed_ids) + 1
+                and self.exact_history_ids[:-1] == self.processed_ids
+            ):
+                last_token = int(self.exact_history_ids[-1])
+                closing = "\n" if last_token == im_end_id else "<|im_end|>\n"
+                suffix_text = (
+                    f"{closing}<|im_start|>user\n{user_text}<|im_end|>\n"
+                    "<|im_start|>assistant\n"
+                )
+                suffix_ids = [
+                    int(token)
+                    for token in encode_fn(suffix_text, add_special_tokens=False)
+                ]
+                delta = [last_token, *suffix_ids]
+            else:
+                raise SocChatError(
+                    "tokenized history no longer matches the persistent SoC KV prefix; "
+                    "use /clear before continuing"
+                )
         if not delta:
             raise SocChatError("chat template produced an empty UART token delta")
         self.pending_user = user_text
@@ -450,6 +480,13 @@ class ConversationState:
         # remains at the head of the following turn's UART delta.
         self.processed_ids.extend(self.pending_delta)
         self.processed_ids.extend(int(token) for token in generated_ids[:-1])
+        if self.exact_history_ids:
+            # pending_delta[0] repeats exact_history_ids[-1] (the unconsumed
+            # final token from the previous turn).
+            self.exact_history_ids.extend(int(token) for token in self.pending_delta[1:])
+        else:
+            self.exact_history_ids.extend(int(token) for token in self.pending_delta)
+        self.exact_history_ids.extend(int(token) for token in generated_ids)
         self.messages.append({"role": "user", "content": self.pending_user})
         self.messages.append({"role": "assistant", "content": assistant_text})
         self.pending_user = None

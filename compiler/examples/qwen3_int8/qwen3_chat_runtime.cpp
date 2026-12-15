@@ -5674,6 +5674,7 @@ public:
       const std::size_t generation_limit = detail::context_generation_budget(
           options_.max_context_tokens, prompt.size(), requested_generation);
       std::size_t generated_tokens = 0;
+      bool stopped_on_terminal = false;
       auto token_wall_start = wall_start;
       const std::uint32_t think_start = package_.config().has_thinking_tokens
           ? package_.token_id("<think>") : 0U;
@@ -5714,6 +5715,7 @@ public:
                     << '\n' << std::flush;
         }
         if (terminal) {
+          stopped_on_terminal = true;
           break;
         }
         const std::string piece = tokenizer_.decode_token(token);
@@ -5736,7 +5738,14 @@ public:
         }
       }
       if (on_token && !pending_utf8.empty()) {
-        fail("model output ended with incomplete UTF-8");
+        if (stopped_on_terminal) {
+          fail("model output ended with incomplete UTF-8");
+        }
+        // Stopping at max_new_tokens or context limit can split a multibyte
+        // UTF-8 BPE sequence; flush replacement text instead of aborting the
+        // multi-turn session and discarding KV state.
+        on_token("\xEF\xBF\xBD");
+        pending_utf8.clear();
       }
       messages_.push_back(
           Message{"assistant", rendered, std::move(generated)});

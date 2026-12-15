@@ -241,7 +241,7 @@ def _run_turn(session: ResidentCModelSession, tokenizer: object,
               end="", flush=True)
     print(flush=True)
     visible = [token for token in generated if token not in stop_tokens]
-    return str(tokenizer.decode(visible, skip_special_tokens=True)).strip(), generated
+    return str(tokenizer.decode(visible, skip_special_tokens=True)), generated
 
 
 def _messages_from_turn_file(path: Path) -> list[str]:
