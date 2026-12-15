@@ -276,10 +276,6 @@ module tb_npu_matrix_group_requant_engine #(
         panel_pending_q <= 1'b1;
         for (integer lane=0; lane<32; lane=lane+1) begin
           if (panel_lane_enabled(lane)) begin
-            if (panel_req_write && lane < 16)
-              for (integer byte_index=0; byte_index<8; byte_index++)
-                l1.mem[panel_lane_address(lane)+byte_index] <=
-                  panel_req_wdata[lane*64+byte_index*8 +: 8];
             panel_data_q[lane*64 +: 64] <= {
               l1.mem[panel_lane_address(lane)+7],
               l1.mem[panel_lane_address(lane)+6],
@@ -289,6 +285,10 @@ module tb_npu_matrix_group_requant_engine #(
               l1.mem[panel_lane_address(lane)+2],
               l1.mem[panel_lane_address(lane)+1],
               l1.mem[panel_lane_address(lane)]};
+            if (panel_req_write && lane < 16)
+              for (integer byte_index=0; byte_index<8; byte_index++)
+                l1.mem[panel_lane_address(lane)+byte_index] =
+                  panel_req_wdata[lane*64+byte_index*8 +: 8];
           end else panel_data_q[lane*64 +: 64] <= 64'd0;
         end
       end

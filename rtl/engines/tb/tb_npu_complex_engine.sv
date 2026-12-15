@@ -3059,7 +3059,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter in
   initial begin
     // The exhaustive legacy/QLT1 equivalence run contains three additional
     // 256-element SiLU launches, including one cache population pass.
-    #20ms;
+    repeat (20) #1ms;
     $fatal(1, "tb_npu_complex_engine global timeout");
   end
 endmodule
