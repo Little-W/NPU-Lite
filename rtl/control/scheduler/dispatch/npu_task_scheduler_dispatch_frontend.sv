@@ -44,15 +44,12 @@ module npu_task_scheduler_dispatch_frontend #(
   output logic [MATRIX_DISPATCH_DESC_W-1:0] matrix_dispatch_desc_q ,
   output logic [TASK_IDX_W-1:0] query_select ,
   output logic [TASK_IDX_W-1:0] task_cmd_read_addr ,
+  output wire npu_task_scheduler_partition_pkg::scheduler_cmd_admit_reg_t cmd_admit_reg_o,
   output logic [VECTOR_DISPATCH_DESC_W-1:0] vector_dispatch_desc_q
 );
   import npu_rtl_pkg::*;
   import npu_task_scheduler_pkg::*;
   import npu_task_scheduler_partition_pkg::*;
-  localparam int unsigned MATRIX_ACTIVE_ENTRIES = 2;
-  localparam int unsigned TASK_RESULT_W = 116;
-  localparam int unsigned TASK_RESULT_STATUS_LSB = 112;
-  localparam int unsigned TASK_RESULT_FAULT_MSB = 111;
   localparam int unsigned DMA_DISPATCH_DESC_W = 1512;
   localparam int unsigned MATRIX_DISPATCH_DESC_W = 2048;
   localparam int unsigned VECTOR_DISPATCH_DESC_W = 1128;
@@ -60,7 +57,7 @@ module npu_task_scheduler_dispatch_frontend #(
   logic  abort_i ;
   logic  ack_found ;
   logic [TASK_SLOTS-1:0] ack_match ;
-  logic [63:0] axi_ctl_arg0_i ;
+  logic [11:0] axi_ctl_arg0_lo_i ;
   logic [1:0] axi_ctl_op_i ;
   logic [127:0] cfe_cmd_i ;
   logic  cfe_cmd_ready_o ;
@@ -158,7 +155,7 @@ module npu_task_scheduler_dispatch_frontend #(
   logic [11:0] task_query_command_id_i ;
   logic  vector_dispatch_valid_q ;
   assign abort_i=req_i.abort_i;
-  assign axi_ctl_arg0_i=req_i.axi_ctl_arg0_i;
+  assign axi_ctl_arg0_lo_i=req_i.axi_ctl_arg0_lo_i;
   assign axi_ctl_op_i=req_i.axi_ctl_op_i;
   assign cfe_cmd_i=req_i.cfe_cmd_i;
   assign cfe_cmd_valid_i=req_i.cfe_cmd_valid_i;
@@ -333,7 +330,21 @@ module npu_task_scheduler_dispatch_frontend #(
   assign event_publish_select = event_publish_scan_winner_slot;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n || abort_i) begin
+    if (!reset_n) begin
+      select_scan_slot_q <= '0;
+      completion_scan_mask_q <= '0;
+      event_publish_scan_mask_q <= '0;
+      control_scan_mask_q <= '0;
+      completion_scan_dirty_q <= 1'b0;
+      event_publish_scan_dirty_q <= 1'b0;
+      control_scan_dirty_q <= 1'b0;
+      completion_scan_best_valid_q <= 1'b0;
+      event_publish_scan_best_valid_q <= 1'b0;
+      control_scan_best_valid_q <= 1'b0;
+      completion_scan_best_slot_q <= '0;
+      event_publish_scan_best_slot_q <= '0;
+      control_scan_best_slot_q <= '0;
+    end else if (abort_i) begin
       select_scan_slot_q <= '0;
       completion_scan_mask_q <= '0;
       event_publish_scan_mask_q <= '0;
@@ -416,7 +427,10 @@ module npu_task_scheduler_dispatch_frontend #(
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n || abort_i) begin
+    if (!reset_n) begin
+      control_exec_valid_q <= 1'b0;
+      control_exec_slot_q  <= '0;
+    end else if (abort_i) begin
       control_exec_valid_q <= 1'b0;
       control_exec_slot_q  <= '0;
     end else begin
@@ -448,7 +462,7 @@ module npu_task_scheduler_dispatch_frontend #(
         (task_command_id_q[slot] == task_query_command_id_i);
       ctl_query_match[slot] =
         (task_state_q[slot] != NPU_TASK_FREE) &&
-        (task_command_id_q[slot] == axi_ctl_arg0_i[11:0]);
+        (task_command_id_q[slot] == axi_ctl_arg0_lo_i);
       ack_match[slot] =
         terminal_state(task_state_q[slot]) && !task_notify_q[slot] &&
         !ctl_fence_target_q[slot] &&
@@ -499,10 +513,10 @@ module npu_task_scheduler_dispatch_frontend #(
     if (cmd_capture) begin
       if (axi_ctl_op_i == NPU_CTL_FENCE) begin
         ctl_conflicts_with_cmd_capture =
-          engine_mask_selected(cmd_engine, axi_ctl_arg0_i[3:0]);
+          engine_mask_selected(cmd_engine, axi_ctl_arg0_lo_i[3:0]);
       end else if (axi_ctl_op_i == NPU_CTL_QUERY) begin
         ctl_conflicts_with_cmd_capture =
-          axi_ctl_arg0_i[11:0] == cmd_command_id;
+          axi_ctl_arg0_lo_i == cmd_command_id;
       end
     end
   end
@@ -513,7 +527,10 @@ module npu_task_scheduler_dispatch_frontend #(
    * uses only registered values on the following cycle.
    */
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n || abort_i) begin
+    if (!reset_n) begin
+      cmd_admit_valid_q <= 1'b0;
+      cmd_admit_slot_q  <= '0;
+    end else if (abort_i) begin
       cmd_admit_valid_q <= 1'b0;
       cmd_admit_slot_q  <= '0;
     end else begin
@@ -618,4 +635,11 @@ module npu_task_scheduler_dispatch_frontend #(
   assign rsp_o.event_publish_found=event_publish_found;
   assign rsp_o.query_found=query_found;
   assign rsp_o.task_cmd_read_valid=task_cmd_read_valid;
+  assign cmd_admit_reg_o.cmd_admit_command_id_q      = cmd_admit_command_id_q;
+  assign cmd_admit_reg_o.cmd_admit_is_inline_rearm_q = cmd_admit_is_inline_rearm_q;
+  assign cmd_admit_reg_o.cmd_admit_signal_q          = cmd_admit_signal_q;
+  assign cmd_admit_reg_o.cmd_admit_static_valid_q    = cmd_admit_static_valid_q;
+  assign cmd_admit_reg_o.cmd_admit_valid_q           = cmd_admit_valid_q;
+  assign cmd_admit_reg_o.cmd_admit_wait0_q           = cmd_admit_wait0_q;
+  assign cmd_admit_reg_o.cmd_admit_wait1_q           = cmd_admit_wait1_q;
 endmodule

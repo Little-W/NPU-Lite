@@ -5,8 +5,7 @@ module npu_task_scheduler_control_transaction #(
   localparam int unsigned TASK_IDX_W = (TASK_SLOTS <= 1) ? 1 : $clog2(TASK_SLOTS),
   localparam int unsigned TASK_COUNT_W =
     (TASK_SLOTS <= 1) ? 1 : $clog2(TASK_SLOTS + 1),
-  localparam int unsigned EVENT_ADDR_W =
-    (EVENT_COUNT <= 1) ? 1 : $clog2(EVENT_COUNT)
+  localparam int unsigned TASK_RESULT_FAULT_MSB = 111
 ) (
   input logic clk_i, input logic reset_n,
   input npu_task_scheduler_partition_pkg::scheduler_control_transaction_req_t req_i,
@@ -35,14 +34,6 @@ module npu_task_scheduler_control_transaction #(
   import npu_rtl_pkg::*;
   import npu_task_scheduler_pkg::*;
   import npu_task_scheduler_partition_pkg::*;
-  localparam int unsigned MATRIX_ACTIVE_ENTRIES = 2;
-  localparam int unsigned TASK_RESULT_W = 116;
-  localparam int unsigned TASK_RESULT_STATUS_LSB = 112;
-  localparam int unsigned TASK_RESULT_FAULT_MSB = 111;
-  localparam int unsigned DMA_DISPATCH_DESC_W = 1512;
-  localparam int unsigned MATRIX_DISPATCH_DESC_W = 2048;
-  localparam int unsigned VECTOR_DISPATCH_DESC_W = 1128;
-  localparam int unsigned COMPLEX_DISPATCH_DESC_W = 2048;
   logic  abort_i ;
   logic [63:0] axi_ctl_arg0_i ;
   logic [63:0] axi_ctl_arg1_i ;

@@ -4,36 +4,38 @@ module npu_task_engine_completion #(
   parameter int unsigned TASK_IDX_W = (TASK_SLOTS <= 1) ? 1 : $clog2(TASK_SLOTS)
 ) (
   // 各任务槽的当前状态与静态 command ID，用于完成结果回配和终态保护。
-  input  logic [3:0]                task_state_i [TASK_SLOTS],
-  input  logic [11:0]               task_command_id_i [TASK_SLOTS],
+  input  wire logic [3:0]                task_state_i [TASK_SLOTS],
+  input  wire logic [11:0]               task_command_id_i [TASK_SLOTS],
   // 非 Matrix 引擎各自唯一的活动任务及其槽号。
-  input  logic                      dma_active_i,
-  input  logic                      vector_active_i,
-  input  logic                      complex_active_i,
-  input  logic [TASK_IDX_W-1:0]     dma_active_slot_i,
-  input  logic [TASK_IDX_W-1:0]     vector_active_slot_i,
-  input  logic [TASK_IDX_W-1:0]     complex_active_slot_i,
+  input  wire logic                      dma_active_i,
+  input  wire logic                      vector_active_i,
+  input  wire logic                      complex_active_i,
+  input  wire logic [TASK_IDX_W-1:0]     dma_active_slot_i,
+  input  wire logic [TASK_IDX_W-1:0]     vector_active_slot_i,
+  input  wire logic [TASK_IDX_W-1:0]     complex_active_slot_i,
   // Matrix 有两个独立活动槽，valid 位分别表示对应 slot 索引有效。
-  input  logic [1:0]                matrix_active_valid_i,
-  input  logic [TASK_IDX_W-1:0]     matrix_active_slot_i [2],
+  input  wire logic [1:0]                matrix_active_valid_i,
+  input  wire logic [TASK_IDX_W-1:0]     matrix_active_slot_i [2],
   // 引擎完成返回的 command ID、状态码和 valid；状态码按硬件 ABI 校验。
-  input  logic [11:0]               dma_done_command_id_i,
-  input  logic [11:0]               matrix_done_command_id_i,
-  input  logic [11:0]               vector_done_command_id_i,
-  input  logic [11:0]               complex_done_command_id_i,
-  input  logic [7:0]                dma_done_status_i,
-  input  logic [7:0]                matrix_done_status_i,
-  input  logic [7:0]                vector_done_status_i,
-  input  logic [7:0]                complex_done_status_i,
-  input  logic                      dma_done_valid_i,
-  input  logic                      matrix_done_valid_i,
-  input  logic                      vector_done_valid_i,
-  input  logic                      complex_done_valid_i,
+  input  wire logic [11:0]               dma_done_command_id_i,
+  input  wire logic [11:0]               matrix_done_command_id_i,
+  input  wire logic [11:0]               vector_done_command_id_i,
+  input  wire logic [11:0]               complex_done_command_id_i,
+  input  wire logic [7:0]                dma_done_status_i,
+  input  wire logic [7:0]                matrix_done_status_i,
+  input  wire logic [7:0]                vector_done_status_i,
+  input  wire logic [7:0]                complex_done_status_i,
+  input  wire logic                      dma_done_valid_i,
+  input  wire logic                      matrix_done_valid_i,
+  input  wire logic                      vector_done_valid_i,
+  input  wire logic                      complex_done_valid_i,
   // 汇总后的组合控制：活动槽回配、完成握手、状态归一化和结果写使能。
-  output npu_task_scheduler_pkg::npu_task_engine_completion_t completion_o
+  output wire npu_task_scheduler_pkg::npu_task_engine_completion_t completion_o
 );
   import npu_rtl_pkg::*;
   import npu_task_scheduler_pkg::*;
+
+  localparam logic [3:0] STATUS_BAD_DESC_NIBBLE = 4'(NPU_STATUS_BAD_DESC);
 
   // Matrix 命中向量按活动槽编号；只有 one-hot 命中可接受完成。
   logic [1:0] matrix_match;
@@ -91,17 +93,17 @@ module npu_task_engine_completion #(
   assign dma_status =
     ((dma_done_command_id_i == task_command_id_i[dma_active_slot_i]) &&
      task_status_valid(dma_done_status_i))
-      ? dma_done_status_i[3:0] : NPU_STATUS_BAD_DESC[3:0];
+      ? dma_done_status_i[3:0] : STATUS_BAD_DESC_NIBBLE;
   assign matrix_status = task_status_valid(matrix_done_status_i)
-      ? matrix_done_status_i[3:0] : NPU_STATUS_BAD_DESC[3:0];
+      ? matrix_done_status_i[3:0] : STATUS_BAD_DESC_NIBBLE;
   assign vector_status =
     ((vector_done_command_id_i == task_command_id_i[vector_active_slot_i]) &&
      task_status_valid(vector_done_status_i))
-      ? vector_done_status_i[3:0] : NPU_STATUS_BAD_DESC[3:0];
+      ? vector_done_status_i[3:0] : STATUS_BAD_DESC_NIBBLE;
   assign complex_status =
     ((complex_done_command_id_i == task_command_id_i[complex_active_slot_i]) &&
      task_status_valid(complex_done_status_i))
-      ? complex_done_status_i[3:0] : NPU_STATUS_BAD_DESC[3:0];
+      ? complex_done_status_i[3:0] : STATUS_BAD_DESC_NIBBLE;
   assign completion_o.dma_status = dma_status;
   assign completion_o.matrix_status = matrix_status;
   assign completion_o.vector_status = vector_status;

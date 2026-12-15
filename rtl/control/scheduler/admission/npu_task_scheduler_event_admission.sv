@@ -44,28 +44,32 @@ module npu_task_scheduler_event_admission #(
   output logic [EVENT_ADDR_W-1:0] event_write_addr ,
   output logic [TASK_IDX_W-1:0] free_slot ,
   output logic  order_blocked [TASK_SLOTS],
+  input  wire logic        axi_ctl_ready_i,
+  input  wire logic        cmd_accept_i,
+  input  wire logic        cmd_capture_i,
+  input  wire logic        control_exec_task_valid_i,
+  input  wire logic [18:0] event_read3_data_i,
+  input  wire logic        event_read3_rsp_valid_i,
+  output wire logic        event_write_valid_o,
+  output wire logic [18:0] event_write_data_o,
+  output wire logic        cmd_static_valid_o,
+  output wire logic        cmd_uses_external_desc_o,
+  output wire logic        control_rearm_busy_o,
+  output wire logic        free_found_o,
   output logic [TASK_SLOTS-1:0] task_live_mask
 );
   import npu_rtl_pkg::*;
   import npu_task_scheduler_pkg::*;
   import npu_task_scheduler_partition_pkg::*;
-  localparam int unsigned MATRIX_ACTIVE_ENTRIES = 2;
-  localparam int unsigned TASK_RESULT_W = 116;
-  localparam int unsigned TASK_RESULT_STATUS_LSB = 112;
-  localparam int unsigned TASK_RESULT_FAULT_MSB = 111;
-  localparam int unsigned DMA_DISPATCH_DESC_W = 1512;
-  localparam int unsigned MATRIX_DISPATCH_DESC_W = 2048;
-  localparam int unsigned VECTOR_DISPATCH_DESC_W = 1128;
-  localparam int unsigned COMPLEX_DISPATCH_DESC_W = 2048;
   logic  abort_i ;
   logic [63:0] axi_ctl_arg0_i ;
-  logic [63:0] axi_ctl_arg1_i ;
+  logic [31:0] axi_ctl_arg1_hi_i ;
   logic  axi_ctl_cancel_i ;
   logic [1:0] axi_ctl_op_i ;
   logic  axi_ctl_ready_o ;
   logic  axi_ctl_valid_i ;
-  logic [127:0] cfe_cmd_i ;
-  logic [2047:0] cfe_desc_flat_i ;
+  logic [5:0] cfe_cmd_high_flags_i ;
+  logic [31:0] cfe_desc_word0_i ;
   logic  cfe_desc_present_i ;
   logic  cfe_desc_valid_i ;
   logic  cmd_accept ;
@@ -133,13 +137,13 @@ module npu_task_scheduler_event_admission #(
   logic [2:0] event_query_reference_state ;
   logic [2:0] event_query_state_o ;
   logic  event_query_valid_i ;
-  logic [18:0] event_read0_data ;
+  logic [6:0] event_read0_data ;
   logic  event_read0_rsp_valid ;
   logic  event_read0_valid ;
-  logic [18:0] event_read1_data ;
+  logic [6:0] event_read1_data ;
   logic  event_read1_rsp_valid ;
   logic  event_read1_valid ;
-  logic [18:0] event_read2_data ;
+  logic [6:0] event_read2_data ;
   logic  event_read2_rsp_valid ;
   logic  event_read2_valid ;
   logic [18:0] event_read3_data ;
@@ -180,16 +184,16 @@ module npu_task_scheduler_event_admission #(
   logic  wait_task_found ;
   assign abort_i=req_i.abort_i;
   assign axi_ctl_arg0_i=req_i.axi_ctl_arg0_i;
-  assign axi_ctl_arg1_i=req_i.axi_ctl_arg1_i;
+  assign axi_ctl_arg1_hi_i=req_i.axi_ctl_arg1_hi_i;
   assign axi_ctl_cancel_i=req_i.axi_ctl_cancel_i;
   assign axi_ctl_op_i=req_i.axi_ctl_op_i;
-  assign axi_ctl_ready_o=req_i.axi_ctl_ready_o;
+  assign axi_ctl_ready_o=axi_ctl_ready_i;
   assign axi_ctl_valid_i=req_i.axi_ctl_valid_i;
-  assign cfe_cmd_i=req_i.cfe_cmd_i;
-  assign cfe_desc_flat_i=req_i.cfe_desc_flat_i;
+  assign cfe_cmd_high_flags_i=req_i.cfe_cmd_high_flags_i;
+  assign cfe_desc_word0_i=req_i.cfe_desc_word0_i;
   assign cfe_desc_present_i=req_i.cfe_desc_present_i;
   assign cfe_desc_valid_i=req_i.cfe_desc_valid_i;
-  assign cmd_accept=req_i.cmd_accept;
+  assign cmd_accept=cmd_accept_i;
   assign cmd_admit_command_id_q=req_i.cmd_admit_command_id_q;
   assign cmd_admit_is_inline_rearm_q=req_i.cmd_admit_is_inline_rearm_q;
   assign cmd_admit_signal_q=req_i.cmd_admit_signal_q;
@@ -197,13 +201,13 @@ module npu_task_scheduler_event_admission #(
   assign cmd_admit_valid_q=req_i.cmd_admit_valid_q;
   assign cmd_admit_wait0_q=req_i.cmd_admit_wait0_q;
   assign cmd_admit_wait1_q=req_i.cmd_admit_wait1_q;
-  assign cmd_capture=req_i.cmd_capture;
+  assign cmd_capture=cmd_capture_i;
   assign cmd_engine=req_i.cmd_engine;
   assign cmd_id_lookup_id_i=req_i.cmd_id_lookup_id_i;
   assign cmd_signal=req_i.cmd_signal;
   assign cmd_wait0=req_i.cmd_wait0;
   assign cmd_wait1=req_i.cmd_wait1;
-  assign control_exec_task_valid=req_i.control_exec_task_valid;
+  assign control_exec_task_valid=control_exec_task_valid_i;
   assign control_rearm_eval_command_id_q=req_i.control_rearm_eval_command_id_q;
   assign control_rearm_eval_entry_q=req_i.control_rearm_eval_entry_q;
   assign control_rearm_eval_ref_q=req_i.control_rearm_eval_ref_q;
@@ -222,8 +226,8 @@ module npu_task_scheduler_event_admission #(
   assign event_read1_rsp_valid=req_i.event_read1_rsp_valid;
   assign event_read2_data=req_i.event_read2_data;
   assign event_read2_rsp_valid=req_i.event_read2_rsp_valid;
-  assign event_read3_data=req_i.event_read3_data;
-  assign event_read3_rsp_valid=req_i.event_read3_rsp_valid;
+  assign event_read3_data=event_read3_data_i;
+  assign event_read3_rsp_valid=event_read3_rsp_valid_i;
   assign event_read4_data=req_i.event_read4_data;
   assign event_read4_rsp_valid=req_i.event_read4_rsp_valid;
   assign fence_engine_status=req_i.fence_engine_status;
@@ -359,29 +363,29 @@ module npu_task_scheduler_event_admission #(
   /* ONLINE_SOFTMAX_PV (field 49) is a compact inline command and is
    * expanded by npu_inline_desc_decode.  Keep the external-descriptor path
    * limited to commands that actually carry a DDR descriptor. */
-  assign cmd_uses_external_desc = cfe_cmd_i[127:122] == 6'd48 ||
-                                  cfe_cmd_i[127:122] == 6'd50 ||
-                                  cfe_cmd_i[127:122] ==
+  assign cmd_uses_external_desc = cfe_cmd_high_flags_i == 6'd48 ||
+                                  cfe_cmd_high_flags_i == 6'd50 ||
+                                  cfe_cmd_high_flags_i ==
                                     NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE ||
-                                  cfe_cmd_i[127:122] ==
+                                  cfe_cmd_high_flags_i ==
                                     NPU_CMD_FIELD_GROUP_REQUANT_INLINE ||
-                                  cfe_cmd_i[127:122] ==
+                                  cfe_cmd_high_flags_i ==
                                     NPU_CMD_FIELD_DYNAMIC_A8_INLINE;
   assign cmd_static_valid = cmd_uses_external_desc
     ? (cfe_desc_present_i && cfe_desc_valid_i &&
-       (cfe_desc_flat_i[15:8] == {4'd0, cmd_engine}) &&
-       (cfe_desc_flat_i[31:16] == 16'd256) &&
-        ((((cfe_cmd_i[127:122] == 6'd48) ||
-          (cfe_cmd_i[127:122] == NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE) ||
-          (cfe_cmd_i[127:122] == NPU_CMD_FIELD_GROUP_REQUANT_INLINE)) &&
-         (cfe_desc_flat_i[7:0] == 8'd2 ||
-          cfe_desc_flat_i[7:0] == 8'd3 ||
+       (cfe_desc_word0_i[15:8] == {4'd0, cmd_engine}) &&
+       (cfe_desc_word0_i[31:16] == 16'd256) &&
+        ((((cfe_cmd_high_flags_i == 6'd48) ||
+          (cfe_cmd_high_flags_i == NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE) ||
+          (cfe_cmd_high_flags_i == NPU_CMD_FIELD_GROUP_REQUANT_INLINE)) &&
+         (cfe_desc_word0_i[7:0] == 8'd2 ||
+          cfe_desc_word0_i[7:0] == 8'd3 ||
           // v4 批量行只通过完整外部描述符准入；inline/continue 尚无逐行跨度合同。
-          (cfe_cmd_i[127:122] == 6'd48 && cfe_desc_flat_i[7:0] == 8'd4))) ||
-        ((cfe_cmd_i[127:122] != 6'd48) &&
-         (cfe_cmd_i[127:122] != NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE) &&
-         (cfe_cmd_i[127:122] != NPU_CMD_FIELD_GROUP_REQUANT_INLINE) &&
-         (cfe_desc_flat_i[7:0] == 8'd1))))
+          (cfe_cmd_high_flags_i == 6'd48 && cfe_desc_word0_i[7:0] == 8'd4))) ||
+        ((cfe_cmd_high_flags_i != 6'd48) &&
+         (cfe_cmd_high_flags_i != NPU_CMD_FIELD_GROUP_REQUANT_CONTINUE) &&
+         (cfe_cmd_high_flags_i != NPU_CMD_FIELD_GROUP_REQUANT_INLINE) &&
+         (cfe_desc_word0_i[7:0] == 8'd1))))
     : inline_desc_valid;
 
   always_comb begin
@@ -473,7 +477,7 @@ module npu_task_scheduler_event_admission #(
     end else if (!abort_i && axi_ctl_valid_i && axi_ctl_ready_o &&
                  (axi_ctl_op_i == NPU_CTL_WAIT) &&
                  !(|axi_ctl_arg0_i[63:8]) &&
-                 !(|axi_ctl_arg1_i[63:32]) &&
+                 !(|axi_ctl_arg1_hi_i) &&
                  (axi_ctl_arg0_i[7:0] != 8'hff) &&
                  (axi_ctl_arg0_i[7:0] < 8'(EVENT_COUNT))) begin
       event_read3_kind_d = EVENT_READ3_CTL_INITIAL;
@@ -711,7 +715,13 @@ module npu_task_scheduler_event_admission #(
   assign event_write_addr = EVENT_ADDR_W'(event_write_selected_addr);
 
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n || abort_i) begin
+    if (!reset_n) begin
+      control_rearm_range_active_q <= 1'b0;
+      control_rearm_range_next_q <= 8'd0;
+      control_rearm_range_last_q <= 8'd0;
+      control_rearm_range_slot_q <= '0;
+      control_rearm_range_command_id_q <= 12'd0;
+    end else if (abort_i) begin
       control_rearm_range_active_q <= 1'b0;
       control_rearm_range_next_q <= 8'd0;
       control_rearm_range_last_q <= 8'd0;
@@ -789,9 +799,9 @@ module npu_task_scheduler_event_admission #(
   assign rsp_o.cmd_admit_signal_resolved=cmd_admit_signal_resolved;
   assign rsp_o.cmd_admit_wait0_resolved=cmd_admit_wait0_resolved;
   assign rsp_o.cmd_admit_wait1_resolved=cmd_admit_wait1_resolved;
-  assign rsp_o.cmd_static_valid=cmd_static_valid;
-  assign rsp_o.cmd_uses_external_desc=cmd_uses_external_desc;
-  assign rsp_o.control_rearm_busy=control_rearm_busy;
+  assign cmd_static_valid_o=cmd_static_valid;
+  assign cmd_uses_external_desc_o=cmd_uses_external_desc;
+  assign control_rearm_busy_o=control_rearm_busy;
   assign rsp_o.control_rearm_eval_success=control_rearm_eval_success;
   assign rsp_o.control_rearm_range_eval_command_id_q=control_rearm_range_eval_command_id_q;
   assign rsp_o.control_rearm_range_eval_id_q=control_rearm_range_eval_id_q;
@@ -816,11 +826,11 @@ module npu_task_scheduler_event_admission #(
   assign rsp_o.event_read3_ref_q=event_read3_ref_q;
   assign rsp_o.event_read3_valid=event_read3_valid;
   assign rsp_o.event_read4_valid=event_read4_valid;
-  assign rsp_o.event_write_data=event_write_data;
+  assign event_write_data_o=event_write_data;
   assign rsp_o.event_write_publish_grant=event_write_publish_grant;
   assign rsp_o.event_write_rearm_grant=event_write_rearm_grant;
-  assign rsp_o.event_write_valid=event_write_valid;
-  assign rsp_o.free_found=free_found;
+  assign event_write_valid_o=event_write_valid;
+  assign free_found_o=free_found;
   assign rsp_o.lookup_busy_comb=lookup_busy_comb;
   assign rsp_o.wait_eval_dependency_failed_q=wait_eval_dependency_failed_q;
   assign rsp_o.wait_eval_dependency_success_q=wait_eval_dependency_success_q;

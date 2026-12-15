@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -198,7 +199,9 @@ def _progress_rows(text: str) -> list[dict[str, int | float]]:
     return rows
 
 
-def _progress_interval_diagnostics(text: str) -> dict[str, Any] | None:
+def _progress_interval_diagnostics(
+    text: str, *, bus_bits: int = 64
+) -> dict[str, Any] | None:
     rows = _progress_rows(text)
     if not rows:
         return None
@@ -255,9 +258,9 @@ def _progress_interval_diagnostics(text: str) -> dict[str, Any] | None:
         "mif_program_valid_idle_fraction": delta("mif_program_valid_idle") / cycles,
         "mif_no_request_idle_fraction": delta("mif_no_request_idle") / cycles,
         "ddr_read_beats": read_beats,
-        "ddr_read_bytes": read_beats * 8,
+        "ddr_read_bytes": read_beats * (bus_bits // 8),
         "ddr_write_beats": write_beats,
-        "ddr_write_bytes": write_beats * 8,
+        "ddr_write_bytes": write_beats * (bus_bits // 8),
         "ddr_read_write_overlap_cycles": overlap_cycles,
         "ddr_read_bus_fraction_of_peak": read_beats / cycles,
         "ddr_write_bus_fraction_of_peak": write_beats / cycles,
@@ -281,8 +284,8 @@ def _progress_interval_diagnostics(text: str) -> dict[str, Any] | None:
         ),
         "npu_axi_read_beats": npu_read_beats,
         "npu_axi_write_beats": npu_write_beats,
-        "npu_axi_read_bytes": npu_read_beats * 8,
-        "npu_axi_write_bytes": npu_write_beats * 8,
+        "npu_axi_read_bytes": npu_read_beats * (bus_bits // 8),
+        "npu_axi_write_bytes": npu_write_beats * (bus_bits // 8),
         "dma_active_cycles": delta("dma_active"),
         "matrix_active_cycles": delta("matrix_active"),
         "complex_active_cycles": delta("complex_active"),
@@ -296,7 +299,13 @@ def _progress_interval_diagnostics(text: str) -> dict[str, Any] | None:
     }
 
 
-def audit_log(path: Path) -> dict[str, Any]:
+def audit_log(
+    path: Path, *, bus_bits: int = 64, clock_hz: float = 100_000_000.0
+) -> dict[str, Any]:
+    if bus_bits <= 0 or (bus_bits % 8) != 0:
+        raise ValueError(f"bus_bits must be a positive multiple of 8, got {bus_bits}")
+    if not math.isfinite(clock_hz) or clock_hz <= 0:
+        raise ValueError(f"clock_hz must be finite and positive, got {clock_hz}")
     text = path.read_text(encoding="utf-8", errors="replace")
     phase = _last_key_values(text, "VERILATOR_SOC_QWEN25_FULL_PHASE_COUNTERS")
     passed = _last_key_values(text, "SOC_QWEN25_FULL_PASS")
@@ -314,7 +323,7 @@ def audit_log(path: Path) -> dict[str, Any]:
     soc_read_bytes = int(passed.get("soc_ddr_read_bytes", read_bytes))
     soc_write_bytes = int(passed.get("soc_ddr_write_bytes", write_bytes))
     mif_active = int(passed.get("mif_active", 0))
-    width_bytes = 8
+    width_bytes = bus_bits // 8
     return {
         "program_cycles": cycles,
         "ddr_read_bytes": read_bytes,
@@ -352,8 +361,13 @@ def audit_log(path: Path) -> dict[str, Any]:
             (read_bytes + write_bytes) / (mif_active * width_bytes * 2)
             if mif_active else None
         ),
+        "bus_bits": bus_bits,
+        "clock_hz": clock_hz,
         "token_per_second_at_100mhz": 100_000_000 / cycles if cycles else None,
-        "latest_progress_interval": _progress_interval_diagnostics(text),
+        "token_per_second_at_clock": clock_hz / cycles if cycles else None,
+        "latest_progress_interval": _progress_interval_diagnostics(
+            text, bus_bits=bus_bits
+        ),
     }
 
 
@@ -362,8 +376,16 @@ def main() -> None:
     parser.add_argument("document", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--soc-log", type=Path)
+    parser.add_argument("--bus-bits", type=int, default=64,
+                        help="DDR/AXI bus width in bits (default: 64)")
+    parser.add_argument("--clock-hz", type=float, default=100_000_000.0,
+                        help="Clock frequency in Hz for token/s calculation (default: 100e6)")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.bus_bits <= 0 or (args.bus_bits % 8) != 0:
+        parser.error("--bus-bits must be a positive multiple of 8")
+    if not math.isfinite(args.clock_hz) or args.clock_hz <= 0:
+        parser.error("--clock-hz must be finite and positive")
 
     report = {"document": audit_document(json.loads(args.document.read_text()))}
     if args.manifest:
@@ -381,7 +403,9 @@ def main() -> None:
             report["document"]["external_dma_bytes"] + command_bytes + descriptor_bytes
         )
     if args.soc_log:
-        report["soc"] = audit_log(args.soc_log)
+        report["soc"] = audit_log(
+            args.soc_log, bus_bits=args.bus_bits, clock_hz=args.clock_hz
+        )
         if "predicted_total_read_bytes" in report:
             report["observed_minus_predicted_read_bytes"] = (
                 report["soc"]["ddr_read_bytes"] - report["predicted_total_read_bytes"]

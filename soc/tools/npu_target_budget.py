@@ -57,7 +57,7 @@ def main() -> None:
                         help="physical shared FMA throughput, not logical request ports")
     parser.add_argument("--attention-mode",choices=("fp32-qk", "matrix-qk"),
                         default="fp32-qk", help="hardware-float reference or legacy integer QK")
-    parser.add_argument("--kv-bits",type=int,choices=(8,16,32),default=32)
+    parser.add_argument("--kv-bits",type=int,choices=(4,8,16,32),default=32)
     parser.add_argument("--context",type=int,nargs="+",default=[1024,32768])
     args = parser.parse_args()
     if any(not math.isfinite(v) or v <= 0 for v in

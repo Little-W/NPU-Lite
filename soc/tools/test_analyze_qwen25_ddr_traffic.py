@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,13 +29,83 @@ class Qwen25DdrTrafficTests(unittest.TestCase):
             report = ANALYZER.audit_log(Path(handle.name))
         self.assertEqual(report["program_cycles"], 200000)
         self.assertEqual(report["ddr_read_bytes"], 800000)
+        self.assertEqual(report["bus_bits"], 64)
+        self.assertAlmostEqual(report["clock_hz"], 100_000_000.0)
         self.assertAlmostEqual(report["token_per_second_at_100mhz"], 500.0)
+        self.assertAlmostEqual(report["token_per_second_at_clock"], 500.0)
         self.assertAlmostEqual(report["whole_token_read_utilization"], 0.5)
         self.assertAlmostEqual(report["whole_token_write_utilization"], 0.25)
         self.assertAlmostEqual(report["whole_token_full_duplex_utilization"], 0.375)
         self.assertAlmostEqual(report["active_window_read_utilization"], 1.0)
         self.assertAlmostEqual(report["active_window_write_utilization"], 0.5)
         self.assertAlmostEqual(report["active_window_full_duplex_utilization"], 0.75)
+
+    def test_custom_bus_bits_and_clock_hz(self) -> None:
+        text = (
+            "VERILATOR_SOC_QWEN25_CHAT_PROGRESS sim_cycles=100 "
+            "mif_r_beats=25 axi_write_beats=10 mif_active=50 "
+            "mif_inter_request_idle=50\n"
+            "VERILATOR_SOC_QWEN25_CHAT_PASS sim_cycles=200000 "
+            "ddr_read_bytes=1600000 ddr_write_bytes=800000 mif_active=100000 "
+            "mif_inter_request_idle=50000\n"
+        )
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".log") as handle:
+            handle.write(text)
+            handle.flush()
+            report = ANALYZER.audit_log(
+                Path(handle.name), bus_bits=128, clock_hz=200_000_000.0
+            )
+        self.assertEqual(report["bus_bits"], 128)
+        self.assertAlmostEqual(report["clock_hz"], 200_000_000.0)
+        # Backward-compatible 100 MHz key stays anchored to 100 MHz
+        self.assertAlmostEqual(report["token_per_second_at_100mhz"], 500.0)
+        self.assertAlmostEqual(report["token_per_second_at_clock"], 1000.0)
+        # 128-bit bus = 16 bytes/beat -> 200000 * 16 = 3,200,000 bytes peak
+        self.assertAlmostEqual(report["whole_token_read_utilization"], 0.5)
+        self.assertAlmostEqual(report["whole_token_write_utilization"], 0.25)
+        self.assertAlmostEqual(report["active_window_read_utilization"], 1.0)
+        interval = report["latest_progress_interval"]
+        self.assertEqual(interval["ddr_read_bytes"], 25 * 16)
+        self.assertEqual(interval["ddr_write_bytes"], 10 * 16)
+
+        with self.assertRaises(ValueError):
+            ANALYZER.audit_log(Path(handle.name), bus_bits=12)
+        with self.assertRaises(ValueError):
+            ANALYZER.audit_log(Path(handle.name), clock_hz=0.0)
+
+    def test_cli_accepts_bus_bits_and_clock_hz(self) -> None:
+        doc = {"instructions": []}
+        log_text = (
+            "VERILATOR_SOC_QWEN25_CHAT_PASS sim_cycles=100000 "
+            "ddr_read_bytes=1600000 ddr_write_bytes=0 mif_active=100000 "
+            "mif_inter_request_idle=0\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            doc_path = Path(tmpdir) / "doc.json"
+            log_path = Path(tmpdir) / "sim.log"
+            doc_path.write_text(json.dumps(doc), encoding="utf-8")
+            log_path.write_text(log_text, encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(MODULE_PATH),
+                    str(doc_path),
+                    "--soc-log",
+                    str(log_path),
+                    "--bus-bits",
+                    "128",
+                    "--clock-hz",
+                    "250000000",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            payload = json.loads(proc.stdout)
+        self.assertEqual(payload["soc"]["bus_bits"], 128)
+        self.assertAlmostEqual(payload["soc"]["clock_hz"], 250_000_000.0)
+        self.assertAlmostEqual(payload["soc"]["token_per_second_at_clock"], 2500.0)
+        self.assertAlmostEqual(payload["soc"]["whole_token_read_utilization"], 1.0)
 
     def test_full_benchmark_marker_remains_supported(self) -> None:
         text = (

@@ -56,18 +56,12 @@ module npu_task_scheduler_lifecycle #(
   import npu_task_scheduler_pkg::*;
   import npu_task_scheduler_partition_pkg::*;
   localparam int unsigned MATRIX_ACTIVE_ENTRIES = 2;
-  localparam int unsigned TASK_RESULT_W = 116;
-  localparam int unsigned TASK_RESULT_STATUS_LSB = 112;
-  localparam int unsigned TASK_RESULT_FAULT_MSB = 111;
-  localparam int unsigned DMA_DISPATCH_DESC_W = 1512;
-  localparam int unsigned MATRIX_DISPATCH_DESC_W = 2048;
-  localparam int unsigned VECTOR_DISPATCH_DESC_W = 1128;
-  localparam int unsigned COMPLEX_DISPATCH_DESC_W = 2048;
   logic  abort_i ;
   logic  axi_ctl_rsp_ready_i ;
   logic  cmd_accept ;
   logic  cmd_accept_static_valid ;
-  logic [127:0] cmd_admit_cmd_q ;
+  localparam logic [3:0] STATUS_SUCCESS_NIBBLE = 4'(NPU_STATUS_SUCCESS);
+  logic [7:0] cmd_admit_opcode_byte_q ;
   logic [11:0] cmd_admit_command_id_q ;
   logic [3:0] cmd_admit_engine_q ;
   logic  cmd_admit_external_desc_q ;
@@ -151,7 +145,9 @@ module npu_task_scheduler_lifecycle #(
   logic  task_external_desc_q [TASK_SLOTS];
 // 历史 testbench 的状态镜像；硬件状态由 error stage/result RAM 推导。
 `ifndef SYNTHESIS
+  /* verilator lint_off UNUSEDSIGNAL */
   logic [7:0] task_status_q [TASK_SLOTS];
+  /* verilator lint_on UNUSEDSIGNAL */
 `endif
   logic  vector_active_q ;
   logic [11:0] vector_dispatch_command_id_q ;
@@ -173,7 +169,7 @@ module npu_task_scheduler_lifecycle #(
   assign axi_ctl_rsp_ready_i=req_i.axi_ctl_rsp_ready_i;
   assign cmd_accept=req_i.cmd_accept;
   assign cmd_accept_static_valid=req_i.cmd_accept_static_valid;
-  assign cmd_admit_cmd_q=req_i.cmd_admit_cmd_q;
+  assign cmd_admit_opcode_byte_q=req_i.cmd_admit_opcode_byte_q;
   assign cmd_admit_command_id_q=req_i.cmd_admit_command_id_q;
   assign cmd_admit_engine_q=req_i.cmd_admit_engine_q;
   assign cmd_admit_external_desc_q=req_i.cmd_admit_external_desc_q;
@@ -238,7 +234,7 @@ module npu_task_scheduler_lifecycle #(
      (decode_scan_active_q &&
       (decode_scan_slot_q == TASK_IDX_W'(TASK_SLOTS - 1))));
   always_ff @(posedge clk_i) begin
-    if (reset_n && decode_candidate_capture) begin
+    if (decode_candidate_capture) begin
       decode_pending_engine_q <= decode_scan_winner_engine;
       decode_pending_slot_q <= decode_scan_winner_slot;
       decode_pending_opcode_q <= task_opcode_q[decode_scan_winner_slot];
@@ -376,10 +372,10 @@ module npu_task_scheduler_lifecycle #(
         task_opcode_q[cmd_admit_slot_q] <= cmd_admit_opcode_q;
         task_control_window_q[cmd_admit_slot_q] <=
           (cmd_admit_opcode_q == NPU_OPCODE_SET_KV_WINDOW)
-            ? cmd_admit_cmd_q[79:72] : {4'd0, cmd_admit_cmd_q[79:76]};
+            ? cmd_admit_opcode_byte_q : {4'd0, cmd_admit_opcode_byte_q[7:4]};
         task_header_flags_q[cmd_admit_slot_q] <=
           cmd_admit_header_flags_q |
-          {1'b0, cmd_admit_cmd_q[75], 3'd0};
+          {1'b0, cmd_admit_opcode_byte_q[3], 3'd0};
         task_wait0_q[cmd_admit_slot_q] <= cmd_admit_wait0_resolved;
         task_wait1_q[cmd_admit_slot_q] <= cmd_admit_wait1_resolved;
         task_signal_q[cmd_admit_slot_q] <= cmd_admit_signal_resolved;
@@ -638,7 +634,7 @@ module npu_task_scheduler_lifecycle #(
 `endif
         task_error_stage_q[dma_active_slot_q] <= 3'd4;
         task_state_q[dma_active_slot_q] <=
-          (dma_result_status == NPU_STATUS_SUCCESS[3:0])
+          (dma_result_status == STATUS_SUCCESS_NIBBLE)
           ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
         task_notify_q[dma_active_slot_q] <= 1'b1;
         end
@@ -660,7 +656,7 @@ module npu_task_scheduler_lifecycle #(
           task_state_q[
             matrix_active_slot_q[matrix_done_match_index]
           ] <=
-            (matrix_result_status == NPU_STATUS_SUCCESS[3:0])
+            (matrix_result_status == STATUS_SUCCESS_NIBBLE)
             ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
           task_notify_q[
             matrix_active_slot_q[matrix_done_match_index]
@@ -688,7 +684,7 @@ module npu_task_scheduler_lifecycle #(
 `endif
         task_error_stage_q[vector_active_slot_q] <= 3'd4;
         task_state_q[vector_active_slot_q] <=
-          (vector_result_status == NPU_STATUS_SUCCESS[3:0])
+          (vector_result_status == STATUS_SUCCESS_NIBBLE)
           ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
         task_notify_q[vector_active_slot_q] <= 1'b1;
         end
@@ -703,7 +699,7 @@ module npu_task_scheduler_lifecycle #(
 `endif
         task_error_stage_q[complex_active_slot_q] <= 3'd4;
         task_state_q[complex_active_slot_q] <=
-          (complex_result_status == NPU_STATUS_SUCCESS[3:0])
+          (complex_result_status == STATUS_SUCCESS_NIBBLE)
           ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
         task_notify_q[complex_active_slot_q] <= 1'b1;
         end

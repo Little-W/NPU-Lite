@@ -216,7 +216,13 @@ module npu_task_scheduler #(
   logic [3:0] result_read2_engine;
   npu_task_scheduler_pkg::npu_task_engine_completion_t engine_completion;
 
+  logic                    event_write_valid;
+  logic                    ea_cmd_static_valid;
+  logic                    ea_cmd_uses_external_desc;
+  logic                    ea_control_rearm_busy;
+  logic                    ea_free_found;
   logic [EVENT_ADDR_W-1:0] event_write_addr;
+  logic [18:0]             event_write_data;
 
   logic                    event_table_init_done;
 
@@ -475,9 +481,9 @@ module npu_task_scheduler #(
     .reset_n(reset_n),
     .clear_i(event_clear_i),
     .init_done_o(event_table_init_done),
-    .write_valid_i(event_admission_rsp.event_write_valid),
+    .write_valid_i(event_write_valid),
     .write_addr_i(event_write_addr),
-    .write_data_i(event_admission_rsp.event_write_data),
+    .write_data_i(event_write_data),
     .read0_valid_i(event_admission_rsp.event_read0_valid),
     .read0_addr_i(event_read0_addr),
     .read0_valid_o(event_read0_rsp_valid),
@@ -528,30 +534,26 @@ module npu_task_scheduler #(
   scheduler_event_admission_rsp_t event_admission_rsp;
   assign event_admission_req.abort_i = abort_i;
   assign event_admission_req.axi_ctl_arg0_i = axi_ctl_arg0_i;
-  assign event_admission_req.axi_ctl_arg1_i = axi_ctl_arg1_i;
+  assign event_admission_req.axi_ctl_arg1_hi_i = axi_ctl_arg1_i[63:32];
   assign event_admission_req.axi_ctl_cancel_i = axi_ctl_cancel_i;
   assign event_admission_req.axi_ctl_op_i = axi_ctl_op_i;
-  assign event_admission_req.axi_ctl_ready_o = axi_ctl_ready_o;
   assign event_admission_req.axi_ctl_valid_i = axi_ctl_valid_i;
-  assign event_admission_req.cfe_cmd_i = cfe_cmd_i;
-  assign event_admission_req.cfe_desc_flat_i = cfe_desc_flat_i;
+  assign event_admission_req.cfe_cmd_high_flags_i = cfe_cmd_i[127:122];
+  assign event_admission_req.cfe_desc_word0_i = cfe_desc_flat_i[31:0];
   assign event_admission_req.cfe_desc_present_i = cfe_desc_present_i;
   assign event_admission_req.cfe_desc_valid_i = cfe_desc_valid_i;
-  assign event_admission_req.cmd_accept = dispatch_frontend_rsp.cmd_accept;
-  assign event_admission_req.cmd_admit_command_id_q = dispatch_frontend_rsp.cmd_admit_command_id_q;
-  assign event_admission_req.cmd_admit_is_inline_rearm_q = dispatch_frontend_rsp.cmd_admit_is_inline_rearm_q;
-  assign event_admission_req.cmd_admit_signal_q = dispatch_frontend_rsp.cmd_admit_signal_q;
-  assign event_admission_req.cmd_admit_static_valid_q = dispatch_frontend_rsp.cmd_admit_static_valid_q;
-  assign event_admission_req.cmd_admit_valid_q = dispatch_frontend_rsp.cmd_admit_valid_q;
-  assign event_admission_req.cmd_admit_wait0_q = dispatch_frontend_rsp.cmd_admit_wait0_q;
-  assign event_admission_req.cmd_admit_wait1_q = dispatch_frontend_rsp.cmd_admit_wait1_q;
-  assign event_admission_req.cmd_capture = dispatch_frontend_rsp.cmd_capture;
+  assign event_admission_req.cmd_admit_command_id_q = cmd_admit_reg.cmd_admit_command_id_q;
+  assign event_admission_req.cmd_admit_is_inline_rearm_q = cmd_admit_reg.cmd_admit_is_inline_rearm_q;
+  assign event_admission_req.cmd_admit_signal_q = cmd_admit_reg.cmd_admit_signal_q;
+  assign event_admission_req.cmd_admit_static_valid_q = cmd_admit_reg.cmd_admit_static_valid_q;
+  assign event_admission_req.cmd_admit_valid_q = cmd_admit_reg.cmd_admit_valid_q;
+  assign event_admission_req.cmd_admit_wait0_q = cmd_admit_reg.cmd_admit_wait0_q;
+  assign event_admission_req.cmd_admit_wait1_q = cmd_admit_reg.cmd_admit_wait1_q;
   assign event_admission_req.cmd_engine = cmd_engine;
   assign event_admission_req.cmd_id_lookup_id_i = cmd_id_lookup_id_i;
   assign event_admission_req.cmd_signal = cmd_signal;
   assign event_admission_req.cmd_wait0 = cmd_wait0;
   assign event_admission_req.cmd_wait1 = cmd_wait1;
-  assign event_admission_req.control_exec_task_valid = dispatch_frontend_rsp.control_exec_task_valid;
   assign event_admission_req.control_rearm_eval_command_id_q = control_rearm_eval_command_id_q;
   assign event_admission_req.control_rearm_eval_entry_q = control_rearm_eval_entry_q;
   assign event_admission_req.control_rearm_eval_ref_q = control_rearm_eval_ref_q;
@@ -564,14 +566,12 @@ module npu_task_scheduler #(
   assign event_admission_req.event_publish_pending_valid_q = lifecycle_rsp.event_publish_pending_valid_q;
   assign event_admission_req.event_query_ref_i = event_query_ref_i;
   assign event_admission_req.event_query_valid_i = event_query_valid_i;
-  assign event_admission_req.event_read0_data = event_read0_data;
+  assign event_admission_req.event_read0_data = event_read0_data[6:0];
   assign event_admission_req.event_read0_rsp_valid = event_read0_rsp_valid;
-  assign event_admission_req.event_read1_data = event_read1_data;
+  assign event_admission_req.event_read1_data = event_read1_data[6:0];
   assign event_admission_req.event_read1_rsp_valid = event_read1_rsp_valid;
-  assign event_admission_req.event_read2_data = event_read2_data;
+  assign event_admission_req.event_read2_data = event_read2_data[6:0];
   assign event_admission_req.event_read2_rsp_valid = event_read2_rsp_valid;
-  assign event_admission_req.event_read3_data = event_read3_data;
-  assign event_admission_req.event_read3_rsp_valid = event_read3_rsp_valid;
   assign event_admission_req.event_read4_data = event_read4_data;
   assign event_admission_req.event_read4_rsp_valid = event_read4_rsp_valid;
   assign event_admission_req.fence_engine_status = fence_engine_status;
@@ -583,10 +583,16 @@ module npu_task_scheduler #(
   assign event_query_producer_command_id_o = event_admission_rsp.event_query_producer_command_id_o;
   assign event_query_state_o = event_admission_rsp.event_query_state_o;
   npu_task_scheduler_event_admission #(.TASK_SLOTS(TASK_SLOTS), .EVENT_COUNT(EVENT_COUNT)) u_event_admission (
-    .clk_i, .reset_n, .req_i(event_admission_req), .rsp_o(event_admission_rsp), .control_exec_slot_q(control_exec_slot_q), .control_rearm_eval_slot_q(control_rearm_eval_slot_q), .ctl_fence_failure_rank_q(ctl_fence_failure_rank_q), .ctl_fence_scan_slot_q(ctl_fence_scan_slot_q), .ctl_fence_snapshot_engine_result_q(ctl_fence_snapshot_engine_result_q), .ctl_fence_snapshot_status_q(ctl_fence_snapshot_status_q), .ctl_fence_snapshot_terminal_q(ctl_fence_snapshot_terminal_q), .ctl_fence_target_q(ctl_fence_target_q), .ctl_fence_target_rank_q(ctl_fence_target_rank_q), .event_publish_pending_slot_q(event_publish_pending_slot_q), .task_command_id_q(task_command_id_q), .task_engine_q(task_engine_q), .task_error_stage_q(task_error_stage_q), .task_opcode_q(task_opcode_q), .task_predecessor_mask_q(task_predecessor_mask_q), .task_signal_q(task_signal_q), .task_state_q(task_state_q), .task_wait0_q(task_wait0_q), .task_wait1_q(task_wait1_q), .wait_scan_slot_q(wait_scan_slot_q), .control_rearm_range_eval_slot_q(control_rearm_range_eval_slot_q), .ctl_fence_accept_target(ctl_fence_accept_target), .ctl_fence_scan_next_failure_rank(ctl_fence_scan_next_failure_rank), .ctl_fence_scan_next_target(ctl_fence_scan_next_target), .event_read0_addr(event_read0_addr), .event_read1_addr(event_read1_addr), .event_read2_addr(event_read2_addr), .event_read3_addr(event_read3_addr), .event_read3_rearm_slot_q(event_read3_rearm_slot_q), .event_read4_addr(event_read4_addr), .event_write_addr(event_write_addr), .free_slot(free_slot), .order_blocked(order_blocked), .task_live_mask(task_live_mask)
+    .clk_i, .reset_n, .req_i(event_admission_req), .rsp_o(event_admission_rsp), .control_exec_slot_q(control_exec_slot_q), .control_rearm_eval_slot_q(control_rearm_eval_slot_q), .ctl_fence_failure_rank_q(ctl_fence_failure_rank_q), .ctl_fence_scan_slot_q(ctl_fence_scan_slot_q), .ctl_fence_snapshot_engine_result_q(ctl_fence_snapshot_engine_result_q), .ctl_fence_snapshot_status_q(ctl_fence_snapshot_status_q), .ctl_fence_snapshot_terminal_q(ctl_fence_snapshot_terminal_q), .ctl_fence_target_q(ctl_fence_target_q), .ctl_fence_target_rank_q(ctl_fence_target_rank_q), .event_publish_pending_slot_q(event_publish_pending_slot_q), .task_command_id_q(task_command_id_q), .task_engine_q(task_engine_q), .task_error_stage_q(task_error_stage_q), .task_opcode_q(task_opcode_q), .task_predecessor_mask_q(task_predecessor_mask_q), .task_signal_q(task_signal_q), .task_state_q(task_state_q), .task_wait0_q(task_wait0_q), .task_wait1_q(task_wait1_q), .wait_scan_slot_q(wait_scan_slot_q), .control_rearm_range_eval_slot_q(control_rearm_range_eval_slot_q), .ctl_fence_accept_target(ctl_fence_accept_target), .ctl_fence_scan_next_failure_rank(ctl_fence_scan_next_failure_rank), .ctl_fence_scan_next_target(ctl_fence_scan_next_target), .event_read0_addr(event_read0_addr), .event_read1_addr(event_read1_addr), .event_read2_addr(event_read2_addr), .event_read3_addr(event_read3_addr), .event_read3_rearm_slot_q(event_read3_rearm_slot_q), .event_read4_addr(event_read4_addr), .event_write_addr(event_write_addr), .free_slot(free_slot), .order_blocked(order_blocked), .axi_ctl_ready_i(axi_ctl_ready_o), .cmd_accept_i(dispatch_frontend_rsp.cmd_accept), .cmd_capture_i(dispatch_frontend_rsp.cmd_capture), .control_exec_task_valid_i(dispatch_frontend_rsp.control_exec_task_valid), .event_read3_data_i(event_read3_data), .event_read3_rsp_valid_i(event_read3_rsp_valid), .event_write_valid_o(event_write_valid), .event_write_data_o(event_write_data), .cmd_static_valid_o(ea_cmd_static_valid), .cmd_uses_external_desc_o(ea_cmd_uses_external_desc), .control_rearm_busy_o(ea_control_rearm_busy), .free_found_o(ea_free_found), .task_live_mask(task_live_mask)
   );
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n || abort_i) begin
+    if (!reset_n) begin
+      control_rearm_eval_valid_q <= 1'b0;
+      control_rearm_eval_slot_q <= '0;
+      control_rearm_eval_command_id_q <= 12'd0;
+      control_rearm_eval_ref_q <= NPU_EVENT_NONE;
+      control_rearm_eval_entry_q <= EVENT_RESET_ENTRY[6:0];
+    end else if (abort_i) begin
       control_rearm_eval_valid_q <= 1'b0;
       control_rearm_eval_slot_q <= '0;
       control_rearm_eval_command_id_q <= 12'd0;
@@ -619,18 +625,19 @@ module npu_task_scheduler #(
         event_generation_q[event_idx] <= 4'd0;
         event_producer_q[event_idx] <= 12'd0;
       end
-    end else if (event_admission_rsp.event_write_valid) begin
-      event_state_q[event_write_addr] <= event_admission_rsp.event_write_data[2:0];
-      event_generation_q[event_write_addr] <= event_admission_rsp.event_write_data[6:3];
-      event_producer_q[event_write_addr] <= event_admission_rsp.event_write_data[18:7];
+    end else if (event_write_valid) begin
+      event_state_q[event_write_addr] <= event_write_data[2:0];
+      event_generation_q[event_write_addr] <= event_write_data[6:3];
+      event_producer_q[event_write_addr] <= event_write_data[18:7];
     end
   end
 `endif
 
   scheduler_dispatch_frontend_req_t dispatch_frontend_req;
   scheduler_dispatch_frontend_rsp_t dispatch_frontend_rsp;
+  scheduler_cmd_admit_reg_t         cmd_admit_reg;
   assign dispatch_frontend_req.abort_i = abort_i;
-  assign dispatch_frontend_req.axi_ctl_arg0_i = axi_ctl_arg0_i;
+  assign dispatch_frontend_req.axi_ctl_arg0_lo_i = axi_ctl_arg0_i[11:0];
   assign dispatch_frontend_req.axi_ctl_op_i = axi_ctl_op_i;
   assign dispatch_frontend_req.cfe_cmd_i = cfe_cmd_i;
   assign dispatch_frontend_req.cfe_cmd_valid_i = cfe_cmd_valid_i;
@@ -641,12 +648,12 @@ module npu_task_scheduler #(
   assign dispatch_frontend_req.cmd_is_inline_rearm = cmd_is_inline_rearm;
   assign dispatch_frontend_req.cmd_opcode = cmd_opcode;
   assign dispatch_frontend_req.cmd_signal = cmd_signal;
-  assign dispatch_frontend_req.cmd_static_valid = event_admission_rsp.cmd_static_valid;
-  assign dispatch_frontend_req.cmd_uses_external_desc = event_admission_rsp.cmd_uses_external_desc;
+  assign dispatch_frontend_req.cmd_static_valid = ea_cmd_static_valid;
+  assign dispatch_frontend_req.cmd_uses_external_desc = ea_cmd_uses_external_desc;
   assign dispatch_frontend_req.cmd_wait0 = cmd_wait0;
   assign dispatch_frontend_req.cmd_wait1 = cmd_wait1;
   assign dispatch_frontend_req.complex_dispatch_valid_q = lifecycle_rsp.complex_dispatch_valid_q;
-  assign dispatch_frontend_req.control_rearm_busy = event_admission_rsp.control_rearm_busy;
+  assign dispatch_frontend_req.control_rearm_busy = ea_control_rearm_busy;
   assign dispatch_frontend_req.decode_build_phase_q = lifecycle_rsp.decode_build_phase_q;
   assign dispatch_frontend_req.decode_desc_capture_phase_q = lifecycle_rsp.decode_desc_capture_phase_q;
   assign dispatch_frontend_req.decode_pending_command_id_q = lifecycle_rsp.decode_pending_command_id_q;
@@ -659,7 +666,7 @@ module npu_task_scheduler #(
   assign dispatch_frontend_req.enable_i = enable_i;
   assign dispatch_frontend_req.event_publish_pending_valid_q = lifecycle_rsp.event_publish_pending_valid_q;
   assign dispatch_frontend_req.event_table_init_done = event_table_init_done;
-  assign dispatch_frontend_req.free_found = event_admission_rsp.free_found;
+  assign dispatch_frontend_req.free_found = ea_free_found;
   assign dispatch_frontend_req.lookup_busy_q = lifecycle_rsp.lookup_busy_q;
   assign dispatch_frontend_req.matrix_active_accept_capacity = matrix_active_accept_capacity;
   assign dispatch_frontend_req.matrix_dispatch_valid_q = lifecycle_rsp.matrix_dispatch_valid_q;
@@ -671,7 +678,7 @@ module npu_task_scheduler #(
   assign cmd_id_busy_o = dispatch_frontend_rsp.cmd_id_busy_o;
   assign cmd_id_lookup_ready_o = dispatch_frontend_rsp.cmd_id_lookup_ready_o;
   npu_task_scheduler_dispatch_frontend #(.TASK_SLOTS(TASK_SLOTS), .EVENT_COUNT(EVENT_COUNT)) u_dispatch_frontend (
-    .clk_i, .reset_n, .req_i(dispatch_frontend_req), .rsp_o(dispatch_frontend_rsp), .ctl_fence_target_q(ctl_fence_target_q), .decode_pending_slot_q(decode_pending_slot_q), .decode_scan_best_slot_q(decode_scan_best_slot_q), .decode_scan_mask_q(decode_scan_mask_q), .decode_scan_slot_q(decode_scan_slot_q), .event_publish_pending_slot_q(event_publish_pending_slot_q), .free_slot(free_slot), .order_blocked(order_blocked), .task_age_rank_q(task_age_rank_q), .task_command_id_q(task_command_id_q), .task_completion_reserved_q(task_completion_reserved_q), .task_engine_q(task_engine_q), .task_event_published_q(task_event_published_q), .task_header_flags_q(task_header_flags_q), .task_live_mask(task_live_mask), .task_notify_q(task_notify_q), .task_opcode_q(task_opcode_q), .task_signal_q(task_signal_q), .task_state_q(task_state_q), .ack_select(ack_select), .cmd_admit_predecessor_mask_q(cmd_admit_predecessor_mask_q), .cmd_admit_slot_q(cmd_admit_slot_q), .completion_select(completion_select), .complex_dispatch_desc_q(complex_dispatch_desc_q), .control_exec_slot_q(control_exec_slot_q), .ctl_query_select(ctl_query_select), .decode_eligible_mask(decode_eligible_mask), .decode_scan_winner_slot(decode_scan_winner_slot), .dma_dispatch_desc_q(dma_dispatch_desc_q), .event_publish_select(event_publish_select), .matrix_dispatch_desc_q(matrix_dispatch_desc_q), .query_select(query_select), .task_cmd_read_addr(task_cmd_read_addr), .vector_dispatch_desc_q(vector_dispatch_desc_q)
+    .clk_i, .reset_n, .req_i(dispatch_frontend_req), .rsp_o(dispatch_frontend_rsp), .ctl_fence_target_q(ctl_fence_target_q), .decode_pending_slot_q(decode_pending_slot_q), .decode_scan_best_slot_q(decode_scan_best_slot_q), .decode_scan_mask_q(decode_scan_mask_q), .decode_scan_slot_q(decode_scan_slot_q), .event_publish_pending_slot_q(event_publish_pending_slot_q), .free_slot(free_slot), .order_blocked(order_blocked), .task_age_rank_q(task_age_rank_q), .task_command_id_q(task_command_id_q), .task_completion_reserved_q(task_completion_reserved_q), .task_engine_q(task_engine_q), .task_event_published_q(task_event_published_q), .task_header_flags_q(task_header_flags_q), .task_live_mask(task_live_mask), .task_notify_q(task_notify_q), .task_opcode_q(task_opcode_q), .task_signal_q(task_signal_q), .task_state_q(task_state_q), .ack_select(ack_select), .cmd_admit_predecessor_mask_q(cmd_admit_predecessor_mask_q), .cmd_admit_slot_q(cmd_admit_slot_q), .completion_select(completion_select), .complex_dispatch_desc_q(complex_dispatch_desc_q), .control_exec_slot_q(control_exec_slot_q), .ctl_query_select(ctl_query_select), .decode_eligible_mask(decode_eligible_mask), .decode_scan_winner_slot(decode_scan_winner_slot), .dma_dispatch_desc_q(dma_dispatch_desc_q), .event_publish_select(event_publish_select), .matrix_dispatch_desc_q(matrix_dispatch_desc_q), .query_select(query_select), .task_cmd_read_addr(task_cmd_read_addr), .cmd_admit_reg_o(cmd_admit_reg), .vector_dispatch_desc_q(vector_dispatch_desc_q)
   );
   npu_task_engine_completion #(
     .TASK_SLOTS(TASK_SLOTS), .TASK_IDX_W(TASK_IDX_W)
@@ -936,18 +943,16 @@ module npu_task_scheduler #(
           end else begin
             task_age_rank_q[slot] <=
               task_age_rank_q[slot] -
-              TASK_IDX_W'(
-                {1'b0,
+              (TASK_IDX_W'(
                  (task_ack_release_fire &&
                   (task_age_rank_q[ack_select] <
-                   task_age_rank_q[slot]))} +
-                {1'b0,
+                   task_age_rank_q[slot]))) +
+               TASK_IDX_W'(
                  (ctl_ack_release_fire &&
                   !(task_ack_release_fire &&
                     (ctl_ack_slot_q == ack_select)) &&
                   (task_age_rank_q[ctl_ack_slot_q] <
-                   task_age_rank_q[slot]))}
-              );
+                   task_age_rank_q[slot]))));
           end
         end
       end
@@ -985,7 +990,7 @@ module npu_task_scheduler #(
       && !lifecycle_rsp.vector_active_q
       && !lifecycle_rsp.complex_active_q
       && !dispatch_frontend_rsp.control_exec_valid_q
-      && !event_admission_rsp.control_rearm_busy
+      && !ea_control_rearm_busy
       && !lifecycle_rsp.completion_hold_valid_q
       && !lifecycle_rsp.event_publish_pending_valid_q
       && !control_transaction_rsp.ctl_active_q
@@ -1010,7 +1015,9 @@ module npu_task_scheduler #(
    * remains blocked until the change commits.
    */
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n || abort_i) begin
+    if (!reset_n) begin
+      weight_window_q <= 4'd0;
+    end else if (abort_i) begin
       weight_window_q <= 4'd0;
     end else if (dispatch_frontend_rsp.control_exec_task_valid &&
                  (task_opcode_q[control_exec_slot_q] ==
@@ -1020,7 +1027,9 @@ module npu_task_scheduler #(
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n || abort_i) begin
+    if (!reset_n) begin
+      kv_window_q <= 8'd0;
+    end else if (abort_i) begin
       kv_window_q <= 8'd0;
     end else if (dispatch_frontend_rsp.control_exec_task_valid &&
                  (task_opcode_q[control_exec_slot_q] ==
@@ -1035,7 +1044,7 @@ module npu_task_scheduler #(
   assign lifecycle_req.axi_ctl_rsp_ready_i = axi_ctl_rsp_ready_i;
   assign lifecycle_req.cmd_accept = dispatch_frontend_rsp.cmd_accept;
   assign lifecycle_req.cmd_accept_static_valid = event_admission_rsp.cmd_accept_static_valid;
-  assign lifecycle_req.cmd_admit_cmd_q = dispatch_frontend_rsp.cmd_admit_cmd_q;
+  assign lifecycle_req.cmd_admit_opcode_byte_q = dispatch_frontend_rsp.cmd_admit_cmd_q[79:72];
   assign lifecycle_req.cmd_admit_command_id_q = dispatch_frontend_rsp.cmd_admit_command_id_q;
   assign lifecycle_req.cmd_admit_engine_q = dispatch_frontend_rsp.cmd_admit_engine_q;
   assign lifecycle_req.cmd_admit_external_desc_q = dispatch_frontend_rsp.cmd_admit_external_desc_q;

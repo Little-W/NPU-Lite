@@ -374,8 +374,8 @@ module npu_lsc #(
       kv_base_q                    <= 48'd0;
       m_axi_addr_base_q            <= 48'd0;
       m_axi_addr_limit_q           <= 48'h00ff_ffff_fff8;
-      param_l1_base_q              <= 20'd0;
-      param_l1_limit_q             <= 20'd0;
+      param_l1_base_q              <= 21'd0;
+      param_l1_limit_q             <= 22'd0;
       param_lock_q                 <= 1'b0;
       l1_host_access_enable_q      <= 1'b0;
       module_clk_enable_q          <= 8'hff;
@@ -544,7 +544,7 @@ module npu_lsc #(
             16'h00d0: begin
               if (!config_idle || (|reg_req_wdata_i[63:21])
                   || (|reg_req_wdata_i[2:0])
-                  || (reg_req_wdata_i[20:0] > param_l1_limit_q)) begin
+                  || ({1'b0, reg_req_wdata_i[20:0]} > param_l1_limit_q)) begin
                 rsp_status_q <= 2'b10;
               end else begin
                 param_l1_base_q <= reg_req_wdata_i[20:0];
@@ -553,8 +553,8 @@ module npu_lsc #(
             16'h00d8: begin
               if (!config_idle || (|reg_req_wdata_i[63:22])
                   || (|reg_req_wdata_i[2:0])
-                  || (reg_req_wdata_i[21:0] < param_l1_base_q)
-                  || (reg_req_wdata_i[21:0] > L1_BYTES)) begin
+                  || (reg_req_wdata_i[21:0] < {1'b0, param_l1_base_q})
+                  || (reg_req_wdata_i[21:0] > 22'(L1_BYTES))) begin
                 rsp_status_q <= 2'b10;
               end else begin
                 param_l1_limit_q <= reg_req_wdata_i[21:0];

@@ -585,7 +585,7 @@ module npu_inline_desc_decode (
         desc_flat_o[128 +: 64] = lref14_addr(payload[65:52]);
         desc_flat_o[256 +: 64] = lref14_addr(payload[51:38]);
         desc_flat_o[384 +: 64] = direct_requant_profile == 10'd0
-          ? 64'd0 : {44'd0, direct_requant_addr[20:0]};
+          ? 64'd0 : {43'd0, direct_requant_addr[20:0]};
         desc_flat_o[448 +: 32] = numeric_cfg;
         desc_flat_o[16'h40 * 8 +: 32] = direct_m;
         desc_flat_o[16'h44 * 8 +: 32] = direct_n;

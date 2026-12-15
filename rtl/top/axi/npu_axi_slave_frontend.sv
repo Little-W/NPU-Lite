@@ -289,12 +289,14 @@ module npu_axi_slave_frontend #(
         input logic [1:0] burst,
         input logic lock
     );
+        logic [8:0] last_beat;
         logic [AXI_ADDR_W:0] last_addr;
         begin
             // 多拍只允许 64-bit；单拍的末拍偏移恒为零。固定左移避免 size
             // 先驱动宽桶形移位器，再串接地址加法和页界比较。
+            last_beat = beats - 9'd1;
             last_addr = {1'b0, addr} +
-                ((AXI_ADDR_W + 1)'(beats - 9'd1) << 3);
+                ((AXI_ADDR_W + 1)'(last_beat) << 3);
             l1_burst_ok =
                 !lock &&
                 (burst == AXI_BURST_INCR) &&
