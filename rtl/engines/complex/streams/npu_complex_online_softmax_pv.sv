@@ -23,59 +23,59 @@ module npu_complex_online_softmax_pv #(
   parameter bit CONTINUOUS_VALUE_CHUNK = 1'b1
 ) (
   // 八lane模式使用独立128-bit V读取口；标量score/状态仍走原64-bit口。
-  output logic wide_req_valid_o,input logic wide_req_ready_i,
-  output logic [20:0] wide_req_addr_o,
-  input logic wide_rsp_valid_i,output logic wide_rsp_ready_o,
-  input logic [127:0] wide_rsp_data_i,input logic [2:0] wide_rsp_status_i,
-  input  logic          clk_i,
-  input  logic          reset_n,
-  input  logic          task_valid_i,
-  output logic          task_ready_o,
-  input  logic          desc_valid_i,
-  input  logic [20:0]   src0_base_i,
-  input  logic [20:0]   src1_base_i,
-  input  logic [20:0]   dst_base_i,
-  input  logic [7:0]    length_i,
-  input  logic [7:0]    valid_length_i,
-  input  logic [1:0]    stats_mode_i,
-  input  logic          int16_mode_i,
-  input  logic [3:0]    score_exponent_i,
-  input  logic [5:0]    value_exponent_i,
-  output logic [LANES-1:0] fma_req_valid_o,
-  input  logic [LANES-1:0] fma_req_ready_i,
-  output logic [LANES*64-1:0] fma_req_a_o,
-  output logic [LANES*64-1:0] fma_req_b_o,
-  output logic [LANES*64-1:0] fma_req_c_o,
-  output logic [LANES*6-1:0] fma_req_tag_o,
-  input  logic [LANES-1:0] fma_rsp_valid_i,
-  output logic [LANES-1:0] fma_rsp_ready_o,
-  input  logic [LANES*64-1:0] fma_rsp_result_i,
-  input  logic [LANES*6-1:0] fma_rsp_tag_i,
-  output logic          math_req_valid_o,
-  input  logic          math_req_ready_i,
-  output logic [3:0]    math_operation_o,
-  output logic [31:0]   math_operand0_o,
-  output logic [31:0]   math_operand1_o,
-  input  logic          math_rsp_valid_i,
-  output logic          math_rsp_ready_o,
-  input  logic [31:0]   math_result_i,
-  output logic          done_valid_o,
-  input  logic          done_ready_i,
-  output logic [7:0]    done_status_o,
-  output logic [47:0]   done_fault_addr_o,
-  output logic [63:0]   done_progress_o,
-  output logic          write_intent_o,
-  output logic [20:0]   write_intent_addr_o,
-  output logic          l1_req_valid_o,
-  input  logic          l1_req_ready_i,
-  output logic          l1_req_write_o,
-  output logic [20:0]   l1_req_addr_o,
-  output logic [63:0]   l1_req_wdata_o,
-  output logic [7:0]    l1_req_wstrb_o,
-  input  logic          l1_rsp_valid_i,
-  output logic          l1_rsp_ready_o,
-  input  logic [63:0]   l1_rsp_rdata_i,
-  input  logic [2:0]    l1_rsp_status_i
+  output wire logic wide_req_valid_o,input wire logic wide_req_ready_i,
+  output wire logic [20:0] wide_req_addr_o,
+  input wire logic wide_rsp_valid_i,output wire logic wide_rsp_ready_o,
+  input wire logic [127:0] wide_rsp_data_i,input wire logic [2:0] wide_rsp_status_i,
+  input  wire logic          clk_i,
+  input  wire logic          reset_n,
+  input  wire logic          task_valid_i,
+  output wire logic          task_ready_o,
+  input  wire logic          desc_valid_i,
+  input  wire logic [20:0]   src0_base_i,
+  input  wire logic [20:0]   src1_base_i,
+  input  wire logic [20:0]   dst_base_i,
+  input  wire logic [7:0]    length_i,
+  input  wire logic [7:0]    valid_length_i,
+  input  wire logic [1:0]    stats_mode_i,
+  input  wire logic          int16_mode_i,
+  input  wire logic [3:0]    score_exponent_i,
+  input  wire logic [5:0]    value_exponent_i,
+  output wire logic [LANES-1:0] fma_req_valid_o,
+  input  wire logic [LANES-1:0] fma_req_ready_i,
+  output wire logic [LANES*64-1:0] fma_req_a_o,
+  output wire logic [LANES*64-1:0] fma_req_b_o,
+  output wire logic [LANES*64-1:0] fma_req_c_o,
+  output wire logic [LANES*6-1:0] fma_req_tag_o,
+  input  wire logic [LANES-1:0] fma_rsp_valid_i,
+  output wire logic [LANES-1:0] fma_rsp_ready_o,
+  input  wire logic [LANES*64-1:0] fma_rsp_result_i,
+  input  wire logic [LANES*6-1:0] fma_rsp_tag_i,
+  output wire logic          math_req_valid_o,
+  input  wire logic          math_req_ready_i,
+  output wire logic [3:0]    math_operation_o,
+  output wire logic [31:0]   math_operand0_o,
+  output wire logic [31:0]   math_operand1_o,
+  input  wire logic          math_rsp_valid_i,
+  output wire logic          math_rsp_ready_o,
+  input  wire logic [31:0]   math_result_i,
+  output wire logic          done_valid_o,
+  input  wire logic          done_ready_i,
+  output wire logic [7:0]    done_status_o,
+  output wire logic [47:0]   done_fault_addr_o,
+  output wire logic [63:0]   done_progress_o,
+  output wire logic          write_intent_o,
+  output wire logic [20:0]   write_intent_addr_o,
+  output wire logic          l1_req_valid_o,
+  input  wire logic          l1_req_ready_i,
+  output wire logic          l1_req_write_o,
+  output wire logic [20:0]   l1_req_addr_o,
+  output wire logic [63:0]   l1_req_wdata_o,
+  output wire logic [7:0]    l1_req_wstrb_o,
+  input  wire logic          l1_rsp_valid_i,
+  output wire logic          l1_rsp_ready_o,
+  input  wire logic [63:0]   l1_rsp_rdata_i,
+  input  wire logic [2:0]    l1_rsp_status_i
 );
   import npu_engine_pkg::*;
   localparam int BANK_BITS=$clog2(LANES);
@@ -239,6 +239,12 @@ module npu_complex_online_softmax_pv #(
   logic [63:0] progress_q;
   logic [31:0] write_value_q;
   logic [20:0] write_addr_q;
+  // 写回流水在途地址队列与首错锁存：支持 WR_MAX/WR_SUM/WR_MAGIC/WR_NUM 连续发射与精确故障地址记录。
+  logic        wr_fault_q;
+  wire         wr_addr_s_ready;
+  wire         wr_addr_m_valid;
+  wire [20:0]  wr_addr_m_data;
+  wire         wr_addr_empty_after;
 
   logic [3:0] math_operation;
   logic [31:0] math_operand0, math_operand1;
@@ -424,12 +430,21 @@ module npu_complex_online_softmax_pv #(
     end else if (state_q == ST_NUM_OUT_PRIME) begin
       lane_num_bank_read_valid = 1'b1;
       lane_num_read_index = 6'd0;
-    end else if (state_q == ST_WRITE_REQ &&
-                 (write_kind_q == WR_MAGIC ||
-                  (write_kind_q == WR_NUM && lane_q != 6'd63))) begin
+    end else if (state_q == ST_NUM_OUT_START) begin
+      // 模式 2 首拍输出 lane0 时提前预读 lane1，保证进入写回流水后连续每拍发射。
       lane_num_bank_read_valid = 1'b1;
-      lane_num_read_index = write_kind_q == WR_MAGIC
-          ? 6'd0 : lane_q + 6'd1;
+      lane_num_read_index = 6'd1;
+    end else if (state_q == ST_WRITE_REQ && request_fire) begin
+      if (write_kind_q == WR_SUM) begin
+        lane_num_bank_read_valid = 1'b1;
+        lane_num_read_index = 6'd0;
+      end else if (write_kind_q == WR_MAGIC) begin
+        lane_num_bank_read_valid = 1'b1;
+        lane_num_read_index = 6'd1;
+      end else if (write_kind_q == WR_NUM && lane_q < 6'd62) begin
+        lane_num_bank_read_valid = 1'b1;
+        lane_num_read_index = lane_q + 6'd2;
+      end
     end
 
     for (integer bank = 0; bank < LANES; bank++) begin
@@ -489,23 +504,45 @@ module npu_complex_online_softmax_pv #(
   assign wide_req_valid_o=LANES==8 && value_stream_owner && value_stream_req_valid;
   assign wide_req_addr_o=value_stream_addr;
   assign wide_rsp_ready_o=LANES==8 && value_stream_owner && value_stream_rsp_ready;
+  wire wr_in_write_phase = (state_q == ST_WRITE_REQ) || (state_q == ST_WRITE_RSP);
+  wire wr_can_issue = (state_q == ST_WRITE_REQ) && wr_addr_s_ready && !wr_fault_q;
+  wire wr_issue_fire = wr_can_issue && l1_req_ready_i;
+  wire wr_rsp_fire = response_fire && !value_stream_owner && wr_in_write_phase && wr_addr_m_valid;
+
+  npu_sync_fifo #(
+    .WIDTH(21),
+    .DEPTH(8),
+    .REGISTER_STORAGE(1'b1)
+  ) u_wr_addr_fifo (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .clear_i(task_start),
+    .s_valid_i(wr_issue_fire),
+    .s_ready_o(wr_addr_s_ready),
+    .s_data_i({write_addr_q[20:3], 3'b000}),
+    .m_valid_o(wr_addr_m_valid),
+    .m_ready_i(wr_rsp_fire),
+    .m_data_o(wr_addr_m_data),
+    .empty_after_o(wr_addr_empty_after)
+  );
+
   assign l1_req_valid_o = value_stream_owner ? (LANES==8 ? 1'b0 : value_stream_req_valid) :
                          (state_q == ST_READ_REQ && !request_cache_hit && !weight_read) ||
-                          state_q == ST_WRITE_REQ ||
+                          wr_can_issue ||
                           (value_prefetch_q && value_stage_q == VALUE_REQ);
-  assign l1_req_write_o = state_q == ST_WRITE_REQ;
+  assign l1_req_write_o = wr_can_issue;
   assign l1_req_addr_o = value_stream_owner ? value_stream_addr :
                          state_q == ST_WRITE_REQ ? {write_addr_q[20:3], 3'b000} :
                          {read_addr[20:3], 3'b000};
   assign l1_req_wdata_o = write_addr_q[2] ? {write_value_q, 32'd0} :
                                                    {32'd0, write_value_q};
-  assign l1_req_wstrb_o = state_q == ST_WRITE_REQ
+  assign l1_req_wstrb_o = wr_can_issue
       ? (write_addr_q[2] ? 8'hf0 : 8'h0f) : 8'd0;
   assign l1_rsp_ready_o = value_stream_owner ? (LANES==8 ? 1'b0 : value_stream_rsp_ready) :
                          (state_q == ST_READ_RSP && !cache_response_q) ||
-                          state_q == ST_WRITE_RSP ||
+                          (wr_in_write_phase && wr_addr_m_valid) ||
                           (value_prefetch_q && value_stage_q == VALUE_RSP);
-  assign write_intent_o = state_q == ST_WRITE_REQ;
+  assign write_intent_o = wr_can_issue;
   assign write_intent_addr_o = write_addr_q;
 
   always_comb begin
@@ -596,7 +633,7 @@ module npu_complex_online_softmax_pv #(
       old_rescale_q <= 1'b0; final_scale_q <= 1'b0; recip_q <= 0;
       math_result_q <= 0; magic_response_q <= 0;
       magic_check_pending_q <= 1'b0;
-      write_value_q <= 0; write_addr_q <= 0;
+      write_value_q <= 0; write_addr_q <= 0; wr_fault_q <= 1'b0;
       score_cache_valid_q <= 1'b0;
       cache_response_q <= 1'b0;
       score_cache_word_q <= 64'd0;
@@ -649,8 +686,9 @@ module npu_complex_online_softmax_pv #(
         old_rescale_q <= 1'b0; final_scale_q <= 1'b0;
         progress_q <= 0;
         weight_issue_q<=0;weight_retire_q<=0;
-        // FP32 V行的读取更长，现阶段保留可把V预取覆盖在标量EXP下的原路径。
-        weight_stream_q<=ENABLE_WEIGHT_STREAM && int16_mode_i && valid_length_i>=8'd2;
+        wr_fault_q <= 1'b0;
+        // INT16 与 FP32 V 均启用权重流与连续 chunk 预取，消除标量 EXP/SUM 串行气泡。
+        weight_stream_q <= ENABLE_WEIGHT_STREAM && valid_length_i >= 8'd2;
         read_kind_q <= stats_mode_i == 2 ? RD_MAGIC :
                        stats_mode_i == 1 ? RD_MAGIC : RD_SCORE;
         lane_num_valid_q <= 64'd0;
@@ -719,7 +757,73 @@ module npu_complex_online_softmax_pv #(
             value_prefetch_q<=1'b1;value_stage_q<=VALUE_REQ;value_index_q<=index_q;
           end
         end
-        if (state_q == ST_WRITE_REQ && request_fire) state_q <= ST_WRITE_RSP;
+        // 写回流水：连续发射 WR_MAX/WR_SUM/WR_MAGIC/WR_NUM[0..63]，并在 ST_WRITE_RSP 统一排空在途写响应。
+        if (state_q == ST_WRITE_REQ) begin
+          if (wr_fault_q) begin
+            state_q <= wr_addr_empty_after ? ST_DONE : ST_WRITE_RSP;
+          end else if (wr_issue_fire) begin
+            case (write_kind_q)
+              WR_MAX: begin
+                write_kind_q <= WR_SUM;
+                write_addr_q <= dst_base_q + 20'd12;
+                write_value_q <= running_sum_q;
+              end
+              WR_SUM: begin
+                write_kind_q <= WR_MAGIC;
+                write_addr_q <= dst_base_q;
+                write_value_q <= STATE_MAGIC;
+              end
+              WR_MAGIC: begin
+                write_kind_q <= WR_NUM;
+                lane_q <= 6'd0;
+                write_addr_q <= dst_base_q + 20'd16;
+                write_value_q <= lane_num_bank_valid_q[0] ? lane_num_bank_rdata[0] : 32'd0;
+              end
+              WR_NUM: begin
+                if (lane_q == 6'd63) begin
+                  state_q <= ST_WRITE_RSP;
+                end else begin
+                  lane_q <= lane_q + 1'b1;
+                  write_addr_q <= dst_base_q + 20'd16 + {12'd0, lane_q + 1'b1, 2'b00};
+                  write_value_q <= lane_num_bank_valid_q[lane_num_output_index_q]
+                      ? lane_num_bank_rdata[lane_num_output_index_q] : 32'd0;
+                end
+              end
+              default: state_q <= ST_WRITE_RSP;
+            endcase
+          end
+        end
+        if (wr_rsp_fire) begin
+          if (l1_rsp_status_i != 3'd0) begin
+            if (!wr_fault_q) begin
+              wr_fault_q <= 1'b1;
+              status_q <= l1_rsp_status_i == 3'd2 ? NPU_STATUS_BUS_DECERR :
+                          l1_rsp_status_i == 3'd3 ? NPU_STATUS_BUS_SLVERR : NPU_STATUS_ADDR_FAULT;
+              fault_addr_q <= {27'd0, wr_addr_m_data};
+            end
+          end else if (!wr_fault_q) begin
+            progress_q <= progress_q + 1'b1;
+          end
+        end
+        if (state_q == ST_WRITE_RSP) begin
+          if (write_kind_q == WR_FINAL_NUM) begin
+            if (wr_rsp_fire) begin
+              if (l1_rsp_status_i != 3'd0) state_q <= ST_DONE;
+              else if (lane_q == 6'd63) begin
+                status_q <= NPU_STATUS_SUCCESS;
+                state_q <= ST_DONE;
+              end else begin
+                lane_q <= lane_q + 1'b1;
+                read_kind_q <= RD_FINAL_NUM;
+                state_q <= ST_READ_REQ;
+              end
+            end
+          end else if (wr_addr_empty_after) begin
+            if (!wr_fault_q && !(wr_rsp_fire && l1_rsp_status_i != 3'd0))
+              status_q <= NPU_STATUS_SUCCESS;
+            state_q <= ST_DONE;
+          end
+        end
 
         if(value_stream_start && value_stream_ready)value_stage_q<=VALUE_RSP;
         if(value_stream_done)value_stage_q<=VALUE_DONE;
@@ -736,27 +840,11 @@ module npu_complex_online_softmax_pv #(
           end else value_stage_q <= VALUE_DONE;
         end
 
-        if (response_fire && !value_stream_owner && l1_rsp_status_i != 0) begin
+        if (response_fire && !value_stream_owner && !wr_in_write_phase && l1_rsp_status_i != 0) begin
           value_prefetch_q <= 1'b0;
           status_q <= l1_rsp_status_i == 3'd2 ? NPU_STATUS_BUS_DECERR :
                       l1_rsp_status_i == 3'd3 ? NPU_STATUS_BUS_SLVERR : NPU_STATUS_ADDR_FAULT;
           fault_addr_q <= {27'd0, l1_req_addr_o}; state_q <= ST_DONE;
-        end else if (response_fire && state_q == ST_WRITE_RSP) begin
-          progress_q <= progress_q + 1'b1;
-          case (write_kind_q)
-            WR_MAX: begin write_kind_q <= WR_SUM; write_addr_q <= dst_base_q + 20'd12; write_value_q <= running_sum_q; state_q <= ST_WRITE_REQ; end
-            WR_SUM: begin write_kind_q <= WR_MAGIC; write_addr_q <= dst_base_q; write_value_q <= STATE_MAGIC; state_q <= ST_WRITE_REQ; end
-            WR_MAGIC: begin write_kind_q <= WR_NUM; lane_q <= 0; write_addr_q <= dst_base_q + 20'd16; write_value_q <= lane_num_bank_valid_q[0] ? lane_num_bank_rdata[0] : 32'd0; state_q <= ST_WRITE_REQ; end
-            WR_NUM: begin
-              if (lane_q == 63) begin status_q <= NPU_STATUS_SUCCESS; state_q <= ST_DONE; end
-              else begin lane_q <= lane_q + 1'b1; write_addr_q <= dst_base_q + 20'd16 + {12'd0, lane_q + 1'b1, 2'b00}; write_value_q <= lane_num_bank_valid_q[lane_num_output_index_q] ? lane_num_bank_rdata[lane_num_output_index_q] : 32'd0; state_q <= ST_WRITE_REQ; end
-            end
-            WR_FINAL_NUM: begin
-              if (lane_q == 63) begin status_q <= NPU_STATUS_SUCCESS; state_q <= ST_DONE; end
-              else begin lane_q <= lane_q + 1'b1; read_kind_q <= RD_FINAL_NUM; state_q <= ST_READ_REQ; end
-            end
-            default: begin end
-          endcase
         end else if (read_response_event) begin
           if (cache_response_q) begin
             cache_response_q <= 1'b0;
@@ -1016,7 +1104,7 @@ module npu_complex_online_softmax_pv #(
         // An L1 fault can coincide with a scalar math response. Fault owns
         // the state transition; drain the accepted recipe before returning
         // completion so the next task cannot consume a stale math result.
-        if(response_fire && !value_stream_owner && l1_rsp_status_i != 0) begin
+        if(response_fire && !value_stream_owner && !wr_in_write_phase && l1_rsp_status_i != 0) begin
           value_prefetch_q <= 1'b0;
           state_q <= ST_MATH_DRAIN;
         end

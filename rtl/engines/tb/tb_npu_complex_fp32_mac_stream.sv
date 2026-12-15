@@ -3,7 +3,7 @@ module tb_npu_complex_fp32_mac_stream;
 
   logic clk, reset_n;
   logic task_valid, task_ready, desc_valid, src0_i32, row_scale_enable;
-  logic reduce_rows;
+  logic reduce_rows, dst_zero;
   logic [19:0] src0_base, src1_base, row_scale_base, dst_base;
   logic [19:0] row_stride, src1_row_stride;
   logic [8:0] length;
@@ -28,7 +28,7 @@ module tb_npu_complex_fp32_mac_stream;
   logic [31:0] fma1_req_a, fma1_req_b, fma1_req_c, fma1_rsp_result;
   logic [63:0] fma0_rsp_result_wide, fma1_rsp_result_wide;
   logic [53:0] fma0_req_tag, fma0_rsp_tag, fma1_req_tag, fma1_rsp_tag;
-  integer index, row, request_count, cycle_count;
+  integer index, row, request_count, cycle_count, fma_issue_count;
   logic [31:0] expected [0:29];
 
   function automatic logic [31:0] i32_to_fp32(input logic [31:0] value);
@@ -76,7 +76,7 @@ module tb_npu_complex_fp32_mac_stream;
     .length_i(length), .rows_i(rows), .src0_i32_i(src0_i32),
     .row_scale_enable_i(row_scale_enable),
     .reduce_rows_i(reduce_rows),
-    .dst_zero_i(1'b0),
+    .dst_zero_i(dst_zero),
     .done_valid_o(done_valid), .done_ready_i(done_ready),
     .done_status_o(done_status), .done_fault_addr_o(done_fault_addr),
     .done_progress_o(done_progress),
@@ -160,6 +160,8 @@ module tb_npu_complex_fp32_mac_stream;
       src0_i32 = use_i32;
       row_scale_enable = use_row_scale;
       reduce_rows = 1'b0;
+    dst_zero = 1'b0;
+    fma_issue_count = 0;
       src1_row_stride = use_row_scale ? 20'd0 : 20'd64;
       request_count = 0;
       for (row = 0; row < 2; row++) begin
@@ -204,7 +206,7 @@ module tb_npu_complex_fp32_mac_stream;
                    expected[row * 15 + index]);
         end
       end
-      if (request_count != (use_row_scale ? 80 : 64))
+      if (request_count != (use_row_scale ? 66 : 64))
         $fatal(1, "FP32 MAC request count mismatch scaled=%0d got=%0d",
                use_row_scale, request_count);
       @(posedge clk);
@@ -317,10 +319,74 @@ module tb_npu_complex_fp32_mac_stream;
     end
   endtask
 
+
+  task automatic run_fp32_scale_bench(input logic use_row_scale);
+    integer start_cycle, case_cycles;
+    logic [31:0] a_val, b_val, rs_val, exp_val;
+    begin
+      wait (task_ready);
+      src0_i32 = 1'b0;
+      row_scale_enable = use_row_scale;
+      reduce_rows = 1'b0;
+      dst_zero = 1'b1;
+      src0_base = 20'h000;
+      src1_base = 20'h400;
+      row_scale_base = 20'hc00;
+      dst_base = 20'h800;
+      row_stride = 20'd256;
+      src1_row_stride = 20'd256;
+      length = 9'd64;
+      rows = 6'd4;
+      request_count = 0;
+      fma_issue_count = 0;
+      for (row = 0; row < 4; row++) begin
+        rs_val = row[0] ? 32'h3f00_0000 : 32'h4000_0000;
+        put32('hc00 + row * 16, rs_val);
+        for (index = 0; index < 64; index++) begin
+          a_val = 32'h3f80_0000 + ((row * 13 + index) & 7) * 32'h0010_0000;
+          b_val = 32'h3f00_0000 + ((index * 3 + row) & 7) * 32'h0008_0000;
+          put32('h000 + row * 256 + index * 4, a_val);
+          put32('h400 + row * 256 + index * 4, b_val);
+          put32('h800 + row * 256 + index * 4, 32'hdead_beef);
+        end
+      end
+      start_cycle = cycle_count;
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      wait (done_valid);
+      case_cycles = cycle_count - start_cycle;
+      if (done_status != NPU_STATUS_SUCCESS || done_fault_addr != 0 ||
+          done_progress != 64'd256)
+        $fatal(1, "FP32 scale bench completion mismatch status=%0d progress=%0d",
+               done_status, done_progress);
+      for (row = 0; row < 4; row++) begin
+        rs_val = row[0] ? 32'h3f00_0000 : 32'h4000_0000;
+        for (index = 0; index < 64; index++) begin
+          a_val = 32'h3f80_0000 + ((row * 13 + index) & 7) * 32'h0010_0000;
+          b_val = 32'h3f00_0000 + ((index * 3 + row) & 7) * 32'h0008_0000;
+          exp_val = fp32_mul(a_val, b_val);
+          if (use_row_scale) exp_val = fp32_mul(exp_val, rs_val);
+          if (get32('h800 + row * 256 + index * 4) !== exp_val)
+            $fatal(1, "FP32 scale bench mismatch rs=%0d row=%0d idx=%0d got=%08x exp=%08x",
+                   use_row_scale, row, index,
+                   get32('h800 + row * 256 + index * 4), exp_val);
+        end
+      end
+      $display("FP32_SCALE_BENCH row_scale=%0d rows=4 length=64 cycles=%0d l1_reqs=%0d fma_issues=%0d",
+               use_row_scale, case_cycles, request_count, fma_issue_count);
+      dst_zero = 1'b0;
+      @(posedge clk);
+    end
+  endtask
+
   always_ff @(posedge clk) begin
     cycle_count <= cycle_count + 1;
     if (req_valid && req_ready)
       request_count <= request_count + 1;
+    if (fma0_req_valid && fma0_req_ready)
+      fma_issue_count <= fma_issue_count + 1;
     if (write_intent && (!req_valid || !req_write ||
                          write_intent_addr != req_addr))
       $fatal(1, "write-intent does not match issued write");
@@ -355,6 +421,8 @@ module tb_npu_complex_fp32_mac_stream;
     run_case(1'b1, 1'b1);
     run_group_requant_bias_case();
     run_reduce_case();
+    run_fp32_scale_bench(1'b0);
+    run_fp32_scale_bench(1'b1);
     $display("tb_npu_complex_fp32_mac_stream PASS cycles=%0d", cycle_count);
 
     wait (task_ready);

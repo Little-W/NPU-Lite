@@ -130,8 +130,9 @@ module npu_complex_dynamic_a8_stream (
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
   logic error_q;
-  logic [1:0] state_index_q, math_step_q;
-  logic [2:0] meta_index_q;
+  // 状态头读取与元数据写回流水计数器，消除逐拍停等 L1 往返气泡。
+  logic [1:0] state_index_q, state_rsp_q, math_step_q;
+  logic [2:0] meta_index_q, meta_rsp_q;
 
   logic [12:0] pass1_issue_q, pass1_receive_q;
   logic [12:0] pass2_issue_q, pass2_read_rsp_q;
@@ -522,10 +523,11 @@ module npu_complex_dynamic_a8_stream (
     out_m_ready = 1'b0;
     case (state_q)
       ST_STATE_REQ: begin
-        l1_req_valid_comb = 1'b1;
-        l1_req_addr_comb = state_base_q + {15'd0, state_index_q, 3'b000};
+        // 连续发射 3 拍状态头读请求并并行回收响应，异常时停止新发并排空在途读。
+        l1_req_valid_comb = !error_q && state_index_q < 2'd3;
+        l1_req_addr_comb = state_base_q + {16'd0, state_index_q, 3'b000};
+        l1_rsp_ready_comb = 1'b1;
       end
-      ST_STATE_RSP: l1_rsp_ready_comb = 1'b1;
       ST_CLEAR_READY_REQ: begin
         l1_req_valid_comb = 1'b1;
         l1_req_write_comb = 1'b1;
@@ -561,29 +563,32 @@ module npu_complex_dynamic_a8_stream (
         tag_m_ready = l1_rsp_valid_i && l1_rsp_ready_comb;
       end
       ST_META_REQ: begin
-        l1_req_valid_comb = 1'b1;
+        // 前 6 拍元数据写回连续发射，待 6 拍响应全部无错完成后再发布第 7 拍 A8_READY。
+        l1_req_valid_comb = !error_q &&
+            (meta_index_q < 3'd6 ||
+             (meta_index_q == 3'd6 && meta_rsp_q == 3'd6));
         l1_req_write_comb = 1'b1;
         l1_req_wstrb_comb = 8'hff;
+        l1_rsp_ready_comb = 1'b1;
         case (meta_index_q)
           3'd0: begin
-            l1_req_addr_comb = state_base_q + 20'd16;
+            l1_req_addr_comb = state_base_q + 21'd16;
             l1_req_wdata_comb = {clipping_q, scale_q};
           end
           3'd1: begin
-            l1_req_addr_comb = state_base_q + 20'd24;
+            l1_req_addr_comb = state_base_q + 21'd24;
             l1_req_wdata_comb = {8'd0, 8'd0, 8'd0, exponent_q, multiplier_q};
           end
-          3'd2: l1_req_addr_comb = state_base_q + 20'd32;
-          3'd3: l1_req_addr_comb = state_base_q + 20'd40;
-          3'd4: l1_req_addr_comb = state_base_q + 20'd48;
-          3'd5: l1_req_addr_comb = state_base_q + 20'd56;
+          3'd2: l1_req_addr_comb = state_base_q + 21'd32;
+          3'd3: l1_req_addr_comb = state_base_q + 21'd40;
+          3'd4: l1_req_addr_comb = state_base_q + 21'd48;
+          3'd5: l1_req_addr_comb = state_base_q + 21'd56;
           default: begin
-            l1_req_addr_comb = state_base_q + 20'd8;
+            l1_req_addr_comb = state_base_q + 21'd8;
             l1_req_wdata_comb = {total_tiles_q, flags_q | 32'd1};
           end
         endcase
       end
-      ST_META_RSP: l1_rsp_ready_comb = 1'b1;
       default: begin end
     endcase
   end
@@ -619,7 +624,7 @@ module npu_complex_dynamic_a8_stream (
       code_exponent_q <= 8'd0;
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
       error_q <= 1'b0;
-      state_index_q <= 0; math_step_q <= 0; meta_index_q <= 0;
+      state_index_q <= 0; state_rsp_q <= 0; math_step_q <= 0; meta_index_q <= 0; meta_rsp_q <= 0;
       pass1_issue_q <= 0; pass1_receive_q <= 0;
       pass2_issue_q <= 0; pass2_read_rsp_q <= 0;
       pass2_fma_issue_q <= 0; pass2_fma_rsp_q <= 0;
@@ -658,7 +663,7 @@ module npu_complex_dynamic_a8_stream (
         int8_absmax_data_valid_q <= 1'b0;
         code_multiplier_q <= 0;
         code_exponent_q <= 0;
-        state_index_q <= 0; math_step_q <= 0; meta_index_q <= 0;
+        state_index_q <= 0; state_rsp_q <= 0; math_step_q <= 0; meta_index_q <= 0; meta_rsp_q <= 0;
         pass1_issue_q <= 0; pass1_receive_q <= 0;
         pass2_issue_q <= 0; pass2_read_rsp_q <= 0;
         pass2_fma_issue_q <= 0; pass2_fma_rsp_q <= 0;
@@ -748,52 +753,68 @@ module npu_complex_dynamic_a8_stream (
         end
         case (state_q)
         ST_IDLE: begin end
-        ST_STATE_REQ: if (l1_request_fire) state_q <= ST_STATE_RSP;
-        ST_STATE_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            fault_addr_q <= {28'd0, state_base_q +
-                {15'd0, state_index_q, 3'b000}};
-            state_q <= ST_DONE;
-          end else begin
-            case (state_index_q)
-              2'd0: begin
-                if (l1_rsp_rdata_i[31:0] != M4TS_MAGIC ||
-                    l1_rsp_rdata_i[63:32] != M4TS_VERSION) begin
-                  status_q <= NPU_STATUS_BAD_DESC;
-                  state_q <= ST_DONE;
-                end else begin
-                  state_index_q <= 2'd1;
-                  state_q <= ST_STATE_REQ;
-                end
+        ST_STATE_REQ: begin
+          logic [1:0] next_state_issue;
+          logic [1:0] next_state_rsp;
+          logic       state_err_now;
+          next_state_issue = state_index_q + {1'b0, l1_request_fire};
+          next_state_rsp = state_rsp_q + {1'b0, l1_response_fire};
+          state_err_now = 1'b0;
+          if (l1_request_fire)
+            state_index_q <= next_state_issue;
+          if (l1_response_fire) begin
+            state_rsp_q <= next_state_rsp;
+            if (l1_rsp_status_i != 3'd0) begin
+              if (!error_q) begin
+                error_q <= 1'b1;
+                status_q <= memory_status_to_task(l1_rsp_status_i);
+                fault_addr_q <= {27'd0, state_base_q +
+                    {16'd0, state_rsp_q, 3'b000}};
               end
-              2'd1: begin
-                if (l1_rsp_rdata_i[31:0] != 0 ||
-                    l1_rsp_rdata_i[63:32] == 0) begin
-                  status_q <= NPU_STATUS_BAD_DESC;
-                  state_q <= ST_DONE;
-                end else begin
-                  flags_q <= l1_rsp_rdata_i[31:0];
-                  total_tiles_q <= l1_rsp_rdata_i[63:32];
-                  state_index_q <= 2'd2;
-                  state_q <= ST_STATE_REQ;
+              state_err_now = 1'b1;
+            end else if (!error_q) begin
+              case (state_rsp_q)
+                2'd0: begin
+                  if (l1_rsp_rdata_i[31:0] != M4TS_MAGIC ||
+                      l1_rsp_rdata_i[63:32] != M4TS_VERSION) begin
+                    error_q <= 1'b1;
+                    status_q <= NPU_STATUS_BAD_DESC;
+                    state_err_now = 1'b1;
+                  end
                 end
-              end
-              default: begin
-                if (!fp32_positive_nonzero(l1_rsp_rdata_i[63:32]) ||
-                    l1_rsp_rdata_i[63:32] > 32'h3f80_0000 ||
-                    (source_int8_q &&
-                     !fp32_positive_nonzero(l1_rsp_rdata_i[31:0]))) begin
-                  status_q <= NPU_STATUS_BAD_DESC;
-                  state_q <= ST_DONE;
-                end else begin
-                  source_scale_q <= l1_rsp_rdata_i[31:0];
-                  clipping_q <= l1_rsp_rdata_i[63:32];
-                  state_q <= ST_CLEAR_READY_REQ;
+                2'd1: begin
+                  if (l1_rsp_rdata_i[31:0] != 32'd0 ||
+                      l1_rsp_rdata_i[63:32] == 32'd0) begin
+                    error_q <= 1'b1;
+                    status_q <= NPU_STATUS_BAD_DESC;
+                    state_err_now = 1'b1;
+                  end else begin
+                    flags_q <= l1_rsp_rdata_i[31:0];
+                    total_tiles_q <= l1_rsp_rdata_i[63:32];
+                  end
                 end
-              end
-            endcase
+                default: begin
+                  if (!fp32_positive_nonzero(l1_rsp_rdata_i[63:32]) ||
+                      l1_rsp_rdata_i[63:32] > 32'h3f80_0000 ||
+                      (source_int8_q &&
+                       !fp32_positive_nonzero(l1_rsp_rdata_i[31:0]))) begin
+                    error_q <= 1'b1;
+                    status_q <= NPU_STATUS_BAD_DESC;
+                    state_err_now = 1'b1;
+                  end else begin
+                    source_scale_q <= l1_rsp_rdata_i[31:0];
+                    clipping_q <= l1_rsp_rdata_i[63:32];
+                  end
+                end
+              endcase
+            end
           end
+          if ((error_q || state_err_now) &&
+              next_state_rsp == next_state_issue)
+            state_q <= ST_DONE;
+          else if (!(error_q || state_err_now) &&
+                   next_state_rsp == 2'd3)
+            state_q <= ST_CLEAR_READY_REQ;
         end
         ST_CLEAR_READY_REQ: if (l1_request_fire) state_q <= ST_CLEAR_READY_RSP;
         ST_CLEAR_READY_RSP: if (l1_response_fire) begin
@@ -991,29 +1012,44 @@ module npu_complex_dynamic_a8_stream (
               pack_pairs_q == 0) begin
             progress_q <= {51'd0, length_q};
             meta_index_q <= 3'd0;
+            meta_rsp_q <= 3'd0;
             state_q <= ST_META_REQ;
           end
         end
-        ST_META_REQ: if (l1_request_fire) state_q <= ST_META_RSP;
-        ST_META_RSP: if (l1_response_fire) begin
-          if (l1_rsp_status_i != 0) begin
-            status_q <= memory_status_to_task(l1_rsp_status_i);
-            case (meta_index_q)
-              3'd0: fault_addr_q <= {28'd0, state_base_q + 20'd16};
-              3'd1: fault_addr_q <= {28'd0, state_base_q + 20'd24};
-              3'd2: fault_addr_q <= {28'd0, state_base_q + 20'd32};
-              3'd3: fault_addr_q <= {28'd0, state_base_q + 20'd40};
-              3'd4: fault_addr_q <= {28'd0, state_base_q + 20'd48};
-              3'd5: fault_addr_q <= {28'd0, state_base_q + 20'd56};
-              default: fault_addr_q <= {28'd0, state_base_q + 20'd8};
-            endcase
-            state_q <= ST_DONE;
-          end else if (meta_index_q == 3'd6) begin
-            state_q <= ST_DONE;
-          end else begin
-            meta_index_q <= meta_index_q + 1'b1;
-            state_q <= ST_META_REQ;
+        ST_META_REQ: begin
+          logic [2:0] next_meta_issue;
+          logic [2:0] next_meta_rsp;
+          logic       meta_err_now;
+          next_meta_issue = meta_index_q + {2'd0, l1_request_fire};
+          next_meta_rsp = meta_rsp_q + {2'd0, l1_response_fire};
+          meta_err_now = 1'b0;
+          if (l1_request_fire)
+            meta_index_q <= next_meta_issue;
+          if (l1_response_fire) begin
+            meta_rsp_q <= next_meta_rsp;
+            if (l1_rsp_status_i != 3'd0) begin
+              if (!error_q) begin
+                error_q <= 1'b1;
+                status_q <= memory_status_to_task(l1_rsp_status_i);
+                case (meta_rsp_q)
+                  3'd0: fault_addr_q <= {27'd0, state_base_q + 21'd16};
+                  3'd1: fault_addr_q <= {27'd0, state_base_q + 21'd24};
+                  3'd2: fault_addr_q <= {27'd0, state_base_q + 21'd32};
+                  3'd3: fault_addr_q <= {27'd0, state_base_q + 21'd40};
+                  3'd4: fault_addr_q <= {27'd0, state_base_q + 21'd48};
+                  3'd5: fault_addr_q <= {27'd0, state_base_q + 21'd56};
+                  default: fault_addr_q <= {27'd0, state_base_q + 21'd8};
+                endcase
+              end
+              meta_err_now = 1'b1;
+            end
           end
+          if ((error_q || meta_err_now) &&
+              next_meta_rsp == next_meta_issue)
+            state_q <= ST_DONE;
+          else if (!(error_q || meta_err_now) &&
+                   next_meta_rsp == 3'd7)
+            state_q <= ST_DONE;
         end
         ST_DONE: if (done_ready_i) state_q <= ST_IDLE;
         default: state_q <= ST_IDLE;
