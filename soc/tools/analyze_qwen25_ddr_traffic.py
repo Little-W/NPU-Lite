@@ -174,10 +174,13 @@ def _last_key_values(text: str, marker: str) -> dict[str, int | float]:
 
 
 def _progress_rows(text: str) -> list[dict[str, int | float]]:
-    marker = "VERILATOR_SOC_QWEN25_CHAT_PROGRESS"
+    markers = (
+        "VERILATOR_SOC_QWEN25_CHAT_PROGRESS",
+        "VERILATOR_SOC_QWEN25_FULL_PROGRESS",
+    )
     rows: list[dict[str, int | float]] = []
     for line in text.splitlines():
-        if marker not in line:
+        if not any(marker in line for marker in markers):
             continue
         row: dict[str, int | float] = {}
         for key, value in re.findall(
@@ -209,13 +212,31 @@ def _progress_interval_diagnostics(text: str) -> dict[str, Any] | None:
     if cycles <= 0:
         return None
     mif_active = delta("mif_active")
-    read_beats = delta("mif_r_beats")
+    # Prefer the external AXI handshakes, which count the exact data beats
+    # seen by the simulated DDR port. Keep the older MIF read counter as a
+    # fallback for historical logs that did not expose AXI beat totals.
+    npu_read_beats = (
+        delta("axi_read_beats") if "axi_read_beats" in after
+        else delta("mif_r_beats")
+    )
+    npu_write_beats = delta("axi_write_beats")
+    if "soc_ddr_read_beats" in after:
+        read_beats = delta("soc_ddr_read_beats")
+        write_beats = delta("soc_ddr_write_beats")
+        overlap_cycles = delta("soc_ddr_read_write_overlap_cycles")
+        traffic_scope = "soc_ddr_controller"
+    else:
+        read_beats = npu_read_beats
+        write_beats = npu_write_beats
+        overlap_cycles = delta("axi_read_write_overlap_cycles")
+        traffic_scope = "npu_axi_fallback"
     pe_available = delta("matrix_available_pe_slots")
     pe_active = delta("matrix_active_pe_slots")
     no_request_engine_mask = {
         mask: delta(f"mif_no_req_mask{mask}") for mask in range(8)
     }
     return {
+        "traffic_scope": traffic_scope,
         "from_sim_cycles": int(before["sim_cycles"]),
         "to_sim_cycles": int(after["sim_cycles"]),
         "interval_cycles": cycles,
@@ -235,10 +256,33 @@ def _progress_interval_diagnostics(text: str) -> dict[str, Any] | None:
         "mif_no_request_idle_fraction": delta("mif_no_request_idle") / cycles,
         "ddr_read_beats": read_beats,
         "ddr_read_bytes": read_beats * 8,
+        "ddr_write_beats": write_beats,
+        "ddr_write_bytes": write_beats * 8,
+        "ddr_read_write_overlap_cycles": overlap_cycles,
         "ddr_read_bus_fraction_of_peak": read_beats / cycles,
-        "ddr_read_fraction_while_mif_active": (
-            read_beats / mif_active if mif_active > 0 else None
+        "ddr_write_bus_fraction_of_peak": write_beats / cycles,
+        "ddr_full_duplex_fraction_of_peak": (
+            (read_beats + write_beats) / (2 * cycles)
         ),
+        "ddr_read_write_overlap_fraction": overlap_cycles / cycles,
+        "ddr_read_fraction_while_mif_active": (
+            npu_read_beats / mif_active if mif_active > 0 else None
+        ),
+        "ddr_write_fraction_while_mif_active": (
+            npu_write_beats / mif_active if mif_active > 0 else None
+        ),
+        "ddr_full_duplex_fraction_while_mif_active": (
+            (npu_read_beats + npu_write_beats) / (2 * mif_active)
+            if mif_active > 0 else None
+        ),
+        "ddr_read_write_overlap_fraction_while_mif_active": (
+            delta("axi_read_write_overlap_cycles") / mif_active
+            if mif_active > 0 else None
+        ),
+        "npu_axi_read_beats": npu_read_beats,
+        "npu_axi_write_beats": npu_write_beats,
+        "npu_axi_read_bytes": npu_read_beats * 8,
+        "npu_axi_write_bytes": npu_write_beats * 8,
         "dma_active_cycles": delta("dma_active"),
         "matrix_active_cycles": delta("matrix_active"),
         "complex_active_cycles": delta("complex_active"),
@@ -267,19 +311,46 @@ def audit_log(path: Path) -> dict[str, Any]:
     cycles = int(phase.get("program_cycles", 0))
     read_bytes = int(phase.get("ddr_read_bytes", passed.get("ddr_read_bytes", 0)))
     write_bytes = int(phase.get("ddr_write_bytes", passed.get("ddr_write_bytes", 0)))
+    soc_read_bytes = int(passed.get("soc_ddr_read_bytes", read_bytes))
+    soc_write_bytes = int(passed.get("soc_ddr_write_bytes", write_bytes))
     mif_active = int(passed.get("mif_active", 0))
     width_bytes = 8
     return {
         "program_cycles": cycles,
         "ddr_read_bytes": read_bytes,
         "ddr_write_bytes": write_bytes,
+        "soc_ddr_read_bytes": soc_read_bytes,
+        "soc_ddr_write_bytes": soc_write_bytes,
+        "ddr_traffic_scope": (
+            "soc_ddr_controller" if "soc_ddr_read_bytes" in passed
+            else "npu_axi_fallback"
+        ),
         "mif_active_cycles": mif_active,
         "mif_inter_request_idle_cycles": int(passed.get("mif_inter_request_idle", 0)),
         "whole_token_read_utilization": (
-            read_bytes / (cycles * width_bytes) if cycles else None
+            soc_read_bytes / (cycles * width_bytes) if cycles else None
+        ),
+        "whole_token_write_utilization": (
+            soc_write_bytes / (cycles * width_bytes) if cycles else None
+        ),
+        "whole_token_full_duplex_utilization": (
+            (soc_read_bytes + soc_write_bytes) / (cycles * width_bytes * 2)
+            if cycles else None
+        ),
+        "whole_token_read_write_overlap_fraction": (
+            int(passed["soc_ddr_read_write_overlap_cycles"]) / cycles
+            if cycles and "soc_ddr_read_write_overlap_cycles" in passed
+            else None
         ),
         "active_window_read_utilization": (
             read_bytes / (mif_active * width_bytes) if mif_active else None
+        ),
+        "active_window_write_utilization": (
+            write_bytes / (mif_active * width_bytes) if mif_active else None
+        ),
+        "active_window_full_duplex_utilization": (
+            (read_bytes + write_bytes) / (mif_active * width_bytes * 2)
+            if mif_active else None
         ),
         "token_per_second_at_100mhz": 100_000_000 / cycles if cycles else None,
         "latest_progress_interval": _progress_interval_diagnostics(text),

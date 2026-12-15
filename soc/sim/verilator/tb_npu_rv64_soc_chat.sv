@@ -53,6 +53,10 @@ module tb_npu_rv64_soc_chat #(
     output logic [63:0] npu_axi_read_beat_count_o,
     output logic [63:0] npu_axi_write_request_count_o,
     output logic [63:0] npu_axi_write_beat_count_o,
+    output logic [63:0] npu_axi_read_write_overlap_cycle_count_o,
+    output logic [63:0] soc_ddr_read_beat_count_o,
+    output logic [63:0] soc_ddr_write_beat_count_o,
+    output logic [63:0] soc_ddr_read_write_overlap_cycle_count_o,
     output logic [63:0] npu_mif_ar_accept_count_o,
     output logic [63:0] npu_mif_r_beat_count_o,
     output logic [63:0] npu_mif_ar_stall_cycle_count_o,
@@ -113,6 +117,7 @@ module tb_npu_rv64_soc_chat #(
     output logic [63:0] cpu_instret_o,
     output logic [63:0] cpu_if_pc_o,
     output logic [63:0] cpu_mcause_o,
+    output logic        cpu_clint_trap_assert_o,
     output logic        npu_irq_signal_o,
     output logic        plic_irq_valid_o,
     output logic [2:0]  npu_irq_mask_o,
@@ -143,8 +148,13 @@ module tb_npu_rv64_soc_chat #(
     output logic [6:0]  npu_group_requant_state_o,
     output logic [1:0]  npu_group_requant_phase_o,
     output logic        npu_dma_active_o,
+    output logic [4:0]  npu_dma_ctrl_state_o,
+    output logic [7:0]  npu_dma_ctrl_opcode_o,
+    output logic [7:0]  npu_dma_src_space_o,
+    output logic [7:0]  npu_dma_dst_space_o,
     output logic        npu_matrix_active_o,
     output logic        npu_complex_active_o,
+    output logic [63:0] npu_matrix_complex_overlap_cycle_count_o,
     output logic [7:0]  npu_complex_opcode_o
 );
 `ifdef NPU_MATRIX_PE_TELEMETRY
@@ -182,8 +192,8 @@ module tb_npu_rv64_soc_chat #(
 `endif
 
     npu_rv64_soc_top #(
+        .NPU_COMPLEX_ONLINE_LANES(NPU_COMPLEX_ONLINE_LANES),
     .NPU_MATRIX_PHYSICAL_PE_COUNT(NPU_MATRIX_PHYSICAL_PE_COUNT),
-    .NPU_COMPLEX_ONLINE_LANES(NPU_COMPLEX_ONLINE_LANES),
         .NPU_AXI_DATA_WIDTH(NPU_AXI_DATA_WIDTH),.SYSTEM_AXI_DATA_WIDTH(SYSTEM_AXI_DATA_WIDTH),
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),
@@ -239,7 +249,6 @@ module tb_npu_rv64_soc_chat #(
     initial begin
         $display("SOC_DDR_MODEL enabled=1 timing=1 banks=8 row_bytes=8192 t_rcd=6 t_cl=6 t_rp=6 t_ccd=1");
     end
-
 `ifdef NPU_SOC_COMPLEX_TRACE
     `include "npu_complex_l1_trace.svh"
 `endif
@@ -375,6 +384,7 @@ module tb_npu_rv64_soc_chat #(
     assign npu_axi_read_issued_o = 4'd0;
 `endif
     assign cpu_mcause_o = u_dut.u_soc.u_core.u_csr.mcause;
+    assign cpu_clint_trap_assert_o = u_dut.u_soc.u_clint.int_assert_o;
     assign npu_irq_signal_o = u_dut.npu_irq_o;
     assign plic_irq_valid_o = u_dut.u_soc.clint_ext_int_req;
     assign npu_irq_mask_o = u_dut.u_npu.u_lsc.irq_mask_q;
@@ -418,9 +428,18 @@ module tb_npu_rv64_soc_chat #(
         u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.u_group_requant_controller.control_q.state_q;
     assign npu_group_requant_phase_o =
         u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.u_group_requant_controller.desc_phase;
-    assign npu_complex_active_o = complex_active_q;
+    assign npu_complex_active_o = complex_active_q ||
+        (u_dut.u_npu.complex_task_valid && u_dut.u_npu.complex_task_ready);
     assign npu_dma_active_o = dma_active_q ||
         (u_dut.u_npu.dma_task_valid && u_dut.u_npu.dma_task_ready);
+    assign npu_dma_ctrl_state_o = u_dut.u_npu.u_engine_cluster.u_dma_engine.native_active ?
+        (5'd31) : u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_state;
+    assign npu_dma_ctrl_opcode_o = u_dut.u_npu.u_engine_cluster.u_dma_engine.native_active ?
+        (u_dut.u_npu.u_engine_cluster.u_dma_engine.opcode_q) : u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_opcode;
+    assign npu_dma_src_space_o = u_dut.u_npu.u_engine_cluster.u_dma_engine.native_active ?
+        (u_dut.u_npu.u_engine_cluster.u_dma_engine.src_l1_q ? 8'd0 : 8'd1) : u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_src_space;
+    assign npu_dma_dst_space_o = u_dut.u_npu.u_engine_cluster.u_dma_engine.native_active ?
+        (u_dut.u_npu.u_engine_cluster.u_dma_engine.dst_l1_q ? 8'd0 : 8'd1) : u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_dst_space;
     assign npu_matrix_active_o = matrix_active_q ||
         (u_dut.u_npu.matrix_task_valid && u_dut.u_npu.matrix_task_ready);
     assign npu_complex_opcode_o =
@@ -438,6 +457,7 @@ module tb_npu_rv64_soc_chat #(
             npu_dma_active_cycle_count_o <= 64'd0;
             npu_matrix_active_cycle_count_o <= 64'd0;
             npu_complex_active_cycle_count_o <= 64'd0;
+            npu_matrix_complex_overlap_cycle_count_o <= 64'd0;
             npu_complex_requant_cycle_count_o <= 64'd0;
             npu_complex_fp32_requant_cycle_count_o <= 64'd0;
             npu_complex_norm_cycle_count_o <= 64'd0;
@@ -450,6 +470,10 @@ module tb_npu_rv64_soc_chat #(
             npu_axi_read_beat_count_o <= 64'd0;
             npu_axi_write_request_count_o <= 64'd0;
             npu_axi_write_beat_count_o <= 64'd0;
+            npu_axi_read_write_overlap_cycle_count_o <= 64'd0;
+            soc_ddr_read_beat_count_o <= 64'd0;
+            soc_ddr_write_beat_count_o <= 64'd0;
+            soc_ddr_read_write_overlap_cycle_count_o <= 64'd0;
             npu_matrix_pe_issue_count_o <= 64'd0;
             npu_matrix_compute_window_cycle_count_o <= 64'd0;
             npu_matrix_active_step_cycle_count_o <= 64'd0;
@@ -464,6 +488,41 @@ module tb_npu_rv64_soc_chat #(
             matrix_active_q <= 1'b0;
             complex_active_q <= 1'b0;
         end else begin
+            if (u_dut.u_npu.mif_error_valid) begin
+                $display("SOC_NPU_MIF_FAULT status=%0d addr=%012x req_valid=%0d req_addr=%012x base=%012x limit=%012x program=%0d/%012x control=%0d/%012x descriptor=%0d/%012x dma=%0d/%012x dma_state=%0d dma_opcode=%0d src_space=%0d dst_space=%0d",
+                         u_dut.u_npu.mif_error_status,
+                         u_dut.u_npu.mif_error_addr,
+                         u_dut.u_npu.u_memory_path.u_mif_system_path.master_req_valid,
+                         u_dut.u_npu.u_memory_path.u_mif_system_path.master_req_addr,
+                         u_dut.u_npu.m_axi_addr_base,
+                         u_dut.u_npu.m_axi_addr_limit,
+                         u_dut.u_npu.program_mem_req_valid,
+                         u_dut.u_npu.program_mem_req_addr,
+                         u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.control_req_valid,
+                         u_dut.u_npu.u_memory_path.u_mif_system_path.u_request_arbiter.control_req_addr,
+                         u_dut.u_npu.descriptor_mem_req_valid,
+                         u_dut.u_npu.descriptor_mem_req_addr,
+                         u_dut.u_npu.dma_mem_req_valid,
+                         u_dut.u_npu.dma_mem_req_addr,
+                         u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_state,
+                         u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_opcode,
+                         u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_src_space,
+                         u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_dst_space);
+                if (u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_opcode == 8'd40) begin
+                    $display("SOC_NPU_GATHER_DIAG src_base=%012x index_base=%012x index_addr=%06x index_data=%016x block_index=%0d block_bytes=%0d gather_multiplicand=%012x gather_multiplier=%04x gather_accum=%012x current_src=%012x dst_base=%06x",
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.u_datapath.src_base,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.u_datapath.index_base,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_gather_index_addr,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_gather_index_data,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.u_datapath.gather_block_index_q,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.u_datapath.segment_bytes,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.u_datapath.gather_mul_multiplicand_q,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.u_datapath.gather_mul_multiplier_q,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.u_datapath.gather_mul_accum_q,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.dp_current_src_addr,
+                             u_dut.u_npu.u_engine_cluster.u_dma_engine.u_legacy.u_datapath.dst_base[20:0]);
+                end
+            end
 `ifdef NPU_SOC_QWEN25_MQR4_SMOKE
             if (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.u_matrix_engine.
                     u_group_requant_controller.control_q.state_q == 0)
@@ -577,6 +636,9 @@ module tb_npu_rv64_soc_chat #(
                             npu_complex_other_cycle_count_o + 1'b1;
                 endcase
             end
+            if (npu_matrix_active_o && npu_complex_active_o)
+                npu_matrix_complex_overlap_cycle_count_o <=
+                    npu_matrix_complex_overlap_cycle_count_o + 1'b1;
             if (dma_active_q || matrix_active_q || complex_active_q ||
                 (u_dut.u_npu.dma_task_valid && u_dut.u_npu.dma_task_ready) ||
                 (u_dut.u_npu.matrix_task_valid && u_dut.u_npu.matrix_task_ready) ||
@@ -621,6 +683,32 @@ module tb_npu_rv64_soc_chat #(
             if (u_dut.dma_wvalid && u_dut.dma_wready)
                 npu_axi_write_beat_count_o <=
                     npu_axi_write_beat_count_o + 1'b1;
+            if (u_dut.dma_rvalid && u_dut.dma_rready &&
+                u_dut.dma_wvalid && u_dut.dma_wready)
+                npu_axi_read_write_overlap_cycle_count_o <=
+                    npu_axi_read_write_overlap_cycle_count_o + 1'b1;
+            if (u_dut.u_memory_fabric.gen_ddr_sim_target.
+                    u_ddr_sim_axi_controller.S_AXI_RVALID &&
+                u_dut.u_memory_fabric.gen_ddr_sim_target.
+                    u_ddr_sim_axi_controller.S_AXI_RREADY)
+                soc_ddr_read_beat_count_o <=
+                    soc_ddr_read_beat_count_o + 1'b1;
+            if (u_dut.u_memory_fabric.gen_ddr_sim_target.
+                    u_ddr_sim_axi_controller.S_AXI_WVALID &&
+                u_dut.u_memory_fabric.gen_ddr_sim_target.
+                    u_ddr_sim_axi_controller.S_AXI_WREADY)
+                soc_ddr_write_beat_count_o <=
+                    soc_ddr_write_beat_count_o + 1'b1;
+            if (u_dut.u_memory_fabric.gen_ddr_sim_target.
+                    u_ddr_sim_axi_controller.S_AXI_RVALID &&
+                u_dut.u_memory_fabric.gen_ddr_sim_target.
+                    u_ddr_sim_axi_controller.S_AXI_RREADY &&
+                u_dut.u_memory_fabric.gen_ddr_sim_target.
+                    u_ddr_sim_axi_controller.S_AXI_WVALID &&
+                u_dut.u_memory_fabric.gen_ddr_sim_target.
+                    u_ddr_sim_axi_controller.S_AXI_WREADY)
+                soc_ddr_read_write_overlap_cycle_count_o <=
+                    soc_ddr_read_write_overlap_cycle_count_o + 1'b1;
             if (u_dut.u_npu.u_engine_cluster.u_matrix_vector_engine.matrix_pe_issue)
                 npu_matrix_pe_issue_count_o <=
                     npu_matrix_pe_issue_count_o + 1'b1;

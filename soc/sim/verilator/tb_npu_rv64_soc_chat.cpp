@@ -63,6 +63,8 @@ constexpr std::uint64_t kUartBaud = 12500000ULL;
 constexpr std::uint64_t kUartBitCycles = npu_soc_sim::clock_hz / kUartBaud;
 static_assert(kUartBitCycles >= 2 && npu_soc_sim::clock_hz % kUartBaud == 0,
               "UART simulation baud must divide the configured SoC clock");
+constexpr std::array<unsigned int, 6> kDmaSpaceTelemetryOpcodes = {
+    0x20U, 0x23U, 0x24U, 0x25U, 0x28U, 0x29U};
 const std::uint8_t *package_data;
 std::size_t package_bytes;
 std::uint64_t ddr_reads;
@@ -582,12 +584,17 @@ struct ProfileCounters {
     std::uint64_t dma_active = 0;
     std::uint64_t matrix_active = 0;
     std::uint64_t complex_active = 0;
+    std::uint64_t matrix_complex_overlap_cycles = 0;
     std::uint64_t any_active = 0;
     std::uint64_t session_active = 0;
     std::uint64_t axi_read_requests = 0;
     std::uint64_t axi_read_beats = 0;
     std::uint64_t axi_write_requests = 0;
     std::uint64_t axi_write_beats = 0;
+    std::uint64_t axi_read_write_overlap_cycles = 0;
+    std::uint64_t soc_ddr_read_beats = 0;
+    std::uint64_t soc_ddr_write_beats = 0;
+    std::uint64_t soc_ddr_read_write_overlap_cycles = 0;
     std::uint64_t mif_ar_accepts = 0;
     std::uint64_t mif_r_beats = 0;
     std::uint64_t mif_ar_stalls = 0;
@@ -805,8 +812,17 @@ int main(int argc, char **argv)
     std::array<std::uint64_t, 256> complex_opcode_cycles{};
     std::uint64_t npu_irq_high_cycles = 0;
     std::uint64_t plic_irq_high_cycles = 0;
-    std::uint64_t external_trap_cycles = 0;
+    std::uint64_t external_irq_trap_entries = 0;
+    bool external_irq_trap_assert_previous = false;
     std::array<std::uint64_t, 8> mif_no_request_engine_mask_cycles{};
+    std::array<std::uint64_t, 256> mif_no_request_complex_opcode_cycles{};
+    std::array<std::uint64_t, 32> mif_no_request_dma_state_cycles{};
+    std::array<std::uint64_t, 256> mif_no_request_dma_opcode_cycles{};
+    std::array<std::array<std::uint64_t, 4>, 256>
+        mif_no_request_dma_opcode_space_cycles{};
+    std::array<std::uint64_t, 4> mif_no_request_dma_space_cycles{};
+    std::uint64_t dma_l1_l1_copy_active_cycles = 0;
+    std::uint64_t dma_l1_l1_copy_no_request_cycles = 0;
     std::uint64_t last_mif_no_request_cycles = 0;
     const auto group_requant_state_range_cycles = [&](unsigned int first,
                                               unsigned int last) {
@@ -832,12 +848,17 @@ int main(int argc, char **argv)
             top.npu_dma_active_cycle_count_o,
             top.npu_matrix_active_cycle_count_o,
             top.npu_complex_active_cycle_count_o,
+            top.npu_matrix_complex_overlap_cycle_count_o,
             top.npu_any_active_cycle_count_o,
             top.npu_session_active_cycle_count_o,
             top.npu_axi_read_request_count_o,
             top.npu_axi_read_beat_count_o,
             top.npu_axi_write_request_count_o,
             top.npu_axi_write_beat_count_o,
+            top.npu_axi_read_write_overlap_cycle_count_o,
+            top.soc_ddr_read_beat_count_o,
+            top.soc_ddr_write_beat_count_o,
+            top.soc_ddr_read_write_overlap_cycle_count_o,
             top.npu_mif_ar_accept_count_o,
             top.npu_mif_r_beat_count_o,
             top.npu_mif_ar_stall_cycle_count_o,
@@ -1042,6 +1063,13 @@ int main(int argc, char **argv)
         }
         if (top.npu_complex_active_o)
             ++complex_opcode_cycles[top.npu_complex_opcode_o];
+        // DMA address-space encoding is 0=L1 and 1=DDR. Keep this predicate
+        // aligned with mif_no_request_dma_space_cycles[0], which records the
+        // L1->L1 bucket. The previous 1/1 comparison accidentally counted
+        // DDR->DDR copies, a route the generated NPU programs do not use.
+        if (top.npu_dma_active_o && top.npu_dma_ctrl_opcode_o == 0x20U &&
+            top.npu_dma_src_space_o == 0U && top.npu_dma_dst_space_o == 0U)
+            ++dma_l1_l1_copy_active_cycles;
         top.clk_i = 1;
         top.eval();
         advance_half_cycle();
@@ -1055,6 +1083,31 @@ int main(int argc, char **argv)
                 (top.npu_matrix_active_o ? 2U : 0U) |
                 (top.npu_complex_active_o ? 4U : 0U);
             mif_no_request_engine_mask_cycles[engine_mask] += idle_delta;
+            if ((engine_mask & 4U) != 0U)
+                mif_no_request_complex_opcode_cycles[
+                    top.npu_complex_opcode_o] += idle_delta;
+            if ((engine_mask & 1U) != 0U) {
+                const unsigned int dma_state =
+                    unsigned(top.npu_dma_ctrl_state_o);
+                const unsigned int src_space =
+                    unsigned(top.npu_dma_src_space_o);
+                const unsigned int dst_space =
+                    unsigned(top.npu_dma_dst_space_o);
+                if (dma_state < mif_no_request_dma_state_cycles.size())
+                    mif_no_request_dma_state_cycles[dma_state] += idle_delta;
+                const unsigned int dma_opcode =
+                    unsigned(top.npu_dma_ctrl_opcode_o);
+                mif_no_request_dma_opcode_cycles[dma_opcode] += idle_delta;
+                if (src_space < 2U && dst_space < 2U) {
+                    const unsigned int dma_space = src_space * 2U + dst_space;
+                    mif_no_request_dma_space_cycles[dma_space] += idle_delta;
+                    mif_no_request_dma_opcode_space_cycles[dma_opcode][dma_space]
+                        += idle_delta;
+                }
+                if (unsigned(top.npu_dma_ctrl_opcode_o) == 0x20U &&
+                    src_space == 0U && dst_space == 0U)
+                    dma_l1_l1_copy_no_request_cycles += idle_delta;
+            }
         }
         last_mif_no_request_cycles = no_request_cycles;
         if (top.npu_program_error_status_o != 0U) {
@@ -1123,9 +1176,11 @@ int main(int argc, char **argv)
         }
         if (top.npu_irq_signal_o) ++npu_irq_high_cycles;
         if (top.plic_irq_valid_o) ++plic_irq_high_cycles;
-        if ((top.cpu_mcause_o >> 63U) != 0U &&
-            (top.cpu_mcause_o & UINT64_C(0xfff)) == 11U)
-            ++external_trap_cycles;
+        const bool external_irq_trap_assert =
+            top.cpu_clint_trap_assert_o && top.plic_irq_valid_o;
+        if (external_irq_trap_assert && !external_irq_trap_assert_previous)
+            ++external_irq_trap_entries;
+        external_irq_trap_assert_previous = external_irq_trap_assert;
         if (top.npu_axi_ar_handshake_o) {
             const std::uint64_t bytes =
                 (std::uint64_t(top.npu_axi_arlen_o) + 1U) << top.npu_axi_arsize_o;
@@ -1334,6 +1389,9 @@ int main(int argc, char **argv)
                     << " complex_active="
                     << delta(current.complex_active,
                              profile_previous.complex_active)
+                    << " matrix_complex_overlap_cycles="
+                    << delta(current.matrix_complex_overlap_cycles,
+                             profile_previous.matrix_complex_overlap_cycles)
                     << " npu_any_active="
                     << delta(current.any_active, profile_previous.any_active)
                     << " npu_session_active="
@@ -1347,6 +1405,24 @@ int main(int argc, char **argv)
                     << delta(current.axi_write_requests,
                              profile_previous.axi_write_requests)
                     << " npu_axi_write_bytes=" << npu_write_beats * top.npu_axi_data_bytes_o
+                    << " npu_axi_read_write_overlap_cycles="
+                    << delta(current.axi_read_write_overlap_cycles,
+                             profile_previous.axi_read_write_overlap_cycles)
+                    << " soc_ddr_read_beats="
+                    << delta(current.soc_ddr_read_beats,
+                             profile_previous.soc_ddr_read_beats)
+                    << " soc_ddr_write_beats="
+                    << delta(current.soc_ddr_write_beats,
+                             profile_previous.soc_ddr_write_beats)
+                    << " soc_ddr_read_bytes="
+                    << delta(current.soc_ddr_read_beats,
+                             profile_previous.soc_ddr_read_beats) * top.soc_ddr_data_bytes_o
+                    << " soc_ddr_write_bytes="
+                    << delta(current.soc_ddr_write_beats,
+                             profile_previous.soc_ddr_write_beats) * top.soc_ddr_data_bytes_o
+                    << " soc_ddr_read_write_overlap_cycles="
+                    << delta(current.soc_ddr_read_write_overlap_cycles,
+                             profile_previous.soc_ddr_read_write_overlap_cycles)
                     << " cpu_ddr_read_bytes="
                     << (all_read_words >= npu_read_beats * (top.npu_axi_data_bytes_o/8U)
                             ? (all_read_words - npu_read_beats * (top.npu_axi_data_bytes_o/8U)) * 8U : 0U)
@@ -1410,6 +1486,8 @@ int main(int argc, char **argv)
                       << top.npu_matrix_active_cycle_count_o
                       << " complex_active="
                       << top.npu_complex_active_cycle_count_o
+                      << " matrix_complex_overlap_cycles="
+                      << top.npu_matrix_complex_overlap_cycle_count_o
                       << " complex_requant="
                       << top.npu_complex_requant_cycle_count_o
                       << " complex_fp32_requant="
@@ -1420,6 +1498,18 @@ int main(int argc, char **argv)
                       << top.npu_complex_dynamic_a8_cycle_count_o
                       << " complex_fp32_scale="
                       << top.npu_complex_fp32_scale_cycle_count_o
+                      << " complex_fp32_add=" << complex_opcode_cycles[0x89]
+                      << " complex_fp32_sum=" << complex_opcode_cycles[0x8a]
+                      << " complex_fp32_mac=" << complex_opcode_cycles[0x8b]
+                      << " complex_fp32_reduce_mac="
+                      << complex_opcode_cycles[0x8e]
+                      << " complex_mixed_fma=" << complex_opcode_cycles[0x8f]
+                      << " complex_online_softmax_pv="
+                      << complex_opcode_cycles[0x90]
+                      << " complex_dynamic_a8_opcode="
+                      << complex_opcode_cycles[0x91]
+                      << " complex_fp32_mul_scale_opcode="
+                      << complex_opcode_cycles[0x92]
                       << " complex_other="
                       << top.npu_complex_other_cycle_count_o
                       << " complex_act=" << complex_opcode_cycles[0x80]
@@ -1441,6 +1531,18 @@ int main(int argc, char **argv)
                       << top.npu_axi_write_request_count_o
                       << " axi_write_beats="
                       << top.npu_axi_write_beat_count_o
+                      << " axi_read_write_overlap_cycles="
+                      << top.npu_axi_read_write_overlap_cycle_count_o
+                      << " soc_ddr_read_beats="
+                      << top.soc_ddr_read_beat_count_o
+                      << " soc_ddr_write_beats="
+                      << top.soc_ddr_write_beat_count_o
+                      << " soc_ddr_read_write_overlap_cycles="
+                      << top.soc_ddr_read_write_overlap_cycle_count_o
+                      << " soc_ddr_read_bytes="
+                      << top.soc_ddr_read_beat_count_o * top.soc_ddr_data_bytes_o
+                      << " soc_ddr_write_bytes="
+                      << top.soc_ddr_write_beat_count_o * top.soc_ddr_data_bytes_o
                       << " mif_ar=" << top.npu_mif_ar_accept_count_o
                       << " mif_r_beats=" << top.npu_mif_r_beat_count_o
                       << " mif_ar_stall="
@@ -1574,11 +1676,59 @@ int main(int argc, char **argv)
                       << " npu_irq_status=" << unsigned(top.npu_irq_status_o)
                       << " npu_irq_high_cycles=" << npu_irq_high_cycles
                       << " plic_irq_high_cycles=" << plic_irq_high_cycles
-                      << " external_trap_cycles=" << external_trap_cycles
+                      << " external_irq_trap_entries="
+                      << external_irq_trap_entries
+                      << " dma_ctrl_state="
+                      << unsigned(top.npu_dma_ctrl_state_o)
+                      << " dma_ctrl_opcode="
+                      << unsigned(top.npu_dma_ctrl_opcode_o)
+                      << " dma_ctrl_src_space="
+                      << unsigned(top.npu_dma_src_space_o)
+                      << " dma_ctrl_dst_space="
+                      << unsigned(top.npu_dma_dst_space_o)
                       << " mcause=0x" << std::hex << top.cpu_mcause_o
                       << std::dec
-                      << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
-                      << '\n' << std::flush;
+                      << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec;
+            std::cout << " dma_no_req_l1_l1="
+                      << mif_no_request_dma_space_cycles[0]
+                      << " dma_no_req_l1_ddr="
+                      << mif_no_request_dma_space_cycles[1]
+                      << " dma_no_req_ddr_l1="
+                      << mif_no_request_dma_space_cycles[2]
+                      << " dma_no_req_ddr_ddr="
+                      << mif_no_request_dma_space_cycles[3]
+                      << " dma_l1_l1_copy_active_cycles="
+                      << dma_l1_l1_copy_active_cycles
+                      << " dma_l1_l1_copy_no_request_cycles="
+                      << dma_l1_l1_copy_no_request_cycles;
+            for (unsigned int state = 0;
+                 state < mif_no_request_dma_state_cycles.size(); ++state) {
+                if (mif_no_request_dma_state_cycles[state] != 0)
+                    std::cout << " dma_no_req_state" << state << '='
+                              << mif_no_request_dma_state_cycles[state];
+            }
+            for (unsigned int opcode = 0;
+                 opcode < mif_no_request_complex_opcode_cycles.size(); ++opcode) {
+                if (mif_no_request_complex_opcode_cycles[opcode] != 0)
+                    std::cout << " mif_no_req_complex_opcode" << opcode << '='
+                              << mif_no_request_complex_opcode_cycles[opcode];
+            }
+            for (unsigned int opcode = 0;
+                 opcode < mif_no_request_dma_opcode_cycles.size(); ++opcode) {
+                if (mif_no_request_dma_opcode_cycles[opcode] != 0)
+                    std::cout << " dma_no_req_opcode" << opcode << '='
+                              << mif_no_request_dma_opcode_cycles[opcode];
+            }
+            for (const unsigned int opcode : kDmaSpaceTelemetryOpcodes) {
+                for (unsigned int space = 0; space < 4; ++space) {
+                    const std::uint64_t cycles =
+                        mif_no_request_dma_opcode_space_cycles[opcode][space];
+                    if (cycles != 0)
+                        std::cout << " dma_no_req_op" << opcode
+                                  << "_space" << space << '=' << cycles;
+                }
+            }
+            std::cout << '\n' << std::flush;
         }
         if (uart.passed()) {
             const double wall_seconds = std::chrono::duration<double>(
@@ -1622,6 +1772,8 @@ int main(int argc, char **argv)
                       << top.npu_matrix_active_cycle_count_o
                       << " complex_active_cycles="
                       << top.npu_complex_active_cycle_count_o
+                      << " matrix_complex_overlap_cycles="
+                      << top.npu_matrix_complex_overlap_cycle_count_o
                       << " npu_any_active_cycles="
                       << top.npu_any_active_cycle_count_o
                       << " complex_act=" << complex_opcode_cycles[0x80]
@@ -1636,6 +1788,16 @@ int main(int argc, char **argv)
                       << " ddr_read_bytes=" << ddr_bursts.read_bytes
                       << " ddr_write_requests=" << ddr_bursts.write_requests
                       << " ddr_write_bytes=" << ddr_bursts.write_bytes
+                      << " soc_ddr_read_beats="
+                      << top.soc_ddr_read_beat_count_o
+                      << " soc_ddr_write_beats="
+                      << top.soc_ddr_write_beat_count_o
+                      << " soc_ddr_read_bytes="
+                      << top.soc_ddr_read_beat_count_o * top.soc_ddr_data_bytes_o
+                      << " soc_ddr_write_bytes="
+                      << top.soc_ddr_write_beat_count_o * top.soc_ddr_data_bytes_o
+                      << " soc_ddr_read_write_overlap_cycles="
+                      << top.soc_ddr_read_write_overlap_cycle_count_o
                       << " kv_read_requests=" << ddr_bursts.kv_read_requests
                       << " kv_read_bytes=" << ddr_bursts.kv_read_bytes
                       << " kv_write_requests=" << ddr_bursts.kv_write_requests
@@ -1652,6 +1814,8 @@ int main(int argc, char **argv)
                       << top.npu_axi_write_request_count_o
                       << " axi_write_beats="
                       << top.npu_axi_write_beat_count_o
+                      << " axi_read_write_overlap_cycles="
+                      << top.npu_axi_read_write_overlap_cycle_count_o
                       << " mif_ar=" << top.npu_mif_ar_accept_count_o
                       << " mif_r_beats=" << top.npu_mif_r_beat_count_o
                       << " mif_ar_stall="
@@ -1717,6 +1881,8 @@ int main(int argc, char **argv)
                       << top.npu_dma_active_cycle_count_o
                       << " matrix_active="
                       << top.npu_matrix_active_cycle_count_o
+                      << " matrix_complex_overlap_cycles="
+                      << top.npu_matrix_complex_overlap_cycle_count_o
                       << " matrix_perf_contract=3 matrix_compute_window_cycles="
                       << top.npu_matrix_compute_window_cycle_count_o
                       << " matrix_active_step_cycles="
@@ -1748,7 +1914,8 @@ int main(int argc, char **argv)
                       << " transcript=" << uart.transcript()
                       << " npu_irq_high_cycles=" << npu_irq_high_cycles
                       << " plic_irq_high_cycles=" << plic_irq_high_cycles
-                      << " external_trap_cycles=" << external_trap_cycles
+                      << " external_irq_trap_entries="
+                      << external_irq_trap_entries
                       << " mcause=0x" << std::hex << top.cpu_mcause_o
                       << std::dec << '\n';
             top.final();

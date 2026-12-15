@@ -1118,7 +1118,8 @@ int main(void)
      * reserved0 contains the CModel-validated expected token.  This branch
      * cannot satisfy the three-turn preflight because that gate requires
      * 1129 position records and the official Top-K sampling manifest. */
-    if (session.package.position_count == 1u) {
+    if (session.reusable_context == 0u &&
+        session.package.position_count == 1u) {
         uint64_t started;
         uint32_t output = 0u;
         result = qwen25_full_begin_turn(&session);
@@ -1160,7 +1161,12 @@ int main(void)
                   "numeric_benchmark=1\n");
         for (;;) __asm__ volatile ("wfi");
     }
-    if (session.package.position_count < QWEN25_ORACLE_TIE_SAFE_POSITIONS ||
+    /* A reusable Q25FUL2 has exactly one static command descriptor; its
+     * position_count is not the number of executable positions.  The
+     * persistent KV capacity is the bound for that graph.  Q25FUL1 remains
+     * position-specialized and must still carry the full oracle schedule. */
+    if ((session.reusable_context == 0u &&
+         session.package.position_count < QWEN25_ORACLE_TIE_SAFE_POSITIONS) ||
         session.package.kv_capacity_tokens < QWEN25_ORACLE_TIE_SAFE_POSITIONS) {
         fail(3u, QWEN25_FULL_EPACKAGE);
     }
@@ -1212,6 +1218,19 @@ int main(void)
         device.oracle_armed = 0u;
         if (result != QWEN25_FULL_OK || device.oracle_mismatch != 0u ||
             output != oracle->expected_tokens[0]) {
+            puts_uart("SOC_QWEN25_FULL_TOKEN_MISMATCH turn=");
+            put_u64(turn + 1u);
+            puts_uart(" expected=");
+            put_u64(oracle->expected_tokens[0]);
+            puts_uart(" actual=");
+            put_u64(output);
+            puts_uart(" result=");
+            put_u64(result);
+            puts_uart(" oracle_mismatch=");
+            put_u64(device.oracle_mismatch);
+            puts_uart(" program_cycles=");
+            put_u64(first_token_cycles);
+            puts_uart("\n");
             fail(2000u + turn, result == 0u ? QWEN25_FULL_ETOKEN : result);
         }
         token_perf(&device, turn + 1u, 0u, session.absolute_position,

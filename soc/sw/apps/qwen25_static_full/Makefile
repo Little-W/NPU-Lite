@@ -14,7 +14,9 @@ APP_GENERATED_HEADERS := $(DEFAULT_BUILD_DIR)/qwen25_three_turn_oracle.h
 endif
 BUILD_DIR ?= $(DEFAULT_BUILD_DIR)
 TOOLCHAIN_ROOT ?= /media/proj_tmp/alkaid_simulator/deps/software-level/bin/gcc_open
-CROSS_COMPILE ?= $(TOOLCHAIN_ROOT)/bin/riscv64-unknown-elf-
+DEFAULT_CROSS_COMPILE := $(TOOLCHAIN_ROOT)/bin/riscv64-unknown-elf-
+CROSS_COMPILE ?= $(if $(wildcard $(DEFAULT_CROSS_COMPILE)gcc),\
+	$(DEFAULT_CROSS_COMPILE),/usr/bin/riscv64-unknown-elf-)
 CC := $(CROSS_COMPILE)gcc
 OBJCOPY := $(CROSS_COMPILE)objcopy
 OBJDUMP := $(CROSS_COMPILE)objdump
