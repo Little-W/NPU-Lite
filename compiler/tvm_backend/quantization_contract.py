@@ -385,17 +385,20 @@ def pack_matrix_ultra_compact_requant_record(
             raise QuantizationContractError(
                 "ultra-compact Matrix requantization requires zero weight_sum"
             )
-        multiplier = entry.multiplier
         shift = entry.shift
-        while shift > MATRIX_ULTRA_COMPACT_SHIFT_MAX:
-            multiplier = _round_divide_even_positive(multiplier, 2)
-            shift -= 1
+        extra_shift = 0
+        if shift > MATRIX_ULTRA_COMPACT_SHIFT_MAX:
+            extra_shift = shift - MATRIX_ULTRA_COMPACT_SHIFT_MAX
+            shift = MATRIX_ULTRA_COMPACT_SHIFT_MAX
         if not MATRIX_ULTRA_COMPACT_SHIFT_MIN <= shift <= MATRIX_ULTRA_COMPACT_SHIFT_MAX:
             raise QuantizationContractError(
                 "ultra-compact Matrix shift cannot be represented"
             )
+        # Perform one exact round-to-nearest-even across the combined right shift
+        # instead of iterative /2 rounding followed by a second /512 rounding.
         encoded_multiplier = _round_divide_even_positive(
-            multiplier, 1 << MATRIX_ULTRA_COMPACT_MULTIPLIER_SHIFT
+            entry.multiplier,
+            1 << (MATRIX_ULTRA_COMPACT_MULTIPLIER_SHIFT + extra_shift),
         )
         if not 0 < encoded_multiplier < (1 << 22):
             raise QuantizationContractError(

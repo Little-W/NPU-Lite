@@ -1822,7 +1822,7 @@ public:
           : execute_awq(
                 weight_name, weight, scale, source, rows,
                 group_size, group_count, bits);
-      if (!package_.config().quantized_cpu_reference) {
+      if (!package_.config().quantized_cpu_reference && !a8_residual_active_) {
         apply_bias(weight_name, result, weight.shape[0]);
       }
       if (package_.activation_residual_passes() == 2U &&
@@ -1844,17 +1844,9 @@ public:
           throw;
         }
         a8_residual_active_ = false;
-        // Bias is static model data. Remove the duplicate second-pass bias
-        // with a real Complex ADD before combining the two Matrix results.
-        const std::string bias_name =
-            weight_name.substr(0U, weight_name.size() - 6U) + "bias";
-        if (package_.has_tensor(bias_name, kFloat16)) {
-          const TensorView &bias = package_.tensor(bias_name, kFloat16);
-          std::vector<float> negative_bias(correction.size());
-          for (std::size_t i = 0U; i < negative_bias.size(); ++i)
-            negative_bias[i] = -float16_to_float(bias.data + (i % columns) * 2U);
-          hardware_float_ops().residual(correction, negative_bias);
-        }
+        // Second-pass residual execution skips bias accumulation directly
+        // (via !a8_residual_active_), avoiding a duplicate bias addition
+        // and a redundant Complex ADD subtraction pass.
         hardware_float_ops().residual(result, correction);
       }
       return result;
@@ -2808,7 +2800,7 @@ private:
       double bias_value = 0.0;
       const std::string bias_name =
           weight_name.substr(0, weight_name.size() - 6U) + "bias";
-      if (package_.has_tensor(bias_name, kFloat16)) {
+      if (!a8_residual_active_ && package_.has_tensor(bias_name, kFloat16)) {
         const TensorView &bias = package_.tensor(bias_name, kFloat16);
         bias_value = float16_to_float(bias.data + column * 2U);
         if (contract.fp32_group_accumulation) {
@@ -3013,7 +3005,7 @@ private:
           float bias_value = 0.0F;
           const std::string bias_name =
               weight_name.substr(0, weight_name.size() - 6U) + "bias";
-          if (package_.has_tensor(bias_name, kFloat16)) {
+          if (!a8_residual_active_ && package_.has_tensor(bias_name, kFloat16)) {
             const TensorView &bias = package_.tensor(bias_name, kFloat16);
             bias_value = float16_to_float(bias.data + column * 2U);
           }
@@ -3771,12 +3763,13 @@ private:
       const std::uint32_t fp32_output_l1 = static_cast<std::uint32_t>(
           (tile & 1U) == 0U
               ? kMqr4Fp32OutputL1 : kMqr4Fp32OutputL1Alt);
-      const std::uint32_t source_addr = artifact.bias_enabled
+      const bool apply_bias = artifact.bias_enabled && !a8_residual_active_;
+      const std::uint32_t source_addr = apply_bias
           ? static_cast<std::uint32_t>(
                 artifact.bias_offset + tile * 16U * sizeof(float))
           : static_cast<std::uint32_t>(kMqr4ZerosL1);
-      *source_ddr = artifact.bias_enabled;
-      *object = artifact.bias_enabled
+      *source_ddr = apply_bias;
+      *object = apply_bias
           ? Mqr4DmaObject::kBias : Mqr4DmaObject::kConstant;
       encode_dma(source_addr, *source_ddr, fp32_output_l1, false,
                  NPU_DRV_DTYPE_INT32,

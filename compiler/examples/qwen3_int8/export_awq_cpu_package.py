@@ -43,7 +43,10 @@ try:
     from .host_kernels import compile_host_template
     from .run import Qwen3Config, QwenInt8Error
     from ...tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
-    from ...tvm_backend.qwen25_awq_compositor import quantize_dense_symmetric_w4
+    from ...tvm_backend.qwen25_awq_compositor import (
+        quantize_dense_affine_w4,
+        quantize_dense_symmetric_w4,
+    )
     from ...tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
 except ImportError:
     from export_deployment import (  # type: ignore[no-redef]
@@ -68,7 +71,10 @@ except ImportError:
     from host_kernels import compile_host_template  # type: ignore[no-redef]
     from run import Qwen3Config, QwenInt8Error  # type: ignore[no-redef]
     from compiler.tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
-    from compiler.tvm_backend.qwen25_awq_compositor import quantize_dense_symmetric_w4
+    from compiler.tvm_backend.qwen25_awq_compositor import (
+        quantize_dense_affine_w4,
+        quantize_dense_symmetric_w4,
+    )
     from compiler.tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
 
 
@@ -888,8 +894,18 @@ def export(args: argparse.Namespace) -> None:
     residual_passes = getattr(args, "activation_residual_passes", 1)
     if residual_passes not in (1, 2) or (residual_passes == 2 and not mqr4_enabled):
         raise QwenInt8Error("residual A8 requires one or two passes on the hardware MQR4 profile")
+    if residual_passes == 2 and clipping_tensors:
+        raise QwenInt8Error(
+            "residual A8 (2-pass) is incompatible with activation clipping_ratio < 1.0; "
+            "use unclipped alpha=1.0 so the second pass captures rounding residuals cleanly"
+        )
     if head_bits not in (4, 8):
         raise QwenInt8Error("LM Head effective precision must be 4 or 8 bits")
+    lm_head_quant_mode = getattr(args, "lm_head_quant_mode", "symmetric")
+    if lm_head_quant_mode not in ("symmetric", "affine_mse"):
+        raise QwenInt8Error(f"unsupported --lm-head-quant-mode: {lm_head_quant_mode}")
+    if head_bits == 8 and lm_head_quant_mode != "symmetric":
+        raise QwenInt8Error("paired W8 head requires symmetric quant mode")
     if head_bits == 8 and (not mqr4_enabled or args.lm_head_scale_columns != 1
             or lm_head_scale_correction is not None
             or getattr(args, "lm_head_group_profile", None) is not None):
@@ -1089,13 +1105,18 @@ def export(args: argparse.Namespace) -> None:
             lm_head = tensor("lm_head.weight")
             if lm_head.shape != embedding.shape or not np.array_equal(lm_head, embedding):
                 raise QwenInt8Error("AWQ checkpoint does not preserve tied lm_head weights")
-            lm_head_weights = (
-                _w8_head_as_w4_pair(lm_head, group_size)
-                if head_bits == 8 else quantize_dense_symmetric_w4(
+            if head_bits == 8:
+                lm_head_weights = _w8_head_as_w4_pair(lm_head, group_size)
+            elif lm_head_quant_mode == "affine_mse":
+                lm_head_weights = quantize_dense_affine_w4(
                     lm_head, group_size=group_size,
                     shared_output_columns=args.lm_head_scale_columns,
                 )
-            )
+            else:
+                lm_head_weights = quantize_dense_symmetric_w4(
+                    lm_head, group_size=group_size,
+                    shared_output_columns=args.lm_head_scale_columns,
+                )
             if head_bits == 8:
                 _write_tensor(writer, records, "lm_head.input_repeat", TENSOR_INT8,
                               (1,), bytes((2,)))
@@ -1253,6 +1274,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--lm-head-bits", type=int, choices=(4, 8), default=4,
         help="effective head precision; 8 uses two W4 streams in CPU/CModel MQR4 (not a native SoC export)",
+    )
+    parser.add_argument(
+        "--lm-head-quant-mode", choices=("symmetric", "affine_mse"), default="symmetric",
+        help=("W4 LM Head quantizer: symmetric (15-level zero=8) or affine_mse "
+              "(full 16-level [0,15] asymmetric grid with MSE-optimal scale refinement)"),
     )
     parser.add_argument(
         "--lm-head-group-profile", type=Path,

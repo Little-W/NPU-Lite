@@ -142,6 +142,61 @@ def load_reconstruction_corpora(paths: Sequence[Path], tokenizer: Any) -> tuple[
     return prompts, provenance
 
 
+
+def estimate_optimal_a8_clipping_ratio(
+    inputs: np.ndarray,
+    *,
+    candidate_ratios: tuple[float, ...] = (
+        1.0, 0.98, 0.96, 0.94, 0.90, 0.85, 0.80, 0.75, 0.70, 0.60, 0.50,
+    ),
+    residual_passes: int = 1,
+    channel_weights: np.ndarray | None = None,
+) -> tuple[float, float]:
+    """Select the hardware-ABI-exact symmetric A8 clipping ratio minimizing MSE.
+
+    For 2-pass residual A8 (``residual_passes == 2``), clipping is strictly
+    disabled (returns ``1.0``) because pass-1 saturation breaks the uniform
+    ``[-0.5 * s0, +0.5 * s0]`` residual contract required by pass 2.
+    For single-pass A8, searches ``candidate_ratios`` under the exact deployed
+    quantizer ``scale = max(row_absmax * ratio / 127.0, MINIMUM_A8_SCALE)`` and
+    returns ``(best_ratio, best_weighted_mse)``.
+    """
+
+    source = np.asarray(inputs, dtype=np.float64)
+    if source.ndim != 2 or source.size == 0 or not np.all(np.isfinite(source)):
+        raise OutputReconstructionError("inputs for A8 clipping estimation must be finite 2D")
+    if residual_passes not in (1, 2):
+        raise OutputReconstructionError("residual_passes must be 1 or 2")
+    weights: np.ndarray | None = None
+    if channel_weights is not None:
+        weights = np.asarray(channel_weights, dtype=np.float64)
+        if weights.shape != (source.shape[1],) or not np.all(np.isfinite(weights)) or np.any(weights < 0.0):
+            raise OutputReconstructionError("channel_weights must be finite non-negative 1D matching inputs.shape[1]")
+        weight_sum = float(np.sum(weights))
+        if weight_sum <= 0.0:
+            raise OutputReconstructionError("channel_weights sum must be positive")
+        weights = weights / weight_sum
+
+    row_max = np.max(np.abs(source), axis=1, keepdims=True)
+    ratios = (1.0,) if residual_passes == 2 else tuple(float(r) for r in candidate_ratios)
+    if not ratios or any(not math.isfinite(r) or not 0.0 < r <= 1.0 for r in ratios):
+        raise OutputReconstructionError("candidate_ratios must be finite values in (0, 1]")
+
+    best_ratio = 1.0
+    best_mse = math.inf
+    for ratio in ratios:
+        scale = np.maximum(row_max * ratio / 127.0, MINIMUM_A8_SCALE)
+        deq = np.clip(np.rint(source / scale), -128.0, 127.0) * scale
+        diff_sq = (deq - source) ** 2
+        if weights is not None:
+            mse = float(np.mean(diff_sq @ weights))
+        else:
+            mse = float(np.mean(diff_sq))
+        if mse < best_mse:
+            best_mse = mse
+            best_ratio = ratio
+    return best_ratio, best_mse
+
 def dynamic_a8_group_partials(
     inputs: np.ndarray,
     codes: np.ndarray,

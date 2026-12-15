@@ -43,38 +43,65 @@ def load_group_scales(path: Path, codes: np.ndarray, scales: np.ndarray) -> np.n
 
 def fit_group_ratios(train: np.ndarray, target: np.ndarray,
                      heldout: np.ndarray, heldout_target: np.ndarray,
-                     *, ridge: float, maximum_ratio: float) -> tuple[np.ndarray, dict]:
-    """Fit [row, group, column] features; keep only held-out improvements."""
+                     *, ridge: float, maximum_ratio: float,
+                     ridge_candidates: tuple[float, ...] | list[float] | None = None,
+                     row_weights: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+    """Fit [row, group, column] features; keep only FP32-verified held-out improvements.
+
+    When ``ridge_candidates`` is provided, solves each candidate ridge and selects
+    per-column the candidate minimizing held-out squared error after FP32 rounding.
+    Optional ``row_weights`` enables probability/top-k weighted least squares.
+    """
     f = np.asarray(train, dtype=np.float64)
     y = np.asarray(target, dtype=np.float64)
     h = np.asarray(heldout, dtype=np.float64)
     hy = np.asarray(heldout_target, dtype=np.float64)
+    candidates = tuple(float(c) for c in (ridge_candidates if ridge_candidates is not None else (ridge,)))
     if (f.ndim != 3 or h.ndim != 3 or f.shape[1:] != h.shape[1:]
             or y.shape != (f.shape[0], f.shape[2])
             or hy.shape != (h.shape[0], h.shape[2])
             or f.shape[0] < f.shape[1] or h.shape[0] < 2
-            or not math.isfinite(ridge) or ridge <= 0
+            or not candidates or any(not math.isfinite(c) or c <= 0 for c in candidates)
             or not math.isfinite(maximum_ratio) or maximum_ratio < 1
             or not all(np.all(np.isfinite(v)) for v in (f, y, h, hy))):
         raise ValueError("invalid reconstruction features or ridge configuration")
+    if row_weights is not None:
+        w = np.asarray(row_weights, dtype=np.float64)
+        if w.shape != (f.shape[0],) or not np.all(np.isfinite(w)) or np.any(w <= 0.0):
+            raise ValueError("row_weights must be positive, finite, and match train rows")
+        sw = np.sqrt(w)
+        f_fit = f * sw[:, None, None]
+        y_fit = y * sw[:, None]
+    else:
+        f_fit = f
+        y_fit = y
     # Solve for a ratio near one, rather than shrinking scales towards zero.
-    gram = np.einsum("rgc,rhc->cgh", f, f)
-    rhs = np.einsum("rgc,rc->cg", f, y)
-    regularizer = np.maximum(np.trace(gram, axis1=1, axis2=2) / f.shape[1] * ridge, 1e-20)
-    for g in range(f.shape[1]):
-        gram[:, g, g] += regularizer
-    rhs += regularizer[:, None]
-    ratio = np.linalg.solve(gram, rhs[..., None])[..., 0].T
-    ratio = np.clip(ratio, 1.0 / maximum_ratio, maximum_ratio)
+    base_gram = np.einsum("rgc,rhc->cgh", f_fit, f_fit)
+    base_rhs = np.einsum("rgc,rc->cg", f_fit, y_fit)
+    trace_mean = np.trace(base_gram, axis1=1, axis2=2) / f.shape[1]
     before = np.sum((h.sum(axis=1) - hy) ** 2, axis=0)
-    after = np.sum((np.einsum("rgc,gc->rc", h, ratio) - hy) ** 2, axis=0)
-    accepted = after < before * (1.0 - 1e-5)
-    ratio[:, ~accepted] = 1.0
-    after = np.where(accepted, after, before)
-    return ratio.astype(np.float32), dict(
+    best_ratio = np.ones((f.shape[1], f.shape[2]), dtype=np.float32)
+    best_after = before.copy()
+    groups = f.shape[1]
+    diag_idx = np.arange(groups)
+    for cand_ridge in candidates:
+        gram = base_gram.copy()
+        rhs = base_rhs.copy()
+        regularizer = np.maximum(trace_mean * cand_ridge, 1e-20)
+        gram[:, diag_idx, diag_idx] += regularizer[:, None]
+        rhs += regularizer[:, None]
+        cand = np.linalg.solve(gram, rhs[..., None])[..., 0].T
+        cand = np.clip(cand, 1.0 / maximum_ratio, maximum_ratio).astype(np.float32)
+        # Evaluate held-out error on the actual FP32-serialized ratios.
+        after = np.sum((np.einsum("rgc,gc->rc", h, cand.astype(np.float64)) - hy) ** 2, axis=0)
+        improved = after < np.minimum(best_after, before * (1.0 - 1e-5))
+        best_ratio[:, improved] = cand[:, improved]
+        best_after = np.where(improved, after, best_after)
+    accepted = best_after < before * (1.0 - 1e-5)
+    return best_ratio, dict(
         accepted_columns=int(accepted.sum()), columns=f.shape[2],
         heldout_squared_error_before=float(before.sum()),
-        heldout_squared_error_after=float(after.sum()),
+        heldout_squared_error_after=float(best_after.sum()),
         heldout_target_squared_norm=float(np.sum(hy * hy)),
     )
 

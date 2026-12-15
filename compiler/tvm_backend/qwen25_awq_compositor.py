@@ -559,6 +559,163 @@ def quantize_dense_symmetric_w4(
     )
 
 
+def quantize_dense_affine_w4(
+    values: np.ndarray,
+    *,
+    group_size: int,
+    shared_output_columns: int = 1,
+    optimize_mse: bool = True,
+    clip_ratios: Sequence[float] = (1.0, 0.95, 0.90, 0.85, 0.80),
+) -> AwqGemmWeights:
+    """Offline-quantize an [N,K] dense projection into affine [K,N] W4.
+
+    Uses the full 16-level unsigned [0, 15] AWQ grid with per-group per-column
+    zero points (100% compatible with MQR1/MQR2/MQR3/MQR4, CModel, and RTL).
+    When ``optimize_mse`` is true, evaluates clipping candidates and performs
+    two alternating least-squares scale refinement steps per (group, block),
+    selecting the lowest-MSE representation with positive finite FP32 scales.
+    """
+
+    dense = np.asarray(values)
+    if dense.ndim != 2 or dense.shape[0] <= 0 or dense.shape[1] <= 0:
+        raise Qwen25AwqCompositionError("dense LM Head weight must be rank 2 [N,K]")
+    if group_size <= 0 or group_size % 64 or dense.shape[1] % group_size:
+        raise Qwen25AwqCompositionError(
+            "dense LM Head K and group_size must form aligned complete groups"
+        )
+    if shared_output_columns <= 0:
+        raise Qwen25AwqCompositionError(
+            "shared_output_columns must be a positive integer"
+        )
+    if not np.all(np.isfinite(dense)):
+        raise Qwen25AwqCompositionError("dense LM Head contains non-finite values")
+    ratios = tuple(float(r) for r in clip_ratios) if optimize_mse else (1.0,)
+    if not ratios or any(not math.isfinite(r) or not 0.0 < r <= 1.0 for r in ratios):
+        raise Qwen25AwqCompositionError("clip_ratios must be finite and in (0, 1]")
+
+    n, k = (int(value) for value in dense.shape)
+    group_count = k // group_size
+    codes = np.empty((k, n), dtype=np.uint8)
+    zero_points = np.empty((group_count, n), dtype=np.uint8)
+    scales = np.empty((group_count, n), dtype=np.float32)
+    tiny = float(np.finfo(np.float32).tiny)
+
+    if shared_output_columns == 1:
+        # Fast vectorized path across all N output columns simultaneously.
+        w_t = np.asarray(dense, dtype=np.float32).T  # [K, N]
+        for group in range(group_count):
+            first = group * group_size
+            stop = first + group_size
+            block = w_t[first:stop].astype(np.float64)  # [G, N]
+            w_min = np.minimum(np.min(block, axis=0), 0.0)
+            w_max = np.maximum(np.max(block, axis=0), 0.0)
+            abs_max = np.max(np.abs(block), axis=0)
+
+            best_err = np.full(n, np.inf, dtype=np.float64)
+            best_q = np.empty((group_size, n), dtype=np.uint8)
+            best_z = np.empty(n, dtype=np.uint8)
+            best_s = np.empty(n, dtype=np.float32)
+
+            # Candidate family 1: affine [0, 15] with clipping ratios + LS scale refit
+            for alpha in ratios:
+                c_min = w_min * alpha
+                c_max = w_max * alpha
+                s_cand = np.maximum((c_max - c_min) / 15.0, tiny)
+                z_cand = np.clip(np.rint(-c_min / s_cand), 0.0, 15.0).astype(np.uint8)
+                z_f = z_cand.astype(np.float64)
+                for _ in range(2 if optimize_mse else 0):
+                    q_tmp = np.clip(
+                        np.rint(block / s_cand[None, :]) + z_f[None, :], 0.0, 15.0
+                    )
+                    centered = q_tmp - z_f[None, :]
+                    denom = np.sum(centered * centered, axis=0)
+                    fitted = np.divide(
+                        np.sum(block * centered, axis=0),
+                        denom,
+                        out=s_cand.copy(),
+                        where=denom > 0.0,
+                    )
+                    s_cand = np.maximum(fitted, tiny)
+                s_f32 = np.maximum(s_cand.astype(np.float32), np.float32(tiny))
+                s_eval = s_f32.astype(np.float64)
+                q_cand = np.clip(
+                    np.rint(block / s_eval[None, :]) + z_f[None, :], 0.0, 15.0
+                ).astype(np.uint8)
+                recon = (q_cand.astype(np.float64) - z_f[None, :]) * s_eval[None, :]
+                err = np.mean((block - recon) ** 2, axis=0)
+                better = err < best_err
+                best_err[better] = err[better]
+                best_q[:, better] = q_cand[:, better]
+                best_z[better] = z_cand[better]
+                best_s[better] = s_f32[better]
+
+            # Candidate family 2: symmetric zp=8 baseline guarantee (never regress)
+            s_sym = np.maximum((abs_max / 7.0).astype(np.float32), np.float32(tiny))
+            s_sym_eval = s_sym.astype(np.float64)
+            q_sym = (
+                np.clip(np.rint(block / s_sym_eval[None, :]), -7.0, 7.0).astype(np.int16)
+                + 8
+            ).astype(np.uint8)
+            recon_sym = (q_sym.astype(np.float64) - 8.0) * s_sym_eval[None, :]
+            err_sym = np.mean((block - recon_sym) ** 2, axis=0)
+            better_sym = err_sym < best_err
+            best_q[:, better_sym] = q_sym[:, better_sym]
+            best_z[better_sym] = 8
+            best_s[better_sym] = s_sym[better_sym]
+
+            codes[first:stop] = best_q
+            zero_points[group] = best_z
+            scales[group] = best_s
+    else:
+        for group in range(group_count):
+            first = group * group_size
+            stop = first + group_size
+            for output_first in range(0, n, shared_output_columns):
+                output_stop = min(output_first + shared_output_columns, n)
+                block = np.asarray(
+                    dense[output_first:output_stop, first:stop], dtype=np.float64
+                )
+                w_min = min(float(np.min(block)), 0.0)
+                w_max = max(float(np.max(block)), 0.0)
+                best_err_s = math.inf
+                best_q_s: np.ndarray | None = None
+                best_z_s = 8
+                best_s_s = np.float32(tiny)
+                for alpha in ratios:
+                    c_min = w_min * alpha
+                    c_max = w_max * alpha
+                    s_cand = max((c_max - c_min) / 15.0, tiny)
+                    z_cand = int(np.clip(np.rint(-c_min / s_cand), 0.0, 15.0))
+                    for _ in range(2 if optimize_mse else 0):
+                        q_tmp = np.clip(np.rint(block / s_cand) + z_cand, 0.0, 15.0)
+                        centered = q_tmp - z_cand
+                        denom = float(np.sum(centered * centered))
+                        if denom > 0.0:
+                            s_cand = max(float(np.sum(block * centered)) / denom, tiny)
+                    s_f32 = np.float32(max(float(np.float32(s_cand)), tiny))
+                    q_cand = np.clip(
+                        np.rint(block / float(s_f32)) + z_cand, 0.0, 15.0
+                    ).astype(np.uint8)
+                    recon = (q_cand.astype(np.float64) - z_cand) * float(s_f32)
+                    err = float(np.mean((block - recon) ** 2))
+                    if err < best_err_s:
+                        best_err_s = err
+                        best_q_s = q_cand
+                        best_z_s = z_cand
+                        best_s_s = s_f32
+                assert best_q_s is not None
+                codes[first:stop, output_first:output_stop] = best_q_s.T
+                zero_points[group, output_first:output_stop] = best_z_s
+                scales[group, output_first:output_stop] = best_s_s
+
+    return AwqGemmWeights(
+        codes=np.ascontiguousarray(codes),
+        zero_points=np.ascontiguousarray(zero_points),
+        scales=np.ascontiguousarray(scales, dtype=np.float32),
+        group_size=group_size,
+    )
+
+
 def _load_lm_head_scale_correction(
     path: str | Path | None, *, vocab_size: int
 ) -> np.ndarray | None:
@@ -602,14 +759,24 @@ def _lm_head_plan(
     *,
     scale_correction: np.ndarray | None = None,
     output_dtype: str = "int16",
+    quant_mode: str = "symmetric",
 ) -> tuple[LinearPlan, AwqGemmWeights]:
     if output_dtype not in ("int8", "int16"):
         raise Qwen25AwqCompositionError("LM Head output dtype must be int8 or int16")
+    if quant_mode not in ("symmetric", "affine_mse"):
+        raise Qwen25AwqCompositionError(
+            "LM Head quant_mode must be 'symmetric' or 'affine_mse'"
+        )
     group_size = _int_value(
         plan.manifest.get("quantization", {}).get("declared_group_size"),
         "manifest.quantization.declared_group_size",
     )
-    weights = quantize_dense_symmetric_w4(
+    quantizer = (
+        quantize_dense_affine_w4
+        if quant_mode == "affine_mse"
+        else quantize_dense_symmetric_w4
+    )
+    weights = quantizer(
         reader.read("lm_head.weight"),
         group_size=group_size,
         shared_output_columns=LM_HEAD_REQUANT_SCALE_COLUMNS,
