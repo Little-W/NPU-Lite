@@ -134,50 +134,61 @@ module sbpu #(
         RAS_DEPTH_MINUS_ONE[RAS_INDEX_WIDTH-1:0];
 
     // 小表采用分布式 RAM，读取无需增加取指级寄存器，适合低容量预测状态
-    (* ram_style = "distributed" *) reg [1:0] bht_ctr [0:BHT_ENTRIES-1];
-    reg loop_valid [0:LOOP_ENTRIES-1];
-    reg [LOOP_TAG_WIDTH-1:0] loop_tag [0:LOOP_ENTRIES-1];
-    reg [LOOP_COUNT_WIDTH-1:0] loop_trip [0:LOOP_ENTRIES-1];
-    reg [LOOP_COUNT_WIDTH-1:0] loop_iter [0:LOOP_ENTRIES-1];
-    reg [1:0] loop_conf [0:LOOP_ENTRIES-1];
-    reg [CORR_HISTORY_BITS-1:0] corr_hist [0:CORR_HISTORY_ENTRIES-1];
-    (* ram_style = "distributed" *) reg [1:0] corr_ctr [0:CORR_PHT_ENTRIES-1];
-    reg [1:0] corr_sel [0:CORR_HISTORY_ENTRIES-1];
+    logic [1:0] bht_ctr [0:BHT_ENTRIES-1];
+    logic loop_valid [0:LOOP_ENTRIES-1];
+    logic [LOOP_TAG_WIDTH-1:0] loop_tag [0:LOOP_ENTRIES-1];
+    logic [LOOP_COUNT_WIDTH-1:0] loop_trip [0:LOOP_ENTRIES-1];
+    logic [LOOP_COUNT_WIDTH-1:0] loop_iter [0:LOOP_ENTRIES-1];
+    logic [1:0] loop_conf [0:LOOP_ENTRIES-1];
+    // 预计算末次迭代标志（loop_iter == loop_trip - 1），消除预测/更新路径上的减法器
+    logic       loop_last_iter [0:LOOP_ENTRIES-1];
+    logic [CORR_HISTORY_BITS-1:0] corr_hist [0:CORR_HISTORY_ENTRIES-1];
+    logic [1:0] corr_ctr [0:CORR_PHT_ENTRIES-1];
+    logic [1:0] corr_sel [0:CORR_HISTORY_ENTRIES-1];
     // 固定宽度预测在请求周期读取标签和有效位，在响应周期读取目标字段
     // 将标签和目标分开存储可以让每个存储器只使用一个读地址，否则 Vivado 可能复制整个合并 LUTRAM 以支持两个异步读地址
-    (* ram_style = "distributed" *)
-    reg [JALR_TAG_VALID_WIDTH-1:0] jalr_tag_valid [0:JALR_ENTRIES-1];
-    (* ram_style = "distributed" *)
-    reg [JALR_TARGET_WIDTH-1:0] jalr_target [0:JALR_ENTRIES-1];
+    logic [JALR_TAG_VALID_WIDTH-1:0] jalr_tag_valid [0:JALR_ENTRIES-1];
+    logic [JALR_TARGET_WIDTH-1:0] jalr_target [0:JALR_ENTRIES-1];
 
     // 固定宽度模式在请求拍查方向，压缩模式使用当前响应 PC 完成译码后查询
-    wire [`INST_ADDR_WIDTH-1:0] cond_lookup_pc =
+    logic [`INST_ADDR_WIDTH-1:0] cond_lookup_pc;
+    assign cond_lookup_pc =
         ENABLE_C ? pc_i : request_pc_i;
-    wire [BHT_INDEX_WIDTH-1:0] pred_index =
+    logic [BHT_INDEX_WIDTH-1:0] pred_index;
+    assign pred_index =
         cond_lookup_pc[2+:BHT_INDEX_WIDTH] ^
         cond_lookup_pc[6+:BHT_INDEX_WIDTH];
-    wire [BHT_INDEX_WIDTH-1:0] update_index =
+    logic [BHT_INDEX_WIDTH-1:0] update_index;
+    assign update_index =
         bp_update_pc_i[2+:BHT_INDEX_WIDTH] ^ bp_update_pc_i[6+:BHT_INDEX_WIDTH];
-    wire [LOOP_INDEX_WIDTH-1:0] loop_pred_index =
+    logic [LOOP_INDEX_WIDTH-1:0] loop_pred_index;
+    assign loop_pred_index =
         cond_lookup_pc[2+:LOOP_INDEX_WIDTH];
-    wire [LOOP_INDEX_WIDTH-1:0] loop_update_index = bp_update_pc_i[2+:LOOP_INDEX_WIDTH];
-    wire [LOOP_TAG_WIDTH-1:0] loop_pred_tag =
+    logic [LOOP_INDEX_WIDTH-1:0] loop_update_index;
+    assign loop_update_index = bp_update_pc_i[2+:LOOP_INDEX_WIDTH];
+    logic [LOOP_TAG_WIDTH-1:0] loop_pred_tag;
+    assign loop_pred_tag =
         cond_lookup_pc[6+:LOOP_TAG_WIDTH];
-    wire [LOOP_TAG_WIDTH-1:0] loop_update_tag = bp_update_pc_i[6+:LOOP_TAG_WIDTH];
-    wire [CORR_HISTORY_INDEX_WIDTH-1:0] corr_pred_hist_index =
+    logic [LOOP_TAG_WIDTH-1:0] loop_update_tag;
+    assign loop_update_tag = bp_update_pc_i[6+:LOOP_TAG_WIDTH];
+    logic [CORR_HISTORY_INDEX_WIDTH-1:0] corr_pred_hist_index;
+    assign corr_pred_hist_index =
         cond_lookup_pc[2+:CORR_HISTORY_INDEX_WIDTH] ^
         cond_lookup_pc[11+:CORR_HISTORY_INDEX_WIDTH];
-    wire [CORR_HISTORY_INDEX_WIDTH-1:0] corr_update_hist_index =
+    logic [CORR_HISTORY_INDEX_WIDTH-1:0] corr_update_hist_index;
+    assign corr_update_hist_index =
         bp_update_pc_i[2+:CORR_HISTORY_INDEX_WIDTH] ^
         bp_update_pc_i[11+:CORR_HISTORY_INDEX_WIDTH];
-    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_pc_index =
+    logic [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_pc_index;
+    assign corr_pred_pc_index =
         cond_lookup_pc[2+:CORR_PHT_INDEX_WIDTH] ^
         cond_lookup_pc[11+:CORR_PHT_INDEX_WIDTH];
-    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_update_pc_index =
+    logic [CORR_PHT_INDEX_WIDTH-1:0] corr_update_pc_index;
+    assign corr_update_pc_index =
         bp_update_pc_i[2+:CORR_PHT_INDEX_WIDTH] ^
         bp_update_pc_i[11+:CORR_PHT_INDEX_WIDTH];
-    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_hist_fold;
-    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_update_hist_fold;
+    logic [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_hist_fold;
+    logic [CORR_PHT_INDEX_WIDTH-1:0] corr_update_hist_fold;
     // 相关预测历史宽度不足表索引时在高位补零，保证任意合法参数都能生成固定宽度索引
     generate
         if (CORR_HISTORY_BITS == CORR_PHT_INDEX_WIDTH) begin : gen_corr_hist_full_width
@@ -192,33 +203,47 @@ module sbpu #(
                  corr_hist[corr_update_hist_index]};
         end
     endgenerate
-    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_index =
+    logic [CORR_PHT_INDEX_WIDTH-1:0] corr_pred_index;
+    assign corr_pred_index =
         corr_pred_pc_index ^ corr_pred_hist_fold;
-    wire [CORR_PHT_INDEX_WIDTH-1:0] corr_update_index =
+    logic [CORR_PHT_INDEX_WIDTH-1:0] corr_update_index;
+    assign corr_update_index =
         corr_update_pc_index ^ corr_update_hist_fold;
-    wire [JALR_INDEX_WIDTH-1:0] jalr_pred_index = pc_i[2+:JALR_INDEX_WIDTH];
-    wire [JALR_INDEX_WIDTH-1:0] jalr_update_index =
+    logic [JALR_INDEX_WIDTH-1:0] jalr_pred_index;
+    assign jalr_pred_index = pc_i[2+:JALR_INDEX_WIDTH];
+    logic [JALR_INDEX_WIDTH-1:0] jalr_update_index;
+    assign jalr_update_index =
         jalr_update_pc_i[2+:JALR_INDEX_WIDTH];
-    wire [JALR_TAG_WIDTH-1:0] jalr_pred_tag =
+    logic [JALR_TAG_WIDTH-1:0] jalr_pred_tag;
+    assign jalr_pred_tag =
         pc_i[2+JALR_INDEX_WIDTH+:JALR_TAG_WIDTH];
-    wire [JALR_TAG_WIDTH-1:0] jalr_update_tag =
+    logic [JALR_TAG_WIDTH-1:0] jalr_update_tag;
+    assign jalr_update_tag =
         jalr_update_pc_i[2+JALR_INDEX_WIDTH+:JALR_TAG_WIDTH];
-    wire [JALR_TAG_VALID_WIDTH-1:0] jalr_pred_entry =
+    logic [JALR_TAG_VALID_WIDTH-1:0] jalr_pred_entry;
+    assign jalr_pred_entry =
         jalr_tag_valid[jalr_pred_index];
-    wire jalr_pred_valid = jalr_pred_entry[JALR_VALID_BIT];
-    wire [JALR_TAG_WIDTH-1:0] jalr_table_pred_tag =
+    logic jalr_pred_valid;
+    assign jalr_pred_valid = jalr_pred_entry[JALR_VALID_BIT];
+    logic [JALR_TAG_WIDTH-1:0] jalr_table_pred_tag;
+    assign jalr_table_pred_tag =
         jalr_pred_entry[JALR_TAG_WIDTH-1:0];
-    wire [JALR_TARGET_WIDTH-1:0] jalr_table_pred_target =
+    logic [JALR_TARGET_WIDTH-1:0] jalr_table_pred_target;
+    assign jalr_table_pred_target =
         jalr_target[jalr_pred_index];
 
     // JALR 目标表在请求拍完成标签命中，命中位随后随取指地址和指令信息传递
-    wire [JALR_INDEX_WIDTH-1:0] jalr_request_index =
+    logic [JALR_INDEX_WIDTH-1:0] jalr_request_index;
+    assign jalr_request_index =
         request_pc_i[2+:JALR_INDEX_WIDTH];
-    wire [JALR_TAG_WIDTH-1:0] jalr_request_tag =
+    logic [JALR_TAG_WIDTH-1:0] jalr_request_tag;
+    assign jalr_request_tag =
         request_pc_i[2+JALR_INDEX_WIDTH+:JALR_TAG_WIDTH];
-    wire [JALR_TAG_VALID_WIDTH-1:0] jalr_request_entry =
+    logic [JALR_TAG_VALID_WIDTH-1:0] jalr_request_entry;
+    assign jalr_request_entry =
         jalr_tag_valid[jalr_request_index];
-    wire jalr_request_btb_hit =
+    logic jalr_request_btb_hit;
+    assign jalr_request_btb_hit =
         jalr_request_entry[JALR_VALID_BIT] &&
         (jalr_request_entry[JALR_TAG_WIDTH-1:0] == jalr_request_tag);
     assign jalr_request_hit_o = ENABLE_C ? 1'b0 : jalr_request_btb_hit;
@@ -235,6 +260,7 @@ module sbpu #(
             loop_trip[bht_i] = {LOOP_COUNT_WIDTH{1'b0}};
             loop_iter[bht_i] = {LOOP_COUNT_WIDTH{1'b0}};
             loop_conf[bht_i] = 2'b00;
+            loop_last_iter[bht_i] = 1'b0;
         end
         for (bht_i = 0; bht_i < CORR_HISTORY_ENTRIES; bht_i = bht_i + 1) begin
             corr_hist[bht_i] = {CORR_HISTORY_BITS{1'b0}};
@@ -249,30 +275,42 @@ module sbpu #(
         end
     end
 
-    wire [6:0] opcode = inst_i[6:0];
+    logic [6:0] opcode;
+    assign opcode = inst_i[6:0];
 
-    wire opcode_1100011 = (opcode == 7'b1100011);
-    wire opcode_1101111 = (opcode == 7'b1101111);
-    wire opcode_1100111 = (opcode == 7'b1100111);
+    logic opcode_1100011;
+    assign opcode_1100011 = (opcode == 7'b1100011);
+    logic opcode_1101111;
+    assign opcode_1101111 = (opcode == 7'b1101111);
+    logic opcode_1100111;
+    assign opcode_1100111 = (opcode == 7'b1100111);
 
-    wire [4:0] rd = inst_i[11:7];
-    wire [4:0] rs1 = inst_i[19:15];
+    logic [4:0] rd;
+    assign rd = inst_i[11:7];
+    logic [4:0] rs1;
+    assign rs1 = inst_i[19:15];
     // 基础 RV 控制流分类只查看 opcode 与寄存器字段，供 RAS 和目标表并行使用
-    wire rv_inst_type_branch = opcode_1100011;
-    wire rv_inst_jal = opcode_1101111;
-    wire rv_inst_jalr = opcode_1100111;
-    wire rv_inst_jal_call =
+    logic rv_inst_type_branch;
+    assign rv_inst_type_branch = opcode_1100011;
+    logic rv_inst_jal;
+    assign rv_inst_jal = opcode_1101111;
+    logic rv_inst_jalr;
+    assign rv_inst_jalr = opcode_1100111;
+    logic rv_inst_jal_call;
+    assign rv_inst_jal_call =
         rv_inst_jal && ((rd == 5'd1) || (rd == 5'd5));
     // RAS 提示由 rd 和 rs1 定义，而不是由 JALR 立即数定义
     // 例如 JALR x0, imm(x1/x5) 对任意立即数都执行 RAS 弹出
     // 直接并行译码该提示和操作码类别，既覆盖完整提示含义，又使 12 位较晚 IMEM 立即数不进入 RAS 命中到取指 PC 的逻辑路径
-    wire rv_jalr_return_fields =
+    logic rv_jalr_return_fields;
+    assign rv_jalr_return_fields =
         (rd == 5'd0) &&
         (rs1[4:3] == 2'b00) && (rs1[1:0] == 2'b01);
-    wire rv_inst_jalr_ret =
+    logic rv_inst_jalr_ret;
+    assign rv_inst_jalr_ret =
         rv_inst_jalr && rv_jalr_return_fields;
 
-    wire use_c_decode;
+    logic use_c_decode;
     // 压缩指令模式才需要从 16 位编码重新识别控制流，固定宽度直接使用 RV opcode
     generate
         if (ENABLE_C) begin : gen_c_decode_enable
@@ -281,41 +319,57 @@ module sbpu #(
             assign use_c_decode = 1'b0;
         end
     endgenerate
-    wire [1:0] c_op = inst_i[1:0];
-    wire [2:0] c_funct3 = inst_i[15:13];
-    wire [4:0] c_rs1 = inst_i[11:7];
-    wire [4:0] c_rs2 = inst_i[6:2];
-    wire c_op_01 = (c_op == 2'b01);
-    wire c_op_10 = (c_op == 2'b10);
-    wire c_branch_beqz = c_op_01 && (c_funct3 == 3'b110);
-    wire c_branch_bnez = c_op_01 && (c_funct3 == 3'b111);
-    wire c_inst_type_branch = c_branch_beqz || c_branch_bnez;
-    wire c_inst_jal =
+    logic [1:0] c_op;
+    assign c_op = inst_i[1:0];
+    logic [2:0] c_funct3;
+    assign c_funct3 = inst_i[15:13];
+    logic [4:0] c_rs1;
+    assign c_rs1 = inst_i[11:7];
+    logic [4:0] c_rs2;
+    assign c_rs2 = inst_i[6:2];
+    logic c_op_01;
+    assign c_op_01 = (c_op == 2'b01);
+    logic c_op_10;
+    assign c_op_10 = (c_op == 2'b10);
+    logic c_branch_beqz;
+    assign c_branch_beqz = c_op_01 && (c_funct3 == 3'b110);
+    logic c_branch_bnez;
+    assign c_branch_bnez = c_op_01 && (c_funct3 == 3'b111);
+    logic c_inst_type_branch;
+    assign c_inst_type_branch = c_branch_beqz || c_branch_bnez;
+    logic c_inst_jal;
+    assign c_inst_jal =
         c_op_01 &&
         ((c_funct3 == 3'b101) ||
          ((c_funct3 == 3'b001) && !ENABLE_RV64));
-    wire c_inst_jal_call =
+    logic c_inst_jal_call;
+    assign c_inst_jal_call =
         c_op_01 && (c_funct3 == 3'b001) && !ENABLE_RV64;
-    wire c_inst_jalr =
+    logic c_inst_jalr;
+    assign c_inst_jalr =
         c_op_10 && (c_funct3 == 3'b100) &&
         (c_rs2 == 5'd0) && (c_rs1 != 5'd0);
-    wire c_inst_jalr_ret =
+    logic c_inst_jalr_ret;
+    assign c_inst_jalr_ret =
         c_inst_jalr && !inst_i[12] &&
         ((c_rs1 == 5'd1) || (c_rs1 == 5'd5));
-    wire [12:0] c_b_imm =
+    logic [12:0] c_b_imm;
+    assign c_b_imm =
         {{4{inst_i[12]}}, inst_i[12], inst_i[6:5], inst_i[2],
          inst_i[11:10], inst_i[4:3], 1'b0};
-    wire [20:0] c_j_imm =
+    logic [20:0] c_j_imm;
+    assign c_j_imm =
         {{9{inst_i[12]}}, inst_i[12], inst_i[8], inst_i[10:9],
          inst_i[6], inst_i[7], inst_i[2], inst_i[11], inst_i[5:3], 1'b0};
-    wire [`INST_ADDR_WIDTH-1:0] c_inst_j_type_imm =
+    logic [`INST_ADDR_WIDTH-1:0] c_inst_j_type_imm;
+    assign c_inst_j_type_imm =
         {{(`INST_ADDR_WIDTH-21){c_j_imm[20]}}, c_j_imm};
 
-    wire inst_type_branch;
-    wire inst_jal;
-    wire inst_jalr;
-    wire inst_jal_call;
-    wire inst_jalr_ret;
+    logic inst_type_branch;
+    logic inst_jal;
+    logic inst_jalr;
+    logic inst_jal_call;
+    logic inst_jalr_ret;
 
     // RVC 和标准指令的控制流类别统一为五个布尔量，后续 RAS 逻辑无需关心编码长度
     generate
@@ -334,41 +388,54 @@ module sbpu #(
         end
     endgenerate
     // 下方选择 RAS 存储默认固定宽度/深度二特化直接输出顶部寄存器，其他配置保留原有指针索引栈
-    wire ras_nonempty;
-    wire [`INST_ADDR_WIDTH-1:0] ras_pred_target;
+    logic ras_nonempty;
+    logic [`INST_ADDR_WIDTH-1:0] ras_pred_target;
     // 这些原始命中不依赖操作码
     // 固定宽度快速路径只在最终有效门处与操作码类别合并，以缩短 IMEM 操作码到 RAS 命中再到 PC 的控制路径
     // RAS 与 JALR 表的原始命中先独立形成，最终再与指令类别组合以缩短查表路径
-    wire rv_raw_ras_pred_hit = rv_jalr_return_fields && ras_nonempty;
+    logic rv_raw_ras_pred_hit;
+    assign rv_raw_ras_pred_hit = rv_jalr_return_fields && ras_nonempty;
     // 宽标签匹配已在请求接收时完成，其一位结果随取指地址传递，而保存的 PC 索引仍在此选择目标存储器
-    wire rv_raw_jalr_btb_hit = jalr_hit_meta_i;
-    wire rv_raw_jalr_pred_hit =
+    logic rv_raw_jalr_btb_hit;
+    assign rv_raw_jalr_btb_hit = jalr_hit_meta_i;
+    logic rv_raw_jalr_pred_hit;
+    assign rv_raw_jalr_pred_hit =
         rv_raw_ras_pred_hit || rv_raw_jalr_btb_hit;
-    wire ras_pred_hit = inst_jalr_ret && ras_nonempty;
-    wire jalr_btb_hit =
+    logic ras_pred_hit;
+    assign ras_pred_hit = inst_jalr_ret && ras_nonempty;
+    logic jalr_btb_hit;
+    assign jalr_btb_hit =
         inst_jalr &&
         jalr_pred_valid &&
         (jalr_table_pred_tag == jalr_pred_tag);
-    wire jalr_pred_hit = ras_pred_hit || jalr_btb_hit;
-    wire [`INST_ADDR_WIDTH-1:0] jalr_btb_target =
+    logic jalr_pred_hit;
+    assign jalr_pred_hit = ras_pred_hit || jalr_btb_hit;
+    logic [`INST_ADDR_WIDTH-1:0] jalr_btb_target;
+    assign jalr_btb_target =
         jalr_table_pred_target;
-    wire [`INST_ADDR_WIDTH-1:0] jalr_pred_target =
+    logic [`INST_ADDR_WIDTH-1:0] jalr_pred_target;
+    assign jalr_pred_target =
         ras_pred_hit ? ras_pred_target : jalr_btb_target;
-    wire [`INST_ADDR_WIDTH-1:0] rv_raw_jalr_pred_target =
+    logic [`INST_ADDR_WIDTH-1:0] rv_raw_jalr_pred_target;
+    assign rv_raw_jalr_pred_target =
         rv_raw_ras_pred_hit ? ras_pred_target : jalr_btb_target;
 
-    wire [`INST_ADDR_WIDTH-1:0] rv_inst_b_type_imm = {{(`INST_ADDR_WIDTH-12){inst_i[31]}}, inst_i[7], inst_i[30:25], inst_i[11:8], 1'b0};
-    wire [`INST_ADDR_WIDTH-1:0] rv_inst_j_type_imm = {
+    logic [`INST_ADDR_WIDTH-1:0] rv_inst_b_type_imm;
+    assign rv_inst_b_type_imm = {{(`INST_ADDR_WIDTH-12){inst_i[31]}}, inst_i[7], inst_i[30:25], inst_i[11:8], 1'b0};
+    logic [`INST_ADDR_WIDTH-1:0] rv_inst_j_type_imm;
+    assign rv_inst_j_type_imm = {
         {(`INST_ADDR_WIDTH-20){inst_i[31]}}, inst_i[19:12], inst_i[20], inst_i[30:21], 1'b0
     };
-    wire inst_b_type_backward;
-    wire [`INST_ADDR_WIDTH-1:0] inst_j_type_imm;
+    logic inst_b_type_backward;
+    logic [`INST_ADDR_WIDTH-1:0] inst_j_type_imm;
 
-    wire [2:0] branch_funct3 = inst_i[14:12];
-    wire rv_branch_forward_likely =
+    logic [2:0] branch_funct3;
+    assign branch_funct3 = inst_i[14:12];
+    logic rv_branch_forward_likely;
+    assign rv_branch_forward_likely =
         !rv_inst_b_type_imm[`INST_ADDR_WIDTH-1] &&
         ((branch_funct3 == 3'b001) || (branch_funct3 == 3'b111));
-    wire branch_forward_likely;
+    logic branch_forward_likely;
 
     // 分支立即数按是否压缩选择，静态方向预测始终使用同一位的符号定义
     generate
@@ -385,89 +452,127 @@ module sbpu #(
         end
     endgenerate
     // 静态策略优先预测后向分支；特定前向条件分支用启发式修正
-    wire static_pred_branch =
+    logic static_pred_branch;
+    assign static_pred_branch =
         inst_b_type_backward || branch_forward_likely;
-    wire [1:0] pred_state = bht_ctr[pred_index];
-    wire loop_pred_hit =
+    logic [1:0] pred_state;
+    assign pred_state = bht_ctr[pred_index];
+    logic loop_pred_hit;
+    assign loop_pred_hit =
         ENABLE_LOOP_PRED &&
         (!ENABLE_C || inst_type_branch) &&
         loop_valid[loop_pred_index] &&
         (loop_tag[loop_pred_index] == loop_pred_tag);
-    wire loop_pred_ready =
+    logic loop_pred_ready;
+    assign loop_pred_ready =
         loop_pred_hit &&
         (|loop_conf[loop_pred_index]) &&
         (loop_trip[loop_pred_index] != {LOOP_COUNT_WIDTH{1'b0}});
-    wire loop_pred_last_iter =
-        loop_iter[loop_pred_index] ==
-        (loop_trip[loop_pred_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
-    wire loop_pred_agree = !loop_pred_last_iter;
-    wire corr_pred_select =
+    logic loop_pred_last_iter;
+    assign loop_pred_last_iter = loop_last_iter[loop_pred_index];
+    logic loop_pred_agree;
+    assign loop_pred_agree = !loop_pred_last_iter;
+    logic corr_pred_select;
+    assign corr_pred_select =
         ENABLE_CORR_PRED && corr_sel[corr_pred_hist_index][1];
-    wire live_cond_pred_agree =
+    logic live_cond_pred_agree;
+    assign live_cond_pred_agree =
         loop_pred_ready ? loop_pred_agree :
         (corr_pred_select ? corr_ctr[corr_pred_index][1] : pred_state[1]);
-    wire selected_cond_pred_agree;
+    logic selected_cond_pred_agree;
 
     // 地址和预测方向信息保持到匹配响应
     // 如果较早指令占用响应 FIFO，就把这些字段复制到对应的指令槽
     // 固定宽度模式因此可以在响应周期直接使用保存的方向结果，不必重新读取预测表
     generate
         if (!ENABLE_C) begin : gen_cond_pred_meta_fifo
-            reg cond_pred_addr_meta [0:1];
-            reg cond_pred_inst_meta [0:1];
+            logic cond_pred_addr_meta_0_q;
+            logic cond_pred_addr_meta_1_q;
+            logic cond_pred_inst_meta_0_q;
+            logic cond_pred_inst_meta_1_q;
+            logic cond_pred_addr_rd_val;
+            logic cond_pred_inst_rd_val;
+
+            always_comb begin
+                case (fetch_meta_addr_rd_ptr_i)
+                    1'b0:    cond_pred_addr_rd_val = cond_pred_addr_meta_0_q;
+                    1'b1:    cond_pred_addr_rd_val = cond_pred_addr_meta_1_q;
+                    default: cond_pred_addr_rd_val = 1'bx;
+                endcase
+                case (fetch_meta_inst_rd_ptr_i)
+                    1'b0:    cond_pred_inst_rd_val = cond_pred_inst_meta_0_q;
+                    1'b1:    cond_pred_inst_rd_val = cond_pred_inst_meta_1_q;
+                    default: cond_pred_inst_rd_val = 1'bx;
+                endcase
+            end
 
             always_ff @(posedge clk) begin
                 if (fetch_meta_addr_push_i) begin
-                    cond_pred_addr_meta[fetch_meta_addr_push_ptr_i] <=
-                        live_cond_pred_agree;
+                    case (fetch_meta_addr_push_ptr_i)
+                        1'b0:    cond_pred_addr_meta_0_q <= live_cond_pred_agree;
+                        1'b1:    cond_pred_addr_meta_1_q <= live_cond_pred_agree;
+                        default: begin end
+                    endcase
                 end
 
                 if (fetch_meta_inst_push_i) begin
-                    cond_pred_inst_meta[fetch_meta_inst_wr_ptr_i] <=
-                        cond_pred_addr_meta[fetch_meta_addr_rd_ptr_i];
+                    case (fetch_meta_inst_wr_ptr_i)
+                        1'b0:    cond_pred_inst_meta_0_q <= cond_pred_addr_rd_val;
+                        1'b1:    cond_pred_inst_meta_1_q <= cond_pred_addr_rd_val;
+                        default: begin end
+                    endcase
                 end
             end
 
             assign selected_cond_pred_agree = fetch_meta_inst_empty_i ?
-                cond_pred_addr_meta[fetch_meta_addr_rd_ptr_i] :
-                cond_pred_inst_meta[fetch_meta_inst_rd_ptr_i];
+                cond_pred_addr_rd_val : cond_pred_inst_rd_val;
         end else begin : gen_direct_cond_prediction
             assign selected_cond_pred_agree = live_cond_pred_agree;
         end
     endgenerate
 
-    wire cond_pred_branch = selected_cond_pred_agree ?
+    logic cond_pred_branch;
+    assign cond_pred_branch = selected_cond_pred_agree ?
         static_pred_branch : !static_pred_branch;
-    wire update_agree = (bp_update_taken_i == bp_update_static_taken_i);
-    wire loop_update_hit =
+    logic update_agree;
+    assign update_agree = (bp_update_taken_i == bp_update_static_taken_i);
+    logic loop_update_hit;
+    assign loop_update_hit =
         ENABLE_LOOP_PRED &&
         loop_valid[loop_update_index] &&
         (loop_tag[loop_update_index] == loop_update_tag);
-    wire loop_update_ready =
+    logic loop_update_ready;
+    assign loop_update_ready =
         loop_update_hit &&
         (|loop_conf[loop_update_index]) &&
         (loop_trip[loop_update_index] != {LOOP_COUNT_WIDTH{1'b0}});
-    wire loop_update_last_iter =
-        loop_iter[loop_update_index] ==
-        (loop_trip[loop_update_index] - {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
-    wire loop_update_pred_agree = !loop_update_last_iter;
-    wire loop_update_pred_branch =
+    logic loop_update_last_iter;
+    assign loop_update_last_iter = loop_last_iter[loop_update_index];
+    logic loop_update_pred_agree;
+    assign loop_update_pred_agree = !loop_update_last_iter;
+    logic loop_update_pred_branch;
+    assign loop_update_pred_branch =
         loop_update_pred_agree ? bp_update_static_taken_i :
                                  !bp_update_static_taken_i;
-    wire bht_update_pred_branch =
+    logic bht_update_pred_branch;
+    assign bht_update_pred_branch =
         bht_ctr[update_index][1] ? bp_update_static_taken_i :
         !bp_update_static_taken_i;
-    wire base_update_pred_branch =
+    logic base_update_pred_branch;
+    assign base_update_pred_branch =
         loop_update_ready ? loop_update_pred_branch : bht_update_pred_branch;
-    wire corr_update_pred_branch =
+    logic corr_update_pred_branch;
+    assign corr_update_pred_branch =
         corr_ctr[corr_update_index][1] ? bp_update_static_taken_i :
         !bp_update_static_taken_i;
-    wire loop_iter_sat = &loop_iter[loop_update_index];
-    wire [LOOP_COUNT_WIDTH-1:0] loop_observed_trip =
+    logic loop_iter_sat;
+    assign loop_iter_sat = &loop_iter[loop_update_index];
+    logic [LOOP_COUNT_WIDTH-1:0] loop_observed_trip;
+    assign loop_observed_trip =
         loop_iter_sat ? {LOOP_COUNT_WIDTH{1'b1}} :
                         (loop_iter[loop_update_index] +
                          {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
-    wire [CORR_HISTORY_BITS-1:0] corr_update_hist_next;
+    logic [CORR_HISTORY_BITS-1:0] corr_update_hist_next;
     // 相关历史位宽为一时不需要拼接移位，多位历史则保留旧历史并移入最新方向
     generate
         if (CORR_HISTORY_BITS == 1) begin : gen_corr_hist_shift_single
@@ -478,7 +583,7 @@ module sbpu #(
                  bp_update_taken_i};
         end
     endgenerate
-    wire [`INST_ADDR_WIDTH-1:0] link_pc_step;
+    logic [`INST_ADDR_WIDTH-1:0] link_pc_step;
     generate
         if (ENABLE_C) begin : gen_c_link_step
             assign link_pc_step = inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4;
@@ -487,7 +592,8 @@ module sbpu #(
         end
     endgenerate
 
-    wire [`INST_ADDR_WIDTH-1:0] link_pc = pc_i + link_pc_step;
+    logic [`INST_ADDR_WIDTH-1:0] link_pc;
+    assign link_pc = pc_i + link_pc_step;
 
     // 返回地址栈深度为二时采用三个物理寄存器轮换角色，其他深度使用通用栈指针
     generate
@@ -497,14 +603,14 @@ module sbpu #(
             // 调用只更新窄角色状态，使新捕获的返回地址成为栈顶；满栈弹出时交换栈顶和较早地址的角色
             // 该结构保持深度为二的饱和栈行为
             // 指令译码不进入任何 32 位返回地址寄存器的 CE，也不让全部 64 位返回地址经过下一状态选择器
-            reg [1:0] ras_count_q;
-            reg [1:0] ras_count_d;
-            reg [1:0] ras_top_bank_q;
-            reg [1:0] ras_scratch_bank_q;
-            reg [JALR_TARGET_WIDTH-1:0] ras_data_bank0;
-            reg [JALR_TARGET_WIDTH-1:0] ras_data_bank1;
-            reg [JALR_TARGET_WIDTH-1:0] ras_data_bank2;
-            reg [JALR_TARGET_WIDTH-1:0] ras_top_data;
+            logic [1:0] ras_count_q;
+            logic [1:0] ras_count_d;
+            logic [1:0] ras_top_bank_q;
+            logic [1:0] ras_scratch_bank_q;
+            logic [JALR_TARGET_WIDTH-1:0] ras_data_bank0;
+            logic [JALR_TARGET_WIDTH-1:0] ras_data_bank1;
+            logic [JALR_TARGET_WIDTH-1:0] ras_data_bank2;
+            logic [JALR_TARGET_WIDTH-1:0] ras_top_data;
 
             initial begin
                 ras_count_q = 2'd0;
@@ -518,7 +624,7 @@ module sbpu #(
             assign ras_nonempty = (ras_count_q != 2'd0);
             assign ras_pred_target = ras_top_data;
             // 栈顶和暂存角色必须是 {0,1,2} 中不同的成员，未被选择的成员就是较早的返回地址
-            reg [1:0] ras_older_bank;
+            logic [1:0] ras_older_bank;
             // 逻辑较早项由当前 top 与暂存寄存器角色确定，三种角色始终互不相同
             always_comb begin
                 case ({ras_top_bank_q, ras_scratch_bank_q})
@@ -561,7 +667,7 @@ module sbpu #(
             end
 
             // 每拍先写入暂存角色的返回地址，再按调用或返回更新窄角色选择寄存器
-            always @(posedge clk) begin
+            always_ff @(posedge clk) begin
                 ras_count_q <= ras_count_d;
 
                 // 恰有一组物理寄存器作为暂存，其 CE 只由寄存器角色状态决定
@@ -594,17 +700,21 @@ module sbpu #(
                 end
             end
         end else begin : gen_pointer_ras
-            reg [JALR_TARGET_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
-            reg [RAS_PTR_WIDTH-1:0] ras_sp;
+            logic [JALR_TARGET_WIDTH-1:0] ras_stack [0:RAS_DEPTH-1];
+            logic [RAS_PTR_WIDTH-1:0] ras_sp;
             integer ras_i;
 
-            wire ras_full = (ras_sp == RAS_DEPTH_VALUE);
-            wire [RAS_PTR_WIDTH-1:0] ras_sp_top =
+            logic ras_full;
+            assign ras_full = (ras_sp == RAS_DEPTH_VALUE);
+            logic [RAS_PTR_WIDTH-1:0] ras_sp_top;
+            assign ras_sp_top =
                 ras_sp - {{(RAS_PTR_WIDTH-1){1'b0}}, 1'b1};
-            wire [RAS_INDEX_WIDTH-1:0] ras_top_index =
+            logic [RAS_INDEX_WIDTH-1:0] ras_top_index;
+            assign ras_top_index =
                 (|ras_sp) ? ras_sp_top[RAS_INDEX_WIDTH-1:0] :
                             {RAS_INDEX_WIDTH{1'b0}};
-            wire [RAS_INDEX_WIDTH-1:0] ras_push_index =
+            logic [RAS_INDEX_WIDTH-1:0] ras_push_index;
+            assign ras_push_index =
                 ras_full ? RAS_LAST_INDEX :
                            ras_sp[RAS_INDEX_WIDTH-1:0];
 
@@ -619,7 +729,7 @@ module sbpu #(
             assign ras_pred_target = ras_stack[ras_top_index];
 
             // 通用 RAS 在调用时压栈、返回时弹栈，满栈调用覆盖最旧可写位置
-            always @(posedge clk) begin
+            always_ff @(posedge clk) begin
                 if (rst_n && inst_valid_i && !any_stall_i) begin
                     if (inst_jal_call) begin
                         ras_stack[ras_push_index] <=
@@ -639,7 +749,7 @@ module sbpu #(
 
     // 训练端根据实际方向更新 BHT 计数器、循环次数和相关历史，每个表项只在有效训练事件发生时写入
     // BHT、循环表和相关表共享同一训练有效条件
-    always @(posedge clk) begin
+    always_ff @(posedge clk) begin
         if (rst_n && bp_update_valid_i) begin
             if (ENABLE_CORR_PRED) begin
                 if (corr_update_pred_branch != base_update_pred_branch) begin
@@ -680,12 +790,18 @@ module sbpu #(
                     loop_iter[loop_update_index] <=
                         update_agree ? {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1} :
                                        {LOOP_COUNT_WIDTH{1'b0}};
-                    loop_conf[loop_update_index] <= 2'b00;
+                    loop_conf[loop_update_index]      <= 2'b00;
+                    loop_last_iter[loop_update_index] <= 1'b0;
                 end else if (update_agree) begin
                     if (!loop_iter_sat) begin
-                        loop_iter[loop_update_index] <=
-                            loop_iter[loop_update_index] +
-                            {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1};
+                        loop_iter[loop_update_index] <= loop_observed_trip;
+                        // 下一拍迭代计数为 loop_observed_trip，判断 (loop_observed_trip + 1) == loop_trip
+                        loop_last_iter[loop_update_index] <=
+                            !(&loop_observed_trip) &&
+                            ((loop_observed_trip + {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1}) ==
+                             loop_trip[loop_update_index]);
+                    end else begin
+                        loop_last_iter[loop_update_index] <= 1'b0;
                     end
                 end else begin
                     if ((loop_trip[loop_update_index] == loop_observed_trip) &&
@@ -697,7 +813,10 @@ module sbpu #(
                         loop_trip[loop_update_index] <= loop_observed_trip;
                         loop_conf[loop_update_index] <= 2'b00;
                     end
-                    loop_iter[loop_update_index] <= {LOOP_COUNT_WIDTH{1'b0}};
+                    loop_iter[loop_update_index]      <= {LOOP_COUNT_WIDTH{1'b0}};
+                    // 迭代归零后，仅当新 trip 计数为 1 时下一拍即为末次迭代
+                    loop_last_iter[loop_update_index] <=
+                        (loop_observed_trip == {{(LOOP_COUNT_WIDTH-1){1'b0}}, 1'b1});
                 end
             end
         end
@@ -708,69 +827,77 @@ module sbpu #(
         end
     end
 
-    // 分支目标低位可先行相加；固定宽度模式则复用取指侧已经准备好的直接目标
-    localparam int BRANCH_PAGE_LOW_WIDTH = 13;
-    wire [BRANCH_PAGE_LOW_WIDTH-1:0] branch_imm_low;
-    wire [BRANCH_PAGE_LOW_WIDTH-1:0] branch_target_low =
-        pc_i[BRANCH_PAGE_LOW_WIDTH-1:0] +
-        branch_imm_low;
-    wire [`INST_ADDR_WIDTH-1:0] branch_target_addr;
+    // 分支与 JAL 目标地址：定宽模式直接复用取指侧预计算目标；压缩模式共享单一 pc_i + bj_imm 加法器
+    logic [`INST_ADDR_WIDTH-1:0] branch_target_addr;
+    logic [`INST_ADDR_WIDTH-1:0] jal_target_addr;
 
-    // 分支目标在固定宽度模式使用取指侧已准备的直接目标，压缩模式才执行本地加法
     generate
-        if (ENABLE_C) begin : gen_c_branch_target
-            assign branch_imm_low =
-                use_c_decode ? c_b_imm[BRANCH_PAGE_LOW_WIDTH-1:0] :
-                rv_inst_b_type_imm[BRANCH_PAGE_LOW_WIDTH-1:0];
-            assign branch_target_addr =
-                use_c_decode ?
-                    {pc_i[`INST_ADDR_WIDTH-1:BRANCH_PAGE_LOW_WIDTH], branch_target_low} :
-                    (pc_i + rv_inst_b_type_imm);
+        if (ENABLE_C) begin : gen_c_shared_bj_target
+            logic [`INST_ADDR_WIDTH-1:0] bj_imm;
+            logic [`INST_ADDR_WIDTH-1:0] bj_target_addr;
+            logic [`INST_ADDR_WIDTH-1:0] c_b_imm_ext;
+            assign c_b_imm_ext = {{(`INST_ADDR_WIDTH-13){c_b_imm[12]}}, c_b_imm};
+            assign bj_imm = inst_jal ? inst_j_type_imm :
+                            (use_c_decode ? c_b_imm_ext : rv_inst_b_type_imm);
+            assign bj_target_addr     = pc_i + bj_imm;
+            assign branch_target_addr = bj_target_addr;
+            assign jal_target_addr    = bj_target_addr;
         end else begin : gen_rv_branch_target
-            assign branch_imm_low = rv_inst_b_type_imm[BRANCH_PAGE_LOW_WIDTH-1:0];
-            // AXI 响应和缓冲 FIFO 项并行携带目标及选中指令，移除目标加法器前的响应/FIFO 数据选择器和有效位逻辑
             assign branch_target_addr = direct_target_i;
+            assign jal_target_addr    = direct_target_i;
         end
     endgenerate
-    wire [`INST_ADDR_WIDTH-1:0] jal_target_addr = ENABLE_C ?
-        (pc_i + inst_j_type_imm) : direct_target_i;
 
     // 内部信号
-    wire is_pred_branch;
-    wire is_pred_jal;
-    wire is_pred_jalr;
-    wire branch_taken;
-    wire direct_predict;
-    wire jalr_predict;
-    wire pred_enable = ~any_stall_i;
+    logic is_pred_branch;
+    logic is_pred_jal;
+    logic is_pred_jalr;
+    logic branch_taken;
+    logic direct_predict;
+    logic jalr_predict;
+    logic pred_enable;
+    assign pred_enable = ~any_stall_i;
 
     // 输出分成固定宽度快速路径和压缩译码路径，二者均在 stall 时抑制预测跳转
     generate
         if (!ENABLE_C) begin : gen_rv_fast_prediction_output
             // BRANCH、JALR 和 JAL 共享 opcode[6:5]=11 以及 opcode[1:0]=11，在最终有效门只译码一次公共部分
             // 三个类别条件及原始 RAS/BTB 命中并行计算，组合逻辑不再依赖低位操作码
-            wire rv_control_opcode_common =
+            logic rv_control_opcode_common;
+            assign rv_control_opcode_common =
                 (opcode[6:5] == 2'b11) && (opcode[1:0] == 2'b11);
-            wire rv_branch_class = opcode[4:2] == 3'b000;
-            wire rv_jalr_class = opcode[4:2] == 3'b001;
-            wire rv_jal_class = opcode[4:2] == 3'b011;
-            wire rv_raw_branch_taken = rv_branch_class && cond_pred_branch;
-            wire rv_raw_jal_taken = rv_jal_class;
-            wire rv_raw_jalr_taken =
+            logic rv_branch_class;
+            assign rv_branch_class = opcode[4:2] == 3'b000;
+            logic rv_jalr_class;
+            assign rv_jalr_class = opcode[4:2] == 3'b001;
+            logic rv_jal_class;
+            assign rv_jal_class = opcode[4:2] == 3'b011;
+            logic rv_raw_branch_taken;
+            assign rv_raw_branch_taken = rv_branch_class && cond_pred_branch;
+            logic rv_raw_jal_taken;
+            assign rv_raw_jal_taken = rv_jal_class;
+            logic rv_raw_jalr_taken;
+            assign rv_raw_jalr_taken =
                 rv_jalr_class && rv_raw_jalr_pred_hit;
-            wire rv_metadata_enable =
+            logic rv_metadata_enable;
+            assign rv_metadata_enable =
                 inst_valid_i && rv_control_opcode_common;
-            wire rv_prediction_enable =
+            logic rv_prediction_enable;
+            assign rv_prediction_enable =
                 pred_enable && rv_metadata_enable;
-            wire rv_direct_prediction_taken =
+            logic rv_direct_prediction_taken;
+            assign rv_direct_prediction_taken =
                 rv_prediction_enable &&
                 (rv_raw_branch_taken || rv_raw_jal_taken);
-            wire rv_jalr_prediction_taken =
+            logic rv_jalr_prediction_taken;
+            assign rv_jalr_prediction_taken =
                 rv_prediction_enable && rv_raw_jalr_taken;
             // 在支持的固定宽度控制操作码中，opcode[2] 与 !opcode[3] 唯一标识 JALR
             // 先根据该类别选择目标，而不是等待较晚的 RAS 或 BTB 命中；未命中时 branch_taken 保持低，不使用目标地址
-            wire rv_target_is_jalr_class = opcode[2] && !opcode[3];
-            wire [`INST_ADDR_WIDTH-1:0] rv_class_prediction_target =
+            logic rv_target_is_jalr_class;
+            assign rv_target_is_jalr_class = opcode[2] && !opcode[3];
+            logic [`INST_ADDR_WIDTH-1:0] rv_class_prediction_target;
+            assign rv_class_prediction_target =
                 rv_target_is_jalr_class ? rv_raw_jalr_pred_target :
                                           branch_target_addr;
 
@@ -786,11 +913,15 @@ module sbpu #(
             assign branch_addr_o = rv_class_prediction_target;
         end else begin : gen_c_prediction_output
             // 压缩遗留模式保持原有译码及输出网络不变
-            wire c_path_pred_branch =
+            logic c_path_pred_branch;
+            assign c_path_pred_branch =
                 inst_valid_i && inst_type_branch && cond_pred_branch;
-            wire c_path_pred_jal = inst_valid_i && inst_jal;
-            wire c_path_pred_jalr = inst_valid_i && jalr_pred_hit;
-            wire c_path_branch_taken =
+            logic c_path_pred_jal;
+            assign c_path_pred_jal = inst_valid_i && inst_jal;
+            logic c_path_pred_jalr;
+            assign c_path_pred_jalr = inst_valid_i && jalr_pred_hit;
+            logic c_path_branch_taken;
+            assign c_path_branch_taken =
                 pred_enable &&
                 (c_path_pred_branch || c_path_pred_jal || c_path_pred_jalr);
 

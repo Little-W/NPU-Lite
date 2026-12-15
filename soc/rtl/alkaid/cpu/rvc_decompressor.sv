@@ -13,17 +13,27 @@
 module rvc_decompressor #(
     parameter bit ENABLE_RV64 = 1'b0
 ) (
-    input  wire [15:0] inst_i,
-    output logic [31:0] inst_o
+    input  wire  [15:0] inst_i, // 16 位 RVC 压缩指令输入
+    output logic [31:0] inst_o  // 解压后的 32 位标准指令输出
 );
-    wire [1:0] op = inst_i[1:0];
-    wire [2:0] funct3 = inst_i[15:13];
-    wire [4:0] rd = inst_i[11:7];
-    wire [4:0] rs1 = inst_i[11:7];
-    wire [4:0] rs2 = inst_i[6:2];
-    wire [4:0] rd_p = {2'b01, inst_i[4:2]};
-    wire [4:0] rs1_p = {2'b01, inst_i[9:7]};
-    wire [4:0] rs2_p = {2'b01, inst_i[4:2]};
+    // 提取 RVC 压缩指令公共字段与压缩寄存器索引（x8..x15）
+    logic [1:0] op;
+    logic [2:0] funct3;
+    logic [4:0] rd;
+    logic [4:0] rs1;
+    logic [4:0] rs2;
+    logic [4:0] rd_p;
+    logic [4:0] rs1_p;
+    logic [4:0] rs2_p;
+
+    assign op     = inst_i[1:0];
+    assign funct3 = inst_i[15:13];
+    assign rd     = inst_i[11:7];
+    assign rs1    = inst_i[11:7];
+    assign rs2    = inst_i[6:2];
+    assign rd_p   = {2'b01, inst_i[4:2]};
+    assign rs1_p  = {2'b01, inst_i[9:7]};
+    assign rs2_p  = {2'b01, inst_i[4:2]};
 
     // 以下函数仅负责生成标准 32 位格式，不判断指令的具体功能
     function automatic [31:0] enc_i;
@@ -88,32 +98,45 @@ module rvc_decompressor #(
     endfunction
 
     // 压缩指令的立即数字段分散在不同位段，先分别拼好以减少 case 分支复杂度
-    wire [11:0] imm_addi = {{6{inst_i[12]}}, inst_i[12], inst_i[6:2]};
-    wire [11:0] imm_addi4spn =
+    logic [11:0] imm_addi;
+    assign imm_addi = {{6{inst_i[12]}}, inst_i[12], inst_i[6:2]};
+    logic [11:0] imm_addi4spn;
+    assign imm_addi4spn =
         {2'b00, inst_i[10:7], inst_i[12:11], inst_i[5], inst_i[6], 2'b00};
-    wire [11:0] imm_addi16sp =
+    logic [11:0] imm_addi16sp;
+    assign imm_addi16sp =
         {{3{inst_i[12]}}, inst_i[4:3], inst_i[5], inst_i[2], inst_i[6], 4'b0000};
-    wire [19:0] imm_lui =
+    logic [19:0] imm_lui;
+    assign imm_lui =
         {{14{inst_i[12]}}, inst_i[12], inst_i[6:2]};
-    wire [11:0] imm_lw =
+    logic [11:0] imm_lw;
+    assign imm_lw =
         {5'b00000, inst_i[5], inst_i[12:10], inst_i[6], 2'b00};
-    wire [11:0] imm_ld =
+    logic [11:0] imm_ld;
+    assign imm_ld =
         {4'b0000, inst_i[6:5], inst_i[12:10], 3'b000};
-    wire [11:0] imm_lwsp =
+    logic [11:0] imm_lwsp;
+    assign imm_lwsp =
         {4'b0000, inst_i[3:2], inst_i[12], inst_i[6:4], 2'b00};
-    wire [11:0] imm_ldsp =
+    logic [11:0] imm_ldsp;
+    assign imm_ldsp =
         {3'b000, inst_i[4:2], inst_i[12], inst_i[6:5], 3'b000};
-    wire [11:0] imm_swsp =
+    logic [11:0] imm_swsp;
+    assign imm_swsp =
         {4'b0000, inst_i[8:7], inst_i[12:9], 2'b00};
-    wire [11:0] imm_sdsp =
+    logic [11:0] imm_sdsp;
+    assign imm_sdsp =
         {3'b000, inst_i[9:7], inst_i[12:10], 3'b000};
-    wire [20:0] imm_j =
+    logic [20:0] imm_j;
+    assign imm_j =
         {{9{inst_i[12]}}, inst_i[12], inst_i[8], inst_i[10:9], inst_i[6],
          inst_i[7], inst_i[2], inst_i[11], inst_i[5:3], 1'b0};
-    wire [12:0] imm_b =
+    logic [12:0] imm_b;
+    assign imm_b =
         {{4{inst_i[12]}}, inst_i[12], inst_i[6:5], inst_i[2],
          inst_i[11:10], inst_i[4:3], 1'b0};
-    wire [11:0] shamt =
+    logic [11:0] shamt;
+    assign shamt =
         {6'b000000, inst_i[12], inst_i[6:2]};
 
     // 三个 op 大类分别覆盖紧凑寄存器访存、算术与转移、栈指针访存

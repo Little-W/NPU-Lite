@@ -64,97 +64,137 @@ module idu_decode #(
 
     assign inst_addr_o = inst_addr_i;
 
-    wire [31:0] inst = inst_i;
+    logic [31:0] inst;
+    assign inst = inst_i;
     //取出指令域
-    wire [6:0] opcode = inst_i[6:0];
-    wire [2:0] funct3 = inst_i[14:12];
-    wire [6:0] funct7 = inst_i[31:25];
-    wire [5:0] funct6 = inst_i[31:26];
-    wire [4:0] funct5 = inst_i[31:27];
-    wire [4:0] rd = inst_i[11:7];
-    wire [4:0] rs1 = inst_i[19:15];
-    wire [4:0] rs2 = inst_i[24:20];
-    wire rs2_00000 = (rs2 == 5'b00000);
-    wire rs2_00001 = (rs2 == 5'b00001);
-    wire rs2_00010 = (rs2 == 5'b00010);
-    wire rs2_00100 = (rs2 == 5'b00100);
-    wire rs2_00101 = (rs2 == 5'b00101);
-    wire rs2_00111 = (rs2 == 5'b00111);
-    wire rs2_11000 = (rs2 == 5'b11000);
-    // 指令中的立即数，拓展到XLEN
-    wire [31:0] inst_u_type_imm32 = {inst[31:12], 12'b0};
-    wire [63:0] inst_u_type_imm64 = {{32{inst_u_type_imm32[31]}}, inst_u_type_imm32};
-    wire [63:0] inst_j_type_imm64 = {{44{inst[31]}}, inst[19:12], inst[20], inst[30:21], 1'b0};
-    wire [63:0] inst_jr_type_imm64 = {{52{inst[31]}}, inst[31:20]};
-    wire [63:0] inst_b_type_imm64 = {{52{inst[31]}}, inst[7], inst[30:25], inst[11:8], 1'b0};
-    wire [63:0] inst_s_type_imm64 = {{52{inst[31]}}, inst[31:25], inst[11:7]};
-    wire [63:0] inst_i_type_imm64 = {{52{inst[31]}}, inst[31:20]};
-    wire [`REG_DATA_WIDTH-1:0] inst_u_type_imm = inst_u_type_imm64[`REG_DATA_WIDTH-1:0];
-    wire [`REG_DATA_WIDTH-1:0] inst_j_type_imm = inst_j_type_imm64[`REG_DATA_WIDTH-1:0];
-    wire [`REG_DATA_WIDTH-1:0] inst_jr_type_imm = inst_jr_type_imm64[`REG_DATA_WIDTH-1:0];
-    wire [`REG_DATA_WIDTH-1:0] inst_b_type_imm = inst_b_type_imm64[`REG_DATA_WIDTH-1:0];
-    wire [`REG_DATA_WIDTH-1:0] inst_s_type_imm = inst_s_type_imm64[`REG_DATA_WIDTH-1:0];
-    wire [`REG_DATA_WIDTH-1:0] inst_i_type_imm = inst_i_type_imm64[`REG_DATA_WIDTH-1:0];
-    wire [`REG_DATA_WIDTH-1:0] inst_csr_type_imm = {{(`REG_DATA_WIDTH-5){1'b0}}, inst[19:15]};
-    wire [`REG_DATA_WIDTH-1:0] inst_shift_type_imm = {{(`REG_DATA_WIDTH-6){1'b0}}, inst[25:20]};
-    wire [`REG_DATA_WIDTH-1:0] inst_shiftw_type_imm = {{(`REG_DATA_WIDTH-5){1'b0}}, inst[24:20]};
+    logic [6:0] opcode;
+    assign opcode = inst_i[6:0];
+    logic [2:0] funct3;
+    assign funct3 = inst_i[14:12];
+    logic [6:0] funct7;
+    assign funct7 = inst_i[31:25];
+    logic [5:0] funct6;
+    assign funct6 = inst_i[31:26];
+    logic [4:0] funct5;
+    assign funct5 = inst_i[31:27];
+    logic [4:0] rd;
+    assign rd = inst_i[11:7];
+    logic [4:0] rs1;
+    assign rs1 = inst_i[19:15];
+    logic [4:0] rs2;
+    assign rs2 = inst_i[24:20];
+    logic rs2_00000;
+    assign rs2_00000 = (rs2 == 5'b00000);
+    logic rs2_00001;
+    assign rs2_00001 = (rs2 == 5'b00001);
+    logic rs2_00010;
+    assign rs2_00010 = (rs2 == 5'b00010);
+    logic rs2_00100;
+    assign rs2_00100 = (rs2 == 5'b00100);
+    logic rs2_00101;
+    assign rs2_00101 = (rs2 == 5'b00101);
+    logic rs2_00111;
+    assign rs2_00111 = (rs2 == 5'b00111);
+    logic rs2_11000;
+    assign rs2_11000 = (rs2 == 5'b11000);
+    // 立即数按位共享折叠生成，见下方 dec_imm_o 归约逻辑
 
     // 指令opcode域的取值
-    wire opcode_0110111 = (opcode == 7'b0110111);
-    wire opcode_0010111 = (opcode == 7'b0010111);
-    wire opcode_1101111 = (opcode == 7'b1101111);
-    wire opcode_1100111 = (opcode == 7'b1100111);
-    wire opcode_1100011 = (opcode == 7'b1100011);
-    wire opcode_0000011 = (opcode == 7'b0000011);
-    wire opcode_0100011 = (opcode == 7'b0100011);
-    wire opcode_0010011 = (opcode == 7'b0010011);
-    wire opcode_0011011 = (opcode == 7'b0011011);
-    wire opcode_0110011 = (opcode == 7'b0110011);
-    wire opcode_0111011 = (opcode == 7'b0111011);
-    wire opcode_0001111 = (opcode == 7'b0001111);
-    wire opcode_0101111 = (opcode == 7'b0101111);
-    wire opcode_1110011 = (opcode == 7'b1110011);
+    logic opcode_0110111;
+    assign opcode_0110111 = (opcode == 7'b0110111);
+    logic opcode_0010111;
+    assign opcode_0010111 = (opcode == 7'b0010111);
+    logic opcode_1101111;
+    assign opcode_1101111 = (opcode == 7'b1101111);
+    logic opcode_1100111;
+    assign opcode_1100111 = (opcode == 7'b1100111);
+    logic opcode_1100011;
+    assign opcode_1100011 = (opcode == 7'b1100011);
+    logic opcode_0000011;
+    assign opcode_0000011 = (opcode == 7'b0000011);
+    logic opcode_0100011;
+    assign opcode_0100011 = (opcode == 7'b0100011);
+    logic opcode_0010011;
+    assign opcode_0010011 = (opcode == 7'b0010011);
+    logic opcode_0011011;
+    assign opcode_0011011 = (opcode == 7'b0011011);
+    logic opcode_0110011;
+    assign opcode_0110011 = (opcode == 7'b0110011);
+    logic opcode_0111011;
+    assign opcode_0111011 = (opcode == 7'b0111011);
+    logic opcode_0001111;
+    assign opcode_0001111 = (opcode == 7'b0001111);
+    logic opcode_0101111;
+    assign opcode_0101111 = (opcode == 7'b0101111);
+    logic opcode_1110011;
+    assign opcode_1110011 = (opcode == 7'b1110011);
 
     // 指令funct3域的取值
-    wire funct3_000 = (funct3 == 3'b000);
-    wire funct3_001 = (funct3 == 3'b001);
-    wire funct3_010 = (funct3 == 3'b010);
-    wire funct3_011 = (funct3 == 3'b011);
-    wire funct3_100 = (funct3 == 3'b100);
-    wire funct3_101 = (funct3 == 3'b101);
-    wire funct3_110 = (funct3 == 3'b110);
-    wire funct3_111 = (funct3 == 3'b111);
+    logic funct3_000;
+    assign funct3_000 = (funct3 == 3'b000);
+    logic funct3_001;
+    assign funct3_001 = (funct3 == 3'b001);
+    logic funct3_010;
+    assign funct3_010 = (funct3 == 3'b010);
+    logic funct3_011;
+    assign funct3_011 = (funct3 == 3'b011);
+    logic funct3_100;
+    assign funct3_100 = (funct3 == 3'b100);
+    logic funct3_101;
+    assign funct3_101 = (funct3 == 3'b101);
+    logic funct3_110;
+    assign funct3_110 = (funct3 == 3'b110);
+    logic funct3_111;
+    assign funct3_111 = (funct3 == 3'b111);
 
     // 指令funct7域的取值
-    wire funct7_0000000 = (funct7 == 7'b0000000);
-    wire funct7_0000100 = (funct7 == 7'b0000100);
-    wire funct7_0000101 = (funct7 == 7'b0000101);
-    wire funct7_0010100 = (funct7 == 7'b0010100);
-    wire funct7_0010000 = (funct7 == 7'b0010000);
-    wire funct7_0100000 = (funct7 == 7'b0100000);
-    wire funct7_0100100 = (funct7 == 7'b0100100);
-    wire funct7_0110100 = (funct7 == 7'b0110100);
-    wire funct7_0110000 = (funct7 == 7'b0110000);
-    wire funct7_0110101 = (funct7 == 7'b0110101);
-    wire funct7_0000001 = (funct7 == 7'b0000001);
-    wire funct6_000000 = (funct6 == 6'b000000);
-    wire funct6_000010 = (funct6 == 6'b000010);
-    wire funct6_001010 = (funct6 == 6'b001010);
-    wire funct6_010000 = (funct6 == 6'b010000);
-    wire funct6_010010 = (funct6 == 6'b010010);
-    wire funct6_011010 = (funct6 == 6'b011010);
-    wire funct6_011000 = (funct6 == 6'b011000);
+    logic funct7_0000000;
+    assign funct7_0000000 = (funct7 == 7'b0000000);
+    logic funct7_0000100;
+    assign funct7_0000100 = (funct7 == 7'b0000100);
+    logic funct7_0000101;
+    assign funct7_0000101 = (funct7 == 7'b0000101);
+    logic funct7_0010100;
+    assign funct7_0010100 = (funct7 == 7'b0010100);
+    logic funct7_0010000;
+    assign funct7_0010000 = (funct7 == 7'b0010000);
+    logic funct7_0100000;
+    assign funct7_0100000 = (funct7 == 7'b0100000);
+    logic funct7_0100100;
+    assign funct7_0100100 = (funct7 == 7'b0100100);
+    logic funct7_0110100;
+    assign funct7_0110100 = (funct7 == 7'b0110100);
+    logic funct7_0110000;
+    assign funct7_0110000 = (funct7 == 7'b0110000);
+    logic funct7_0110101;
+    assign funct7_0110101 = (funct7 == 7'b0110101);
+    logic funct7_0000001;
+    assign funct7_0000001 = (funct7 == 7'b0000001);
+    logic funct6_000000;
+    assign funct6_000000 = (funct6 == 6'b000000);
+    logic funct6_000010;
+    assign funct6_000010 = (funct6 == 6'b000010);
+    logic funct6_001010;
+    assign funct6_001010 = (funct6 == 6'b001010);
+    logic funct6_010000;
+    assign funct6_010000 = (funct6 == 6'b010000);
+    logic funct6_010010;
+    assign funct6_010010 = (funct6 == 6'b010010);
+    logic funct6_011010;
+    assign funct6_011010 = (funct6 == 6'b011010);
+    logic funct6_011000;
+    assign funct6_011000 = (funct6 == 6'b011000);
 
-    wire inst_slli_funct_valid;
-    wire inst_srli_funct_valid;
-    wire inst_srai_funct_valid;
-    wire inst_rev8_funct_valid;
-    wire inst_rori_funct_valid;
-    wire inst_zext_h_opcode;
-    wire inst_bseti_funct_valid;
-    wire inst_bexti_funct_valid;
-    wire inst_bclri_funct_valid;
-    wire inst_binvi_funct_valid;
+    logic inst_slli_funct_valid;
+    logic inst_srli_funct_valid;
+    logic inst_srai_funct_valid;
+    logic inst_rev8_funct_valid;
+    logic inst_rori_funct_valid;
+    logic inst_zext_h_opcode;
+    logic inst_bseti_funct_valid;
+    logic inst_bexti_funct_valid;
+    logic inst_bclri_funct_valid;
+    logic inst_binvi_funct_valid;
 
     generate
         if (ENABLE_RV64) begin : gen_rv64_decode_fields
@@ -183,149 +223,275 @@ module idu_decode #(
     endgenerate
 
     // 译码出具体指令控制信号
-    wire inst_lui = opcode_0110111;
-    wire inst_auipc = opcode_0010111;
-    wire inst_jal = opcode_1101111;
-    wire inst_jalr = opcode_1100111 & funct3_000;
-    wire inst_beq = opcode_1100011 & funct3_000;
-    wire inst_bne = opcode_1100011 & funct3_001;
-    wire inst_blt = opcode_1100011 & funct3_100;
-    wire inst_bge = opcode_1100011 & funct3_101;
-    wire inst_bltu = opcode_1100011 & funct3_110;
-    wire inst_bgeu = opcode_1100011 & funct3_111;
-    wire inst_lb = opcode_0000011 & funct3_000;
-    wire inst_lh = opcode_0000011 & funct3_001;
-    wire inst_lw = opcode_0000011 & funct3_010;
-    wire inst_lwu = (ENABLE_RV64) & opcode_0000011 & funct3_110;
-    wire inst_ld = (ENABLE_RV64) & opcode_0000011 & funct3_011;
-    wire inst_lbu = opcode_0000011 & funct3_100;
-    wire inst_lhu = opcode_0000011 & funct3_101;
-    wire inst_sb = opcode_0100011 & funct3_000;
-    wire inst_sh = opcode_0100011 & funct3_001;
-    wire inst_sw = opcode_0100011 & funct3_010;
-    wire inst_sd = (ENABLE_RV64) & opcode_0100011 & funct3_011;
-    wire inst_addi = opcode_0010011 & funct3_000;
-    wire inst_slti = opcode_0010011 & funct3_010;
-    wire inst_sltiu = opcode_0010011 & funct3_011;
-    wire inst_xori = opcode_0010011 & funct3_100;
-    wire inst_ori = opcode_0010011 & funct3_110;
-    wire inst_andi = opcode_0010011 & funct3_111;
-    wire inst_slli = opcode_0010011 & funct3_001 & inst_slli_funct_valid;
-    wire inst_srli = opcode_0010011 & funct3_101 & inst_srli_funct_valid;
-    wire inst_srai = opcode_0010011 & funct3_101 & inst_srai_funct_valid;
-    wire inst_addiw = (ENABLE_RV64) & opcode_0011011 & funct3_000;
-    wire inst_slliw = (ENABLE_RV64) & opcode_0011011 & funct3_001 & funct7_0000000;
-    wire inst_srliw = (ENABLE_RV64) & opcode_0011011 & funct3_101 & funct7_0000000;
-    wire inst_sraiw = (ENABLE_RV64) & opcode_0011011 & funct3_101 & funct7_0100000;
-    wire inst_add = opcode_0110011 & funct3_000 & funct7_0000000;
-    wire inst_sub = opcode_0110011 & funct3_000 & funct7_0100000;
-    wire inst_sll = opcode_0110011 & funct3_001 & funct7_0000000;
-    wire inst_slt = opcode_0110011 & funct3_010 & funct7_0000000;
-    wire inst_sltu = opcode_0110011 & funct3_011 & funct7_0000000;
-    wire inst_xor = opcode_0110011 & funct3_100 & funct7_0000000;
-    wire inst_srl = opcode_0110011 & funct3_101 & funct7_0000000;
-    wire inst_sra = opcode_0110011 & funct3_101 & funct7_0100000;
-    wire inst_or = opcode_0110011 & funct3_110 & funct7_0000000;
-    wire inst_and = opcode_0110011 & funct3_111 & funct7_0000000;
-    wire inst_addw = (ENABLE_RV64) & opcode_0111011 & funct3_000 & funct7_0000000;
-    wire inst_subw = (ENABLE_RV64) & opcode_0111011 & funct3_000 & funct7_0100000;
-    wire inst_sllw = (ENABLE_RV64) & opcode_0111011 & funct3_001 & funct7_0000000;
-    wire inst_srlw = (ENABLE_RV64) & opcode_0111011 & funct3_101 & funct7_0000000;
-    wire inst_sraw = (ENABLE_RV64) & opcode_0111011 & funct3_101 & funct7_0100000;
-    wire inst_slli_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0011011 & funct3_001 & funct6_000010;
-    wire inst_add_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0111011 & funct3_000 & funct7_0000100;
-    wire inst_sh1add = (ENABLE_ZBA) & opcode_0110011 & funct3_010 & funct7_0010000;
-    wire inst_sh2add = (ENABLE_ZBA) & opcode_0110011 & funct3_100 & funct7_0010000;
-    wire inst_sh3add = (ENABLE_ZBA) & opcode_0110011 & funct3_110 & funct7_0010000;
-    wire inst_sh1add_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0111011 & funct3_010 & funct7_0010000;
-    wire inst_sh2add_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0111011 & funct3_100 & funct7_0010000;
-    wire inst_sh3add_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0111011 & funct3_110 & funct7_0010000;
-    wire inst_andn = (ENABLE_ZBB) & opcode_0110011 & funct3_111 & funct7_0100000;
-    wire inst_orn = (ENABLE_ZBB) & opcode_0110011 & funct3_110 & funct7_0100000;
-    wire inst_xnor = (ENABLE_ZBB) & opcode_0110011 & funct3_100 & funct7_0100000;
-    wire inst_clz = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00000;
-    wire inst_ctz = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00001;
-    wire inst_cpop = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00010;
-    wire inst_clzw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0011011 & funct3_001 & funct7_0110000 & rs2_00000;
-    wire inst_ctzw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0011011 & funct3_001 & funct7_0110000 & rs2_00001;
-    wire inst_cpopw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0011011 & funct3_001 & funct7_0110000 & rs2_00010;
-    wire inst_min = (ENABLE_ZBB) & opcode_0110011 & funct3_100 & funct7_0000101;
-    wire inst_minu = (ENABLE_ZBB) & opcode_0110011 & funct3_101 & funct7_0000101;
-    wire inst_max = (ENABLE_ZBB) & opcode_0110011 & funct3_110 & funct7_0000101;
-    wire inst_maxu = (ENABLE_ZBB) & opcode_0110011 & funct3_111 & funct7_0000101;
-    wire inst_orc_b = (ENABLE_ZBB) & opcode_0010011 & funct3_101 & funct7_0010100 & rs2_00111;
-    wire inst_rev8 = (ENABLE_ZBB) & opcode_0010011 & funct3_101 &
+    logic inst_lui;
+    assign inst_lui = opcode_0110111;
+    logic inst_auipc;
+    assign inst_auipc = opcode_0010111;
+    logic inst_jal;
+    assign inst_jal = opcode_1101111;
+    logic inst_jalr;
+    assign inst_jalr = opcode_1100111 & funct3_000;
+    logic inst_beq;
+    assign inst_beq = opcode_1100011 & funct3_000;
+    logic inst_bne;
+    assign inst_bne = opcode_1100011 & funct3_001;
+    logic inst_blt;
+    assign inst_blt = opcode_1100011 & funct3_100;
+    logic inst_bge;
+    assign inst_bge = opcode_1100011 & funct3_101;
+    logic inst_bltu;
+    assign inst_bltu = opcode_1100011 & funct3_110;
+    logic inst_bgeu;
+    assign inst_bgeu = opcode_1100011 & funct3_111;
+    logic inst_lb;
+    assign inst_lb = opcode_0000011 & funct3_000;
+    logic inst_lh;
+    assign inst_lh = opcode_0000011 & funct3_001;
+    logic inst_lw;
+    assign inst_lw = opcode_0000011 & funct3_010;
+    logic inst_lwu;
+    assign inst_lwu = (ENABLE_RV64) & opcode_0000011 & funct3_110;
+    logic inst_ld;
+    assign inst_ld = (ENABLE_RV64) & opcode_0000011 & funct3_011;
+    logic inst_lbu;
+    assign inst_lbu = opcode_0000011 & funct3_100;
+    logic inst_lhu;
+    assign inst_lhu = opcode_0000011 & funct3_101;
+    logic inst_sb;
+    assign inst_sb = opcode_0100011 & funct3_000;
+    logic inst_sh;
+    assign inst_sh = opcode_0100011 & funct3_001;
+    logic inst_sw;
+    assign inst_sw = opcode_0100011 & funct3_010;
+    logic inst_sd;
+    assign inst_sd = (ENABLE_RV64) & opcode_0100011 & funct3_011;
+    logic inst_addi;
+    assign inst_addi = opcode_0010011 & funct3_000;
+    logic inst_slti;
+    assign inst_slti = opcode_0010011 & funct3_010;
+    logic inst_sltiu;
+    assign inst_sltiu = opcode_0010011 & funct3_011;
+    logic inst_xori;
+    assign inst_xori = opcode_0010011 & funct3_100;
+    logic inst_ori;
+    assign inst_ori = opcode_0010011 & funct3_110;
+    logic inst_andi;
+    assign inst_andi = opcode_0010011 & funct3_111;
+    logic inst_slli;
+    assign inst_slli = opcode_0010011 & funct3_001 & inst_slli_funct_valid;
+    logic inst_srli;
+    assign inst_srli = opcode_0010011 & funct3_101 & inst_srli_funct_valid;
+    logic inst_srai;
+    assign inst_srai = opcode_0010011 & funct3_101 & inst_srai_funct_valid;
+    logic inst_addiw;
+    assign inst_addiw = (ENABLE_RV64) & opcode_0011011 & funct3_000;
+    logic inst_slliw;
+    assign inst_slliw = (ENABLE_RV64) & opcode_0011011 & funct3_001 & funct7_0000000;
+    logic inst_srliw;
+    assign inst_srliw = (ENABLE_RV64) & opcode_0011011 & funct3_101 & funct7_0000000;
+    logic inst_sraiw;
+    assign inst_sraiw = (ENABLE_RV64) & opcode_0011011 & funct3_101 & funct7_0100000;
+    logic inst_add;
+    assign inst_add = opcode_0110011 & funct3_000 & funct7_0000000;
+    logic inst_sub;
+    assign inst_sub = opcode_0110011 & funct3_000 & funct7_0100000;
+    logic inst_sll;
+    assign inst_sll = opcode_0110011 & funct3_001 & funct7_0000000;
+    logic inst_slt;
+    assign inst_slt = opcode_0110011 & funct3_010 & funct7_0000000;
+    logic inst_sltu;
+    assign inst_sltu = opcode_0110011 & funct3_011 & funct7_0000000;
+    logic inst_xor;
+    assign inst_xor = opcode_0110011 & funct3_100 & funct7_0000000;
+    logic inst_srl;
+    assign inst_srl = opcode_0110011 & funct3_101 & funct7_0000000;
+    logic inst_sra;
+    assign inst_sra = opcode_0110011 & funct3_101 & funct7_0100000;
+    logic inst_or;
+    assign inst_or = opcode_0110011 & funct3_110 & funct7_0000000;
+    logic inst_and;
+    assign inst_and = opcode_0110011 & funct3_111 & funct7_0000000;
+    logic inst_addw;
+    assign inst_addw = (ENABLE_RV64) & opcode_0111011 & funct3_000 & funct7_0000000;
+    logic inst_subw;
+    assign inst_subw = (ENABLE_RV64) & opcode_0111011 & funct3_000 & funct7_0100000;
+    logic inst_sllw;
+    assign inst_sllw = (ENABLE_RV64) & opcode_0111011 & funct3_001 & funct7_0000000;
+    logic inst_srlw;
+    assign inst_srlw = (ENABLE_RV64) & opcode_0111011 & funct3_101 & funct7_0000000;
+    logic inst_sraw;
+    assign inst_sraw = (ENABLE_RV64) & opcode_0111011 & funct3_101 & funct7_0100000;
+    logic inst_slli_uw;
+    assign inst_slli_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0011011 & funct3_001 & funct6_000010;
+    logic inst_add_uw;
+    assign inst_add_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0111011 & funct3_000 & funct7_0000100;
+    logic inst_sh1add;
+    assign inst_sh1add = (ENABLE_ZBA) & opcode_0110011 & funct3_010 & funct7_0010000;
+    logic inst_sh2add;
+    assign inst_sh2add = (ENABLE_ZBA) & opcode_0110011 & funct3_100 & funct7_0010000;
+    logic inst_sh3add;
+    assign inst_sh3add = (ENABLE_ZBA) & opcode_0110011 & funct3_110 & funct7_0010000;
+    logic inst_sh1add_uw;
+    assign inst_sh1add_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0111011 & funct3_010 & funct7_0010000;
+    logic inst_sh2add_uw;
+    assign inst_sh2add_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0111011 & funct3_100 & funct7_0010000;
+    logic inst_sh3add_uw;
+    assign inst_sh3add_uw = ((ENABLE_RV64) && (ENABLE_ZBA)) & opcode_0111011 & funct3_110 & funct7_0010000;
+    logic inst_andn;
+    assign inst_andn = (ENABLE_ZBB) & opcode_0110011 & funct3_111 & funct7_0100000;
+    logic inst_orn;
+    assign inst_orn = (ENABLE_ZBB) & opcode_0110011 & funct3_110 & funct7_0100000;
+    logic inst_xnor;
+    assign inst_xnor = (ENABLE_ZBB) & opcode_0110011 & funct3_100 & funct7_0100000;
+    logic inst_clz;
+    assign inst_clz = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00000;
+    logic inst_ctz;
+    assign inst_ctz = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00001;
+    logic inst_cpop;
+    assign inst_cpop = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00010;
+    logic inst_clzw;
+    assign inst_clzw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0011011 & funct3_001 & funct7_0110000 & rs2_00000;
+    logic inst_ctzw;
+    assign inst_ctzw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0011011 & funct3_001 & funct7_0110000 & rs2_00001;
+    logic inst_cpopw;
+    assign inst_cpopw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0011011 & funct3_001 & funct7_0110000 & rs2_00010;
+    logic inst_min;
+    assign inst_min = (ENABLE_ZBB) & opcode_0110011 & funct3_100 & funct7_0000101;
+    logic inst_minu;
+    assign inst_minu = (ENABLE_ZBB) & opcode_0110011 & funct3_101 & funct7_0000101;
+    logic inst_max;
+    assign inst_max = (ENABLE_ZBB) & opcode_0110011 & funct3_110 & funct7_0000101;
+    logic inst_maxu;
+    assign inst_maxu = (ENABLE_ZBB) & opcode_0110011 & funct3_111 & funct7_0000101;
+    logic inst_orc_b;
+    assign inst_orc_b = (ENABLE_ZBB) & opcode_0010011 & funct3_101 & funct7_0010100 & rs2_00111;
+    logic inst_rev8;
+    assign inst_rev8 = (ENABLE_ZBB) & opcode_0010011 & funct3_101 &
                      inst_rev8_funct_valid & rs2_11000;
-    wire inst_rol = (ENABLE_ZBB) & opcode_0110011 & funct3_001 & funct7_0110000;
-    wire inst_ror = (ENABLE_ZBB) & opcode_0110011 & funct3_101 & funct7_0110000;
-    wire inst_rolw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0111011 & funct3_001 & funct7_0110000;
-    wire inst_rorw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0111011 & funct3_101 & funct7_0110000;
-    wire inst_rori = (ENABLE_ZBB) & opcode_0010011 & funct3_101 &
+    logic inst_rol;
+    assign inst_rol = (ENABLE_ZBB) & opcode_0110011 & funct3_001 & funct7_0110000;
+    logic inst_ror;
+    assign inst_ror = (ENABLE_ZBB) & opcode_0110011 & funct3_101 & funct7_0110000;
+    logic inst_rolw;
+    assign inst_rolw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0111011 & funct3_001 & funct7_0110000;
+    logic inst_rorw;
+    assign inst_rorw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0111011 & funct3_101 & funct7_0110000;
+    logic inst_rori;
+    assign inst_rori = (ENABLE_ZBB) & opcode_0010011 & funct3_101 &
                      inst_rori_funct_valid;
-    wire inst_roriw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0011011 & funct3_101 & funct7_0110000;
-    wire inst_sext_b = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00100;
-    wire inst_sext_h = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00101;
-    wire inst_zext_h = (ENABLE_ZBB) & inst_zext_h_opcode &
+    logic inst_roriw;
+    assign inst_roriw = ((ENABLE_RV64) && (ENABLE_ZBB)) & opcode_0011011 & funct3_101 & funct7_0110000;
+    logic inst_sext_b;
+    assign inst_sext_b = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00100;
+    logic inst_sext_h;
+    assign inst_sext_h = (ENABLE_ZBB) & opcode_0010011 & funct3_001 & funct7_0110000 & rs2_00101;
+    logic inst_zext_h;
+    assign inst_zext_h = (ENABLE_ZBB) & inst_zext_h_opcode &
                        funct3_100 & funct7_0000100 & rs2_00000;
-    wire inst_bset = (ENABLE_ZBS) & opcode_0110011 & funct3_001 & funct7_0010100;
-    wire inst_bext = (ENABLE_ZBS) & opcode_0110011 & funct3_101 & funct7_0100100;
-    wire inst_bseti = (ENABLE_ZBS) & opcode_0010011 & funct3_001 &
+    logic inst_bset;
+    assign inst_bset = (ENABLE_ZBS) & opcode_0110011 & funct3_001 & funct7_0010100;
+    logic inst_bext;
+    assign inst_bext = (ENABLE_ZBS) & opcode_0110011 & funct3_101 & funct7_0100100;
+    logic inst_bseti;
+    assign inst_bseti = (ENABLE_ZBS) & opcode_0010011 & funct3_001 &
                       inst_bseti_funct_valid;
-    wire inst_bexti = (ENABLE_ZBS) & opcode_0010011 & funct3_101 &
+    logic inst_bexti;
+    assign inst_bexti = (ENABLE_ZBS) & opcode_0010011 & funct3_101 &
                       inst_bexti_funct_valid;
-    wire inst_bclr = (ENABLE_ZBS) & opcode_0110011 & funct3_001 & funct7_0100100;
-    wire inst_bclri = (ENABLE_ZBS) & opcode_0010011 & funct3_001 &
+    logic inst_bclr;
+    assign inst_bclr = (ENABLE_ZBS) & opcode_0110011 & funct3_001 & funct7_0100100;
+    logic inst_bclri;
+    assign inst_bclri = (ENABLE_ZBS) & opcode_0010011 & funct3_001 &
                       inst_bclri_funct_valid;
-    wire inst_binv = (ENABLE_ZBS) & opcode_0110011 & funct3_001 & funct7_0110100;
-    wire inst_binvi = (ENABLE_ZBS) & opcode_0010011 & funct3_001 &
+    logic inst_binv;
+    assign inst_binv = (ENABLE_ZBS) & opcode_0110011 & funct3_001 & funct7_0110100;
+    logic inst_binvi;
+    assign inst_binvi = (ENABLE_ZBS) & opcode_0010011 & funct3_001 &
                       inst_binvi_funct_valid;
-    wire inst_clmul = (ENABLE_ZBC) & opcode_0110011 & funct3_001 & funct7_0000101;
-    wire inst_clmulr = (ENABLE_ZBC) & opcode_0110011 & funct3_010 & funct7_0000101;
-    wire inst_clmulh = (ENABLE_ZBC) & opcode_0110011 & funct3_011 & funct7_0000101;
-    wire inst_fence = opcode_0001111 & funct3_000;
-    wire inst_ecall = (inst == `INST_ECALL);
-    wire inst_ebreak = (inst == `INST_EBREAK);
-    wire inst_fence_i = opcode_0001111 & funct3_001;
-    wire inst_csrrw = opcode_1110011 & funct3_001;
-    wire inst_csrrs = opcode_1110011 & funct3_010;
-    wire inst_csrrc = opcode_1110011 & funct3_011;
-    wire inst_csrrwi = opcode_1110011 & funct3_101;
-    wire inst_csrrsi = opcode_1110011 & funct3_110;
-    wire inst_csrrci = opcode_1110011 & funct3_111;
-    wire inst_mul_type = opcode_0110011 | ((ENABLE_RV64) & opcode_0111011);
-    wire inst_div_type = opcode_0110011 | ((ENABLE_RV64) & opcode_0111011);
-    wire inst_mulw = (ENABLE_RV64) & opcode_0111011 & funct3_000 & funct7_0000001;
-    wire inst_divw = (ENABLE_RV64) & opcode_0111011 & funct3_100 & funct7_0000001;
-    wire inst_divuw = (ENABLE_RV64) & opcode_0111011 & funct3_101 & funct7_0000001;
-    wire inst_remw = (ENABLE_RV64) & opcode_0111011 & funct3_110 & funct7_0000001;
-    wire inst_remuw = (ENABLE_RV64) & opcode_0111011 & funct3_111 & funct7_0000001;
-    wire inst_mul_low = opcode_0110011 & funct3_000 & funct7_0000001;
-    wire inst_mul = inst_mul_low | inst_mulw;
-    wire inst_mulh = opcode_0110011 & funct3_001 & funct7_0000001;
-    wire inst_mulhsu = opcode_0110011 & funct3_010 & funct7_0000001;
-    wire inst_mulhu = opcode_0110011 & funct3_011 & funct7_0000001;
-    wire inst_div = inst_div_type & funct3_100 & funct7_0000001;
-    wire inst_divu = inst_div_type & funct3_101 & funct7_0000001;
-    wire inst_rem = inst_div_type & funct3_110 & funct7_0000001;
-    wire inst_remu = inst_div_type & funct3_111 & funct7_0000001;
-    wire inst_nop = (inst == `INST_NOP);
-    wire inst_wfi = (inst == `INST_WFI);
-    wire inst_mret = (inst == `INST_MRET);
-    wire inst_dret = (inst == `INST_DRET);
-    wire inst_sret = (inst == 32'h10200073);
-    wire inst_sfence_vma = opcode_1110011 & funct3_000 & (funct7 == 7'b0001001);
-    wire amo_width_w = funct3_010;
-    wire amo_width_d = ((ENABLE_RV64) && (ENABLE_A)) & funct3_011;
-    wire inst_amo_width_valid;
-    wire inst_amo_base;
+    logic inst_clmul;
+    assign inst_clmul = (ENABLE_ZBC) & opcode_0110011 & funct3_001 & funct7_0000101;
+    logic inst_clmulr;
+    assign inst_clmulr = (ENABLE_ZBC) & opcode_0110011 & funct3_010 & funct7_0000101;
+    logic inst_clmulh;
+    assign inst_clmulh = (ENABLE_ZBC) & opcode_0110011 & funct3_011 & funct7_0000101;
+    logic inst_fence;
+    assign inst_fence = opcode_0001111 & funct3_000;
+    logic inst_ecall;
+    assign inst_ecall = (inst == `INST_ECALL);
+    logic inst_ebreak;
+    assign inst_ebreak = (inst == `INST_EBREAK);
+    logic inst_fence_i;
+    assign inst_fence_i = opcode_0001111 & funct3_001;
+    logic inst_csrrw;
+    assign inst_csrrw = opcode_1110011 & funct3_001;
+    logic inst_csrrs;
+    assign inst_csrrs = opcode_1110011 & funct3_010;
+    logic inst_csrrc;
+    assign inst_csrrc = opcode_1110011 & funct3_011;
+    logic inst_csrrwi;
+    assign inst_csrrwi = opcode_1110011 & funct3_101;
+    logic inst_csrrsi;
+    assign inst_csrrsi = opcode_1110011 & funct3_110;
+    logic inst_csrrci;
+    assign inst_csrrci = opcode_1110011 & funct3_111;
+    logic inst_mul_type;
+    assign inst_mul_type = opcode_0110011 | ((ENABLE_RV64) & opcode_0111011);
+    logic inst_div_type;
+    assign inst_div_type = opcode_0110011 | ((ENABLE_RV64) & opcode_0111011);
+    logic inst_mulw;
+    assign inst_mulw = (ENABLE_RV64) & opcode_0111011 & funct3_000 & funct7_0000001;
+    logic inst_divw;
+    assign inst_divw = (ENABLE_RV64) & opcode_0111011 & funct3_100 & funct7_0000001;
+    logic inst_divuw;
+    assign inst_divuw = (ENABLE_RV64) & opcode_0111011 & funct3_101 & funct7_0000001;
+    logic inst_remw;
+    assign inst_remw = (ENABLE_RV64) & opcode_0111011 & funct3_110 & funct7_0000001;
+    logic inst_remuw;
+    assign inst_remuw = (ENABLE_RV64) & opcode_0111011 & funct3_111 & funct7_0000001;
+    logic inst_mul_low;
+    assign inst_mul_low = opcode_0110011 & funct3_000 & funct7_0000001;
+    logic inst_mul;
+    assign inst_mul = inst_mul_low | inst_mulw;
+    logic inst_mulh;
+    assign inst_mulh = opcode_0110011 & funct3_001 & funct7_0000001;
+    logic inst_mulhsu;
+    assign inst_mulhsu = opcode_0110011 & funct3_010 & funct7_0000001;
+    logic inst_mulhu;
+    assign inst_mulhu = opcode_0110011 & funct3_011 & funct7_0000001;
+    logic inst_div;
+    assign inst_div = inst_div_type & funct3_100 & funct7_0000001;
+    logic inst_divu;
+    assign inst_divu = inst_div_type & funct3_101 & funct7_0000001;
+    logic inst_rem;
+    assign inst_rem = inst_div_type & funct3_110 & funct7_0000001;
+    logic inst_remu;
+    assign inst_remu = inst_div_type & funct3_111 & funct7_0000001;
+    logic inst_nop;
+    assign inst_nop = (inst == `INST_NOP);
+    logic inst_wfi;
+    assign inst_wfi = (inst == `INST_WFI);
+    logic inst_mret;
+    assign inst_mret = (inst == `INST_MRET);
+    logic inst_dret;
+    assign inst_dret = (inst == `INST_DRET);
+    logic inst_sret;
+    assign inst_sret = (inst == 32'h10200073);
+    logic inst_sfence_vma;
+    assign inst_sfence_vma = opcode_1110011 & funct3_000 & (funct7 == 7'b0001001);
+    logic amo_width_w;
+    assign amo_width_w = funct3_010;
+    logic amo_width_d;
+    assign amo_width_d = ((ENABLE_RV64) && (ENABLE_A)) & funct3_011;
+    logic inst_amo_width_valid;
+    logic inst_amo_base;
     logic [`AMO_OP_WIDTH-1:0] inst_amo_op;
     logic inst_amo_known;
-    wire inst_lr;
-    wire inst_sc;
-    wire inst_type_amo_rmw;
-    wire inst_type_atomic;
-    wire inst_amo_d;
-    wire inst_amo_w;
+    logic inst_lr;
+    logic inst_sc;
+    logic inst_type_amo_rmw;
+    logic inst_type_atomic;
+    logic inst_amo_d;
+    logic inst_amo_w;
 
     generate
         if (ENABLE_A) begin : gen_a_decode
@@ -412,33 +578,48 @@ module idu_decode #(
     endgenerate
 
     // 将指令分类 - 提前计算常用指令类型分组，避免重复判断
-    wire inst_type_load = inst_lb | inst_lh | inst_lw | inst_lbu | inst_lhu | inst_lwu | inst_ld;
-    wire inst_type_store = inst_sb | inst_sh | inst_sw | inst_sd;
-    wire inst_type_branch = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
-    wire inst_type_op_imm = inst_addi | inst_slti | inst_sltiu | inst_xori | inst_ori | inst_andi |
+    logic inst_type_load;
+    assign inst_type_load = inst_lb | inst_lh | inst_lw | inst_lbu | inst_lhu | inst_lwu | inst_ld;
+    logic inst_type_store;
+    assign inst_type_store = inst_sb | inst_sh | inst_sw | inst_sd;
+    logic inst_type_branch;
+    assign inst_type_branch = inst_beq | inst_bne | inst_blt | inst_bge | inst_bltu | inst_bgeu;
+    logic inst_type_op_imm;
+    assign inst_type_op_imm = inst_addi | inst_slti | inst_sltiu | inst_xori | inst_ori | inst_andi |
                             inst_slli | inst_srli | inst_srai;
-    wire inst_type_op = inst_add | inst_sub | inst_sll | inst_slt | inst_sltu | inst_xor |
+    logic inst_type_op;
+    assign inst_type_op = inst_add | inst_sub | inst_sll | inst_slt | inst_sltu | inst_xor |
                         inst_srl | inst_sra | inst_or | inst_and;
-    wire inst_type_op_imm_32 = inst_addiw | inst_slliw | inst_srliw | inst_sraiw;
-    wire inst_type_op_32 = inst_addw | inst_subw | inst_sllw | inst_srlw | inst_sraw;
-    wire inst_type_op_imm_zba = inst_slli_uw;
-    wire inst_type_op_zba = inst_add_uw | inst_sh1add | inst_sh2add | inst_sh3add |
+    logic inst_type_op_imm_32;
+    assign inst_type_op_imm_32 = inst_addiw | inst_slliw | inst_srliw | inst_sraiw;
+    logic inst_type_op_32;
+    assign inst_type_op_32 = inst_addw | inst_subw | inst_sllw | inst_srlw | inst_sraw;
+    logic inst_type_op_imm_zba;
+    assign inst_type_op_imm_zba = inst_slli_uw;
+    logic inst_type_op_zba;
+    assign inst_type_op_zba = inst_add_uw | inst_sh1add | inst_sh2add | inst_sh3add |
                              inst_sh1add_uw | inst_sh2add_uw | inst_sh3add_uw;
-    wire inst_type_op_imm_zbb = inst_clz | inst_ctz | inst_cpop |
+    logic inst_type_op_imm_zbb;
+    assign inst_type_op_imm_zbb = inst_clz | inst_ctz | inst_cpop |
                                 inst_clzw | inst_ctzw | inst_cpopw |
                                 inst_orc_b | inst_rev8 | inst_rori | inst_roriw |
                                 inst_sext_b | inst_sext_h | inst_zext_h;
-    wire inst_type_op_zbb = inst_andn | inst_orn | inst_xnor |
+    logic inst_type_op_zbb;
+    assign inst_type_op_zbb = inst_andn | inst_orn | inst_xnor |
                             inst_min | inst_max | inst_minu | inst_maxu |
                             inst_rol | inst_ror | inst_rolw | inst_rorw;
-    wire inst_type_op_zbs = inst_bset | inst_bext | inst_bclr | inst_binv;
-    wire inst_type_op_imm_zbs = inst_bseti | inst_bexti | inst_bclri | inst_binvi;
-    wire inst_type_op_mul_low = 1'b0;
-    wire inst_type_csr = inst_csrrw | inst_csrrs | inst_csrrc | inst_csrrwi | inst_csrrsi | inst_csrrci;
+    logic inst_type_op_zbs;
+    assign inst_type_op_zbs = inst_bset | inst_bext | inst_bclr | inst_binv;
+    logic inst_type_op_imm_zbs;
+    assign inst_type_op_imm_zbs = inst_bseti | inst_bexti | inst_bclri | inst_binvi;
+    logic inst_type_op_mul_low;
+    assign inst_type_op_mul_low = 1'b0;
+    logic inst_type_csr;
+    assign inst_type_csr = inst_csrrw | inst_csrrs | inst_csrrc | inst_csrrwi | inst_csrrsi | inst_csrrci;
     // CSR 指令只能访问本核实现的寄存器。未实现地址必须进入
     // illegal-instruction 处理，不能当作返回零的普通 CSR 读改写。
-    wire implemented_csr =
-        (inst[31:20] == `CSR_MSTATUS) || (inst[31:20] == `CSR_MISA) ||
+    logic implemented_csr;
+    assign implemented_csr = (inst[31:20] == `CSR_MSTATUS) || (inst[31:20] == `CSR_MISA) ||
         (inst[31:20] == `CSR_MEDELEG) || (inst[31:20] == `CSR_MIDELEG) ||
         (inst[31:20] == `CSR_MIE) || (inst[31:20] == `CSR_MTVEC) ||
         (inst[31:20] == `CSR_MCOUNTEREN) || (inst[31:20] == `CSR_MSCRATCH) ||
@@ -453,49 +634,100 @@ module idu_decode #(
                           (inst[31:20] == `CSR_TIMEH))) ||
         (inst[31:20] == `CSR_MVENDORID) || (inst[31:20] == `CSR_MARCHID) ||
         (inst[31:20] == `CSR_MIMPID) || (inst[31:20] == `CSR_MHARTID);
-    wire csr_write_attempt = inst_csrrw || inst_csrrwi ||
+    logic csr_write_attempt;
+    assign csr_write_attempt = inst_csrrw || inst_csrrwi ||
         ((inst_csrrs || inst_csrrc) && (rs1 != 5'd0)) ||
         ((inst_csrrsi || inst_csrrci) && (rs1 != 5'd0));
-    wire csr_read_only = (inst[31:30] == 2'b11);
-    wire unsupported_csr = inst_type_csr &&
+    logic csr_read_only;
+    assign csr_read_only = (inst[31:30] == 2'b11);
+    logic unsupported_csr;
+    assign unsupported_csr = inst_type_csr &&
         (!implemented_csr || (csr_read_only && csr_write_attempt));
 
     // 优化乘除法类型指令判断，避免重复逻辑
-    wire inst_type_mul = inst_mul | inst_mulh | inst_mulhsu | inst_mulhu |
+    logic inst_type_mul;
+    assign inst_type_mul = inst_mul | inst_mulh | inst_mulhsu | inst_mulhu |
                          inst_clmul | inst_clmulh | inst_clmulr;
-    wire inst_type_div = inst_div | inst_divu | inst_rem | inst_remu;
-    wire inst_type_muldiv = inst_type_mul | inst_type_div;
+    logic inst_type_div;
+    assign inst_type_div = inst_div | inst_divu | inst_rem | inst_remu;
+    logic inst_type_muldiv;
+    assign inst_type_muldiv = inst_type_mul | inst_type_div;
 
     // 立即数指令分组
-    wire inst_i_type = inst_addi | inst_addiw | inst_slti | inst_sltiu | inst_xori | inst_ori | inst_andi | inst_type_load | inst_jalr;
-    wire inst_shift_i_type = inst_slli | inst_srli | inst_srai | inst_slli_uw | inst_rori |
+    logic inst_i_type;
+    assign inst_i_type = inst_addi | inst_addiw | inst_slti | inst_sltiu | inst_xori | inst_ori | inst_andi | inst_type_load | inst_jalr;
+    logic inst_shift_i_type;
+    assign inst_shift_i_type = inst_slli | inst_srli | inst_srai | inst_slli_uw | inst_rori |
                              inst_bseti | inst_bexti | inst_bclri | inst_binvi;
-    wire inst_shiftw_i_type = inst_slliw | inst_srliw | inst_sraiw | inst_roriw;
-    wire inst_csr_i_type = inst_csrrwi | inst_csrrsi | inst_csrrci;
+    logic inst_shiftw_i_type;
+    assign inst_shiftw_i_type = inst_slliw | inst_srliw | inst_sraiw | inst_roriw;
+    logic inst_csr_i_type;
+    assign inst_csr_i_type = inst_csrrwi | inst_csrrsi | inst_csrrci;
 
-    // 立即数控制信号优化
-    wire inst_sel_u_imm = inst_lui | inst_auipc;
-    wire inst_sel_j_imm = inst_jal;
-    wire inst_sel_jr_imm = inst_jalr;
-    wire inst_sel_b_imm = inst_type_branch;
-    wire inst_sel_s_imm = inst_type_store;
-    wire inst_sel_i_imm = inst_i_type;
-    wire inst_sel_csr_imm = inst_csr_i_type;
-    wire inst_sel_shift_imm = inst_shift_i_type;
-    wire inst_sel_shiftw_imm = inst_shiftw_i_type;
+    // 立即数选择控制（inst_jalr 已并入 inst_i_type，消除重复的 jr 立即数通道）
+    logic inst_sel_u_imm;
+    logic inst_sel_j_imm;
+    logic inst_sel_b_imm;
+    logic inst_sel_s_imm;
+    logic inst_sel_i_imm;
+    logic inst_sel_csr_imm;
+    logic inst_sel_shift_imm;
+    logic inst_sel_shiftw_imm;
 
-    // 立即数选择
-    assign dec_imm_o = ({`REG_DATA_WIDTH{inst_sel_u_imm}} & inst_u_type_imm) |
-                       ({`REG_DATA_WIDTH{inst_sel_j_imm}} & inst_j_type_imm) |
-                       ({`REG_DATA_WIDTH{inst_sel_jr_imm}} & inst_jr_type_imm) |
-                       ({`REG_DATA_WIDTH{inst_sel_b_imm}} & inst_b_type_imm) |
-                       ({`REG_DATA_WIDTH{inst_sel_s_imm}} & inst_s_type_imm) |
-                       ({`REG_DATA_WIDTH{inst_sel_i_imm}} & inst_i_type_imm) |
-                       ({`REG_DATA_WIDTH{inst_sel_csr_imm}} & inst_csr_type_imm) |
-                       ({`REG_DATA_WIDTH{inst_sel_shift_imm}} & inst_shift_type_imm) |
-                       ({`REG_DATA_WIDTH{inst_sel_shiftw_imm}} & inst_shiftw_type_imm);
+    assign inst_sel_u_imm      = inst_lui | inst_auipc;
+    assign inst_sel_j_imm      = inst_jal;
+    assign inst_sel_b_imm      = inst_type_branch;
+    assign inst_sel_s_imm      = inst_type_store;
+    assign inst_sel_i_imm      = inst_i_type;
+    assign inst_sel_csr_imm    = inst_csr_i_type;
+    assign inst_sel_shift_imm  = inst_shift_i_type;
+    assign inst_sel_shiftw_imm = inst_shiftw_i_type;
 
-    wire [`DECINFO_ALU_BUS_WIDTH-1:0] dec_alu_info_bus;
+    // 按 RISC-V 立即数位段共享规律折叠多路选择，显著减少 LUT 与 MUXF 开销
+    logic        imm_sel_bsi;
+    logic        imm_sel_jbsi;
+    logic        imm_sel_uj;
+    logic        imm_sel_jis_low;
+    logic        imm_sel_bs;
+    logic        imm_sel_is_bit0;
+    logic        imm_sign_jbsi;
+    logic        imm_sign_bsi;
+    logic [31:0] dec_imm_low32;
+
+    assign imm_sel_bsi     = inst_sel_b_imm | inst_sel_s_imm | inst_sel_i_imm;
+    assign imm_sel_jbsi    = inst_sel_j_imm | imm_sel_bsi;
+    assign imm_sel_uj      = inst_sel_u_imm | inst_sel_j_imm;
+    assign imm_sel_jis_low = inst_sel_j_imm | inst_sel_i_imm | inst_sel_shift_imm | inst_sel_shiftw_imm;
+    assign imm_sel_bs      = inst_sel_b_imm | inst_sel_s_imm;
+    assign imm_sel_is_bit0 = inst_sel_i_imm | inst_sel_shift_imm | inst_sel_shiftw_imm;
+    assign imm_sign_jbsi   = imm_sel_jbsi & inst[31];
+    assign imm_sign_bsi    = imm_sel_bsi  & inst[31];
+
+    assign dec_imm_low32[31:20] = ({12{inst_sel_u_imm}} & inst[31:20]) | {12{imm_sign_jbsi}};
+    assign dec_imm_low32[19:12] = ({8{imm_sel_uj}} & inst[19:12])      | {8{imm_sign_bsi}};
+    assign dec_imm_low32[11]    = (inst_sel_j_imm & inst[20]) |
+                                  (inst_sel_b_imm & inst[7])  |
+                                  ((inst_sel_s_imm | inst_sel_i_imm) & inst[31]);
+    assign dec_imm_low32[10:6]  = {5{imm_sel_jbsi}} & inst[30:26];
+    assign dec_imm_low32[5]     = (imm_sel_jbsi | inst_sel_shift_imm) & inst[25];
+    assign dec_imm_low32[4:1]   = ({4{imm_sel_jis_low}}  & inst[24:21]) |
+                                  ({4{imm_sel_bs}}       & inst[11:8])  |
+                                  ({4{inst_sel_csr_imm}} & inst[19:16]);
+    assign dec_imm_low32[0]     = (imm_sel_is_bit0  & inst[20]) |
+                                  (inst_sel_s_imm   & inst[7])  |
+                                  (inst_sel_csr_imm & inst[15]);
+
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_imm_ext
+            logic imm_sign_ext64;
+            assign imm_sign_ext64 = (inst_sel_u_imm | imm_sel_jbsi) & inst[31];
+            assign dec_imm_o      = {{(`REG_DATA_WIDTH-32){imm_sign_ext64}}, dec_imm_low32};
+        end else begin : gen_rv32_imm_ext
+            assign dec_imm_o = dec_imm_low32[`REG_DATA_WIDTH-1:0];
+        end
+    endgenerate
+
+    logic [`DECINFO_ALU_BUS_WIDTH-1:0] dec_alu_info_bus;
     assign dec_alu_info_bus[`DECINFO_GRP_BUS]    = `DECINFO_GRP_ALU;
     assign dec_alu_info_bus[`DECINFO_ALU_LUI]    = inst_lui;
     assign dec_alu_info_bus[`DECINFO_ALU_AUIPC]  = inst_auipc;
@@ -557,7 +789,7 @@ module idu_decode #(
         end
     endgenerate
 
-    wire [`DECINFO_BJP_BUS_WIDTH-1:0] dec_bjp_info_bus;
+    logic [`DECINFO_BJP_BUS_WIDTH-1:0] dec_bjp_info_bus;
     assign dec_bjp_info_bus[`DECINFO_GRP_BUS]    = `DECINFO_GRP_BJP;
     assign dec_bjp_info_bus[`DECINFO_BJP_JUMP]   = inst_jal | inst_jalr;
     assign dec_bjp_info_bus[`DECINFO_BJP_BEQ]    = inst_beq;
@@ -568,7 +800,7 @@ module idu_decode #(
     assign dec_bjp_info_bus[`DECINFO_BJP_BGEU]   = inst_bgeu;
     assign dec_bjp_info_bus[`DECINFO_BJP_OP1RS1] = inst_jalr;
 
-    wire [`DECINFO_MULDIV_BUS_WIDTH-1:0] dec_muldiv_info_bus;
+    logic [`DECINFO_MULDIV_BUS_WIDTH-1:0] dec_muldiv_info_bus;
     assign dec_muldiv_info_bus[`DECINFO_GRP_BUS]       = `DECINFO_GRP_MULDIV;
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_MUL]    = inst_mul;
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_MULH]   = inst_mulh | inst_mulw;
@@ -586,7 +818,7 @@ module idu_decode #(
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_OP_DIV] = inst_type_div;
     assign dec_muldiv_info_bus[`DECINFO_MULDIV_WORD]   = inst_mulw | inst_divw | inst_divuw | inst_remw | inst_remuw;
 
-    wire [`DECINFO_CSR_BUS_WIDTH-1:0] dec_csr_info_bus;
+    logic [`DECINFO_CSR_BUS_WIDTH-1:0] dec_csr_info_bus;
     assign dec_csr_info_bus[`DECINFO_GRP_BUS]     = `DECINFO_GRP_CSR;
     assign dec_csr_info_bus[`DECINFO_CSR_CSRRW]   = inst_csrrw | inst_csrrwi;
     assign dec_csr_info_bus[`DECINFO_CSR_CSRRS]   = inst_csrrs | inst_csrrsi;
@@ -594,7 +826,7 @@ module idu_decode #(
     assign dec_csr_info_bus[`DECINFO_CSR_RS1IMM]  = inst_csrrwi | inst_csrrsi | inst_csrrci;
     assign dec_csr_info_bus[`DECINFO_CSR_CSRADDR] = inst[31:20];
 
-    wire [`DECINFO_MEM_BUS_WIDTH-1:0] dec_mem_info_bus;
+    logic [`DECINFO_MEM_BUS_WIDTH-1:0] dec_mem_info_bus;
     assign dec_mem_info_bus[`DECINFO_GRP_BUS]      = `DECINFO_GRP_MEM;
     assign dec_mem_info_bus[`DECINFO_MEM_LB]       = inst_lb;
     assign dec_mem_info_bus[`DECINFO_MEM_LH]       = inst_lh;
@@ -634,7 +866,7 @@ module idu_decode #(
         end
     endgenerate
 
-    wire [`DECINFO_SYS_BUS_WIDTH-1:0] dec_sys_info_bus;
+    logic [`DECINFO_SYS_BUS_WIDTH-1:0] dec_sys_info_bus;
     assign dec_sys_info_bus[`DECINFO_GRP_BUS]    = `DECINFO_GRP_SYS;
     assign dec_sys_info_bus[`DECINFO_SYS_ECALL]  = inst_ecall;
     assign dec_sys_info_bus[`DECINFO_SYS_EBREAK] = inst_ebreak;
@@ -644,28 +876,36 @@ module idu_decode #(
     assign dec_sys_info_bus[`DECINFO_SYS_FENCE]  = inst_fence | inst_fence_i;
 
     // 操作码逻辑优化
-    wire op_alu = inst_lui | inst_auipc | inst_type_op_imm | inst_type_op |
+    logic op_alu;
+    assign op_alu = inst_lui | inst_auipc | inst_type_op_imm | inst_type_op |
                   inst_type_op_imm_32 | inst_type_op_32 | inst_type_op_imm_zba | inst_type_op_zba |
                   inst_type_op_imm_zbb | inst_type_op_zbb | inst_type_op_zbs |
                   inst_type_op_imm_zbs;
-    wire op_bjp = inst_jal | inst_jalr | inst_type_branch;
-    wire op_muldiv = inst_type_muldiv;
-    wire op_csr = inst_type_csr && !unsupported_csr;
-    wire op_sys = inst_ebreak | inst_ecall | inst_nop | inst_wfi | inst_mret | inst_fence | inst_fence_i | inst_dret;
-    wire op_mem = inst_type_load | inst_type_store | inst_type_atomic;
-    wire valid_inst = op_alu | op_bjp | op_muldiv | op_csr | op_sys | op_mem;
+    logic op_bjp;
+    assign op_bjp = inst_jal | inst_jalr | inst_type_branch;
+    logic op_muldiv;
+    assign op_muldiv = inst_type_muldiv;
+    logic op_csr;
+    assign op_csr = inst_type_csr && !unsupported_csr;
+    logic op_sys;
+    assign op_sys = inst_ebreak | inst_ecall | inst_nop | inst_wfi | inst_mret | inst_fence | inst_fence_i | inst_dret;
+    logic op_mem;
+    assign op_mem = inst_type_load | inst_type_store | inst_type_atomic;
+    logic valid_inst;
+    assign valid_inst = op_alu | op_bjp | op_muldiv | op_csr | op_sys | op_mem;
 
-    wire [`DECINFO_WIDTH-1:0] dec_alu_info_ext    = dec_alu_info_bus;
-    wire [`DECINFO_WIDTH-1:0] dec_bjp_info_ext =
-        {{(`DECINFO_WIDTH-`DECINFO_BJP_BUS_WIDTH){1'b0}}, dec_bjp_info_bus};
-    wire [`DECINFO_WIDTH-1:0] dec_muldiv_info_ext =
-        {{(`DECINFO_WIDTH-`DECINFO_MULDIV_BUS_WIDTH){1'b0}}, dec_muldiv_info_bus};
-    wire [`DECINFO_WIDTH-1:0] dec_csr_info_ext =
-        {{(`DECINFO_WIDTH-`DECINFO_CSR_BUS_WIDTH){1'b0}}, dec_csr_info_bus};
-    wire [`DECINFO_WIDTH-1:0] dec_mem_info_ext =
-        {{(`DECINFO_WIDTH-`DECINFO_MEM_BUS_WIDTH){1'b0}}, dec_mem_info_bus};
-    wire [`DECINFO_WIDTH-1:0] dec_sys_info_ext =
-        {{(`DECINFO_WIDTH-`DECINFO_SYS_BUS_WIDTH){1'b0}}, dec_sys_info_bus};
+    logic [`DECINFO_WIDTH-1:0] dec_alu_info_ext;
+    assign dec_alu_info_ext = dec_alu_info_bus;
+    logic [`DECINFO_WIDTH-1:0] dec_bjp_info_ext;
+    assign dec_bjp_info_ext = {{(`DECINFO_WIDTH-`DECINFO_BJP_BUS_WIDTH){1'b0}}, dec_bjp_info_bus};
+    logic [`DECINFO_WIDTH-1:0] dec_muldiv_info_ext;
+    assign dec_muldiv_info_ext = {{(`DECINFO_WIDTH-`DECINFO_MULDIV_BUS_WIDTH){1'b0}}, dec_muldiv_info_bus};
+    logic [`DECINFO_WIDTH-1:0] dec_csr_info_ext;
+    assign dec_csr_info_ext = {{(`DECINFO_WIDTH-`DECINFO_CSR_BUS_WIDTH){1'b0}}, dec_csr_info_bus};
+    logic [`DECINFO_WIDTH-1:0] dec_mem_info_ext;
+    assign dec_mem_info_ext = {{(`DECINFO_WIDTH-`DECINFO_MEM_BUS_WIDTH){1'b0}}, dec_mem_info_bus};
+    logic [`DECINFO_WIDTH-1:0] dec_sys_info_ext;
+    assign dec_sys_info_ext = {{(`DECINFO_WIDTH-`DECINFO_SYS_BUS_WIDTH){1'b0}}, dec_sys_info_bus};
 
     // 下列 ALU 操作位都由完整的合法 ALU 译码条件直接产生，因此每一位本身已经包含 op_alu 条件
     // 这些操作位绕过共享分组选择器，宽类别位继续使用原有有效条件
@@ -673,7 +913,7 @@ module idu_decode #(
     // 该处理不改变非法 funct 编码的译码结果
     function automatic [`DECINFO_WIDTH-1:0]
         make_alu_self_qualified_mask;
-        reg [`DECINFO_WIDTH-1:0] mask;
+        logic [`DECINFO_WIDTH-1:0] mask;
         begin
             mask = {`DECINFO_WIDTH{1'b0}};
             mask[`DECINFO_ALU_LUI] = 1'b1;
@@ -695,15 +935,15 @@ module idu_decode #(
 
     localparam logic [`DECINFO_WIDTH-1:0] ALU_SELF_QUALIFIED_MASK =
         make_alu_self_qualified_mask();
-    wire [`DECINFO_WIDTH-1:0] qualified_dec_alu_info =
-        dec_alu_info_ext &
+    logic [`DECINFO_WIDTH-1:0] qualified_dec_alu_info;
+    assign qualified_dec_alu_info = dec_alu_info_ext &
         ({`DECINFO_WIDTH{op_alu}} | ALU_SELF_QUALIFIED_MASK);
 
     // 每个 SYS 操作位同样由形成 op_sys 的完整译码条件直接产生，只有共享分组字段需要汇总选择器
     // 直接放行精确操作位，可以使 DRET 等无关译码结果不进入 NOP 和 EBREAK 的组合逻辑
     function automatic [`DECINFO_WIDTH-1:0]
         make_sys_self_qualified_mask;
-        reg [`DECINFO_WIDTH-1:0] mask;
+        logic [`DECINFO_WIDTH-1:0] mask;
         begin
             mask = {`DECINFO_WIDTH{1'b0}};
             mask[`DECINFO_SYS_ECALL] = 1'b1;
@@ -718,8 +958,8 @@ module idu_decode #(
 
     localparam logic [`DECINFO_WIDTH-1:0] SYS_SELF_QUALIFIED_MASK =
         make_sys_self_qualified_mask();
-    wire [`DECINFO_WIDTH-1:0] qualified_dec_sys_info =
-        dec_sys_info_ext &
+    logic [`DECINFO_WIDTH-1:0] qualified_dec_sys_info;
+    assign qualified_dec_sys_info = dec_sys_info_ext &
         ({`DECINFO_WIDTH{op_sys}} | SYS_SELF_QUALIFIED_MASK);
 
     assign dec_info_bus_o = qualified_dec_alu_info |
@@ -731,7 +971,8 @@ module idu_decode #(
 
 
     // 是否需要访问rs1寄存器 - 优化为使用指令类型判断
-    wire access_rs1 = (~inst_lui) & (~inst_auipc) & (~inst_jal) & 
+    logic access_rs1;
+    assign access_rs1 = (~inst_lui) & (~inst_auipc) & (~inst_jal) & 
                       (~inst_ecall) & (~inst_ebreak) & (~inst_csr_i_type) & 
                       (~inst_nop) & (~inst_wfi) & (~inst_fence) & (~inst_fence_i) & (~inst_mret);
 
@@ -742,7 +983,8 @@ module idu_decode #(
     assign rs1_re_o     = access_rs1 && (rs1 != 0);
 
     // 是否需要访问rs2寄存器
-    wire access_rs2 = inst_type_op | inst_type_op_32 | inst_type_op_zba | inst_type_op_zbb |
+    logic access_rs2;
+    assign access_rs2 = inst_type_op | inst_type_op_32 | inst_type_op_zba | inst_type_op_zbb |
                       inst_type_op_zbs |
                       inst_type_muldiv | inst_type_store | inst_type_branch |
                       inst_sc | inst_type_amo_rmw;
@@ -753,8 +995,10 @@ module idu_decode #(
     // 是否需要访问rd寄存器，优化逻辑：
     // 1. 只有真正需要写回的指令才会置位access_rd
     // 2. 当rd=x0时不进行写回操作（RISC-V架构规定）
-    wire rd_not_zero = (rd != 5'h0);
-    wire access_rd = (inst_lui | inst_auipc | inst_jal | inst_jalr | 
+    logic rd_not_zero;
+    assign rd_not_zero = (rd != 5'h0);
+    logic access_rd;
+    assign access_rd = (inst_lui | inst_auipc | inst_jal | inst_jalr | 
                      inst_type_load | inst_type_op_imm | inst_type_op_imm_32 | inst_type_op |
                      inst_type_op_32 | inst_type_op_imm_zba | inst_type_op_zba |
                      inst_type_op_imm_zbb | inst_type_op_zbb | inst_type_op_zbs |
@@ -767,40 +1011,7 @@ module idu_decode #(
 
     assign csr_we_o    = op_csr;
 
-    // 检查非法移位量和 RV64 专属指令
-    wire rv32_illegal_64_opcode = !(ENABLE_RV64) & (
-        opcode_0011011 |
-        opcode_0111011 |
-        (opcode_0000011 & (funct3_011 | funct3_110)) |
-        (opcode_0100011 & funct3_011) |
-        (opcode_0101111 & funct3_011)
-    );
-    wire amo_illegal = opcode_0101111 &&
-                       ENABLE_A &&
-                       (!inst_amo_width_valid ||
-                        ((funct5 == 5'b00010) && !rs2_00000) ||
-                        !inst_amo_known);
-    wire rv32_opimm_zbb_special = inst_clz | inst_ctz | inst_cpop |
-                                  inst_orc_b | inst_rev8 | inst_rori |
-                                  inst_sext_b | inst_sext_h;
-    wire rv32_opimm_zbs_special = inst_bseti | inst_bexti | inst_bclri | inst_binvi;
-    wire slli_illegal_shamt = !(ENABLE_RV64) & opcode_0010011 & funct3_001 &
-                              ~(funct7_0000000 | rv32_opimm_zbb_special | rv32_opimm_zbs_special);
-    wire sri_illegal_shamt = !(ENABLE_RV64) & opcode_0010011 & funct3_101 &
-                             ~(funct7_0000000 | funct7_0100000 |
-                               rv32_opimm_zbb_special | rv32_opimm_zbs_special);
-    wire rv64_opimm_zbb_special = inst_clz | inst_ctz | inst_cpop |
-                                  inst_orc_b | inst_rev8 | inst_rori |
-                                  inst_sext_b | inst_sext_h;
-    wire rv64_shift_illegal = (ENABLE_RV64) & opcode_0010011 &
-                              ~(rv64_opimm_zbb_special | inst_bseti | inst_bexti |
-                                inst_bclri | inst_binvi) &
-                              ((funct3_001 & ~funct6_000000) |
-                               (funct3_101 & ~(funct6_000000 | funct6_010000)));
-
-    // 上方显式拒绝的编码都不属于任何合法操作分组，ID 级只需携带公共的非法指令位
-    // 该位由指令有效状态控制，输入无效时其余译码字段无需保持确定值
-    // 非法判断直接由公共合法性归约产生，可以从异步保留 RAM 的读取路径移除额外的特例逻辑
+    // 非法指令标志直接由所有合法指令分组的公共归约结果取反得到，移除冗余未用特例连线
     assign illegal_inst_o = !valid_inst;
 
     // ex_info_bus_o类型编码

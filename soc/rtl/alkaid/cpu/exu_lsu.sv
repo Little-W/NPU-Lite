@@ -96,6 +96,8 @@ module exu_lsu #(
 
     input wire lsu_hot_cache_hit_i,
     input wire lsu_hot_cache_way_i,
+    input wire [C_M_AXI_DATA_WIDTH-1:0] dtcm_early_rdata_i,
+    output wire lsu_early_dtcm_ready_o,
     output wire lsu_hot_cache_ready_o,
     output wire lsu_hot_cache_meta_valid_o,
     output wire [C_M_AXI_ADDR_WIDTH-1:0] lsu_hot_cache_meta_addr_o,
@@ -124,6 +126,9 @@ C_M_AXI_DATA_WIDTH/8
     output wire lsu_hot_cache_meta_store_pending_valid_o,
     output wire [`DTCM_ADDR_WIDTH-$clog2(C_M_AXI_DATA_WIDTH/8)-1:0]
         lsu_hot_cache_meta_store_pending_beat_o,
+    // 预握手热缓存全清与填充取消通知（与 write_addr_fire 完全解耦）
+    output wire lsu_hot_cache_meta_full_clear_o,
+    output wire lsu_hot_cache_meta_fill_preflight_o,
 
     // 寄存器写回接口
     output wire [ `REG_DATA_WIDTH-1:0] reg_wdata_o,
@@ -200,16 +205,16 @@ C_M_AXI_DATA_WIDTH/8
     // by the interconnect without a protocol shim.
     assign M_AXI_AWID    = {C_M_AXI_ID_WIDTH{1'b1}};
     assign M_AXI_AWLEN   = 8'd0;
-    assign M_AXI_AWSIZE  = $clog2(C_M_AXI_DATA_WIDTH / 8);
+    assign M_AXI_AWSIZE  = BUS_BYTE_IDX_WIDTH[2:0];
     assign M_AXI_AWBURST = 2'b01;
-    wire atomic_lock_active;
+    logic atomic_lock_active;
     assign M_AXI_AWLOCK  = atomic_lock_active;
     assign M_AXI_AWCACHE = 4'b0000;
     assign M_AXI_AWQOS   = 4'b0000;
     assign M_AXI_WLAST   = 1'b1;
     assign M_AXI_ARID    = {C_M_AXI_ID_WIDTH{1'b1}};
     assign M_AXI_ARLEN   = 8'd0;
-    assign M_AXI_ARSIZE  = $clog2(C_M_AXI_DATA_WIDTH / 8);
+    assign M_AXI_ARSIZE  = BUS_BYTE_IDX_WIDTH[2:0];
     assign M_AXI_ARBURST = 2'b01;
     assign M_AXI_ARLOCK  = atomic_lock_active;
     assign M_AXI_ARCACHE = 4'b0000;
@@ -246,28 +251,20 @@ C_M_AXI_DATA_WIDTH/8
         `DTCM_ADDR_WIDTH - BUS_BYTE_IDX_WIDTH - HOT_CACHE_INDEX_BITS;
     localparam int HOT_CACHE_OFFSET_BEAT_WIDTH = `DTCM_ADDR_WIDTH - BUS_BYTE_IDX_WIDTH;
     localparam int HOT_CACHE_DTCM_TAG_WIDTH = C_M_AXI_ADDR_WIDTH - `DTCM_ADDR_WIDTH;
-    localparam logic [C_M_AXI_ADDR_WIDTH-1:0] HOT_CACHE_DTCM_BASE = `DTCM_BASE_ADDR;
+    localparam logic [C_M_AXI_ADDR_WIDTH-1:0] HOT_CACHE_DTCM_BASE = C_M_AXI_ADDR_WIDTH'(`DTCM_BASE_ADDR);
     localparam logic [HOT_CACHE_DTCM_TAG_WIDTH-1:0] HOT_CACHE_DTCM_TAG =
         HOT_CACHE_DTCM_BASE[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH];
+    // 5 级 RV32 非寄存 DTCM 性能配置启用发射级 DTCM 提前读，替代有损热缓存数据阵列
+    localparam bit USE_EARLY_DTCM_READ =
+        ENABLE_LSU_HOT_CACHE && !ENABLE_RV64 && (PIPELINE_STAGES == 5) && (`DTCM_REGISTER_RDATA == 0);
 
     // 地址低位决定字节选择和非对齐处理；完整地址保留给 AXI 请求端口
-    wire [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index;
-    wire                          valid_op;  // 有效操作信号（无中断且有内存请求）
-    wire                          rv64_mem_op_lwu;
-    wire                          rv64_mem_op_ld;
-    wire                          rv64_mem_op_sd;
-    wire [   `REG_DATA_WIDTH-1:0] normal_store_data_bus;
-
-    // AXI byte lanes are selected by WSTRB relative to the aligned bus beat.
-    // Shift narrow stores together with their mask; otherwise an RV64 store
-    // to byte lanes 4..7 (for example PLIC priority[12]) writes zeros.
-    function automatic [`REG_DATA_WIDTH-1:0] align_store_data_bus(
-        input [`REG_DATA_WIDTH-1:0] data_i,
-        input [BUS_BYTE_IDX_WIDTH-1:0] byte_index_i);
-        begin
-            align_store_data_bus = data_i << (byte_index_i * 8);
-        end
-    endfunction
+    logic [BUS_BYTE_IDX_WIDTH-1:0] mem_addr_index;
+    logic                          valid_op;  // 有效操作信号（无中断且有内存请求）
+    logic                          rv64_mem_op_lwu;
+    logic                          rv64_mem_op_ld;
+    logic                          rv64_mem_op_sd;
+    logic [   `REG_DATA_WIDTH-1:0] normal_store_data_bus;
 
     // RV64 专有读写类型在 RV32 配置固定为零，避免未使用宽数据判断进入逻辑
     // RV64 数据宽度相关的读写类型单独生成，RV32 不保留这些扩展控制位
@@ -283,7 +280,8 @@ C_M_AXI_DATA_WIDTH/8
         end
     endgenerate
 
-    wire [2:0] mem_load_type_i =
+    logic [2:0] mem_load_type_i;
+    assign mem_load_type_i =
         mem_op_lb_i ? LOAD_TYPE_LB :
         mem_op_lh_i ? LOAD_TYPE_LH :
         mem_op_lbu_i ? LOAD_TYPE_LBU :
@@ -291,13 +289,14 @@ C_M_AXI_DATA_WIDTH/8
         rv64_mem_op_lwu ? LOAD_TYPE_LWU :
         rv64_mem_op_ld ? LOAD_TYPE_LD :
         LOAD_TYPE_LW;
-    wire [1:0] mem_store_size_i =
+    logic [1:0] mem_store_size_i;
+    assign mem_store_size_i =
         rv64_mem_op_sd ? MEM_SIZE_DWORD :
         mem_op_sw_i ? MEM_SIZE_WORD :
         mem_op_sh_i ? MEM_SIZE_HALF :
         MEM_SIZE_BYTE;
     // 原子操作独占普通请求入口，避免同一周期产生相互冲突的总线命令
-    wire atomic_req;
+    logic atomic_req;
     // 原子请求仅在启用 A 扩展时进入专用处理状态，普通配置固定为非原子访问
     generate
         if (ENABLE_A) begin : gen_a_req_gate
@@ -306,27 +305,29 @@ C_M_AXI_DATA_WIDTH/8
             assign atomic_req = 1'b0;
         end
     endgenerate
-    wire                            normal_req_mem = req_mem_i && !atomic_req;
+    logic normal_req_mem;
+    assign normal_req_mem = req_mem_i && !atomic_req;
 
     // 明确声明下方请求和响应逻辑使用的内部信号，避免依赖隐式网络
-    wire                            read_req_valid;
-    wire                            write_req_valid;
+    logic                            read_req_valid;
+    logic                            write_req_valid;
 
     // 跨自然字访问分成两次总线操作，第二次信息完整保存以等待第一次结束
-    wire                            split_second_valid;
-    wire                            split_second_is_store;
-    wire [                     2:0] split_second_load_type;
-    wire [                     1:0] split_second_store_size;
-    wire [     `REG_ADDR_WIDTH-1:0] split_second_rd_addr;
-    wire [  C_M_AXI_ADDR_WIDTH-1:0] split_second_mem_addr;
-    wire [     `REG_DATA_WIDTH-1:0] split_second_mem_wdata;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask;
-    wire [    `COMMIT_ID_WIDTH-1:0] split_second_commit_id;
-    wire                            split_second_ticket_valid;
-    wire [                     1:0] split_second_orig_index;
+    logic                            split_second_valid;
+    logic                            split_second_is_store;
+    logic [                     2:0] split_second_load_type;
+    logic [                     1:0] split_second_store_size;
+    logic [     `REG_ADDR_WIDTH-1:0] split_second_rd_addr;
+    logic [  C_M_AXI_ADDR_WIDTH-1:0] split_second_mem_addr;
+    logic                            split_second_hit_dtcm;
+    logic [     `REG_DATA_WIDTH-1:0] split_second_mem_wdata;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask;
+    logic [    `COMMIT_ID_WIDTH-1:0] split_second_commit_id;
+    logic                            split_second_ticket_valid;
+    logic [                     1:0] split_second_orig_index;
 
-    wire                            split_read_hold_valid;
-    wire [                    31:0] split_read_hold_data;
+    logic                            split_read_hold_valid;
+    logic [                    31:0] split_read_hold_data;
 
     // 输入请求FIFO相关参数和信号
     localparam INPUT_FIFO_DEPTH = 2;
@@ -335,60 +336,57 @@ C_M_AXI_DATA_WIDTH/8
     localparam [INPUT_FIFO_CNT_WIDTH-1:0] INPUT_FIFO_COUNT_ONE = 1;
     localparam [INPUT_FIFO_CNT_WIDTH-1:0] INPUT_FIFO_COUNT_PRE_FULL = INPUT_FIFO_DEPTH - 1;
 
-    // 输入请求FIFO指针、计数器和状态
-    // 深度为二的输入 FIFO 解耦发射与 AXI 握手，指针和计数只记录请求队列状态
-    reg [INPUT_FIFO_PTR_WIDTH-1:0] input_fifo_wr_ptr;
-    reg [INPUT_FIFO_PTR_WIDTH-1:0] input_fifo_rd_ptr;
-    reg [INPUT_FIFO_CNT_WIDTH-1:0] input_fifo_count;
-    reg input_fifo_empty;
-    reg input_fifo_full;
+    // 输入请求FIFO计数器和状态（深度为二的移位头队列，slot0 恒为队头以消除读指针选择器）
+    logic [INPUT_FIFO_CNT_WIDTH-1:0] input_fifo_count;
+    logic input_fifo_empty;
+    logic input_fifo_full;
 
     // 深度为二的请求队列使用显式寄存器，避免 Vivado 将浅数组推导为 LUTRAM
-    reg [2:0] input_fifo0_load_type;
-    reg [2:0] input_fifo1_load_type;
-    reg [1:0] input_fifo0_store_size;
-    reg [1:0] input_fifo1_store_size;
-    reg input_fifo0_is_store;
-    reg input_fifo1_is_store;
-    reg [4:0] input_fifo0_rd_addr;
-    reg [4:0] input_fifo1_rd_addr;
-    reg [C_M_AXI_ADDR_WIDTH-1:0] input_fifo0_mem_addr;
-    reg [C_M_AXI_ADDR_WIDTH-1:0] input_fifo1_mem_addr;
+    logic [2:0] input_fifo0_load_type;
+    logic [2:0] input_fifo1_load_type;
+    logic [1:0] input_fifo0_store_size;
+    logic [1:0] input_fifo1_store_size;
+    logic input_fifo0_is_store;
+    logic input_fifo1_is_store;
+    logic [4:0] input_fifo0_rd_addr;
+    logic [4:0] input_fifo1_rd_addr;
+    logic [C_M_AXI_ADDR_WIDTH-1:0] input_fifo0_mem_addr;
+    logic [C_M_AXI_ADDR_WIDTH-1:0] input_fifo1_mem_addr;
     // 这些字段用于向发射级报告热缓存地址冲突和访问类别
     // 输入 FIFO 同时保存紧凑地址和访问类别
     // 请求出队时无需从完整 AXI 地址重新判断类别
-    reg input_fifo0_hot_cacheable;
-    reg input_fifo1_hot_cacheable;
-    reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] input_fifo0_hot_beat;
-    reg [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] input_fifo1_hot_beat;
-    reg input_fifo0_hot_mask_full;
-    reg input_fifo1_hot_mask_full;
-    reg input_fifo0_hot_mask_any;
-    reg input_fifo1_hot_mask_any;
-    reg input_fifo0_hot_split_word_first;
-    reg input_fifo1_hot_split_word_first;
-    reg [`REG_DATA_WIDTH-1:0] input_fifo0_mem_wdata;
-    reg [`REG_DATA_WIDTH-1:0] input_fifo1_mem_wdata;
-    reg [C_M_AXI_DATA_WIDTH/8-1:0] input_fifo0_mem_wmask;
-    reg [C_M_AXI_DATA_WIDTH/8-1:0] input_fifo1_mem_wmask;
-    reg [`COMMIT_ID_WIDTH-1:0] input_fifo0_commit_id;
-    reg [`COMMIT_ID_WIDTH-1:0] input_fifo1_commit_id;
-    reg input_fifo0_ticket_valid;
-    reg input_fifo1_ticket_valid;
+    logic input_fifo0_hot_cacheable;
+    logic input_fifo1_hot_cacheable;
+    logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] input_fifo0_hot_beat;
+    logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] input_fifo1_hot_beat;
+    logic input_fifo0_hot_mask_full;
+    logic input_fifo1_hot_mask_full;
+    logic input_fifo0_hot_mask_any;
+    logic input_fifo1_hot_mask_any;
+    logic input_fifo0_hot_split_word_first;
+    logic input_fifo1_hot_split_word_first;
+    logic [`REG_DATA_WIDTH-1:0] input_fifo0_mem_wdata;
+    logic [`REG_DATA_WIDTH-1:0] input_fifo1_mem_wdata;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] input_fifo0_mem_wmask;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] input_fifo1_mem_wmask;
+    logic [`COMMIT_ID_WIDTH-1:0] input_fifo0_commit_id;
+    logic [`COMMIT_ID_WIDTH-1:0] input_fifo1_commit_id;
+    logic input_fifo0_ticket_valid;
+    logic input_fifo1_ticket_valid;
 
     // 输入FIFO状态信号
-    wire input_fifo_wr_en;
-    wire input_fifo_rd_en;
-    wire input_fifo_wr_allow;  // 允许写入
-    wire input_fifo_rd_allow;  // 允许读取
-    wire [                     1:0] input_fifo_op;        // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
+    logic input_fifo_wr_en;
+    logic input_fifo_rd_en;
+    logic input_fifo_wr_allow;  // 允许写入
+    logic input_fifo_rd_allow;  // 允许读取
+    logic [                     1:0] input_fifo_op;        // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
 
     // 输入FIFO保护机制
     assign input_fifo_wr_allow = !input_fifo_full;
     assign input_fifo_rd_allow = !input_fifo_empty;
 
     // 输入源选择 - 如果FIFO非空则使用FIFO输出，否则使用直接输入
-    wire effective_from_split_second;
+    logic effective_from_split_second;
     // 拆分访问路径保存首拍属性和第二拍请求，确保两次传输作为一条架构访存完成
     generate
         if (ENABLE_MISALIGNED_DATA) begin : gen_misaligned_split_second_gate
@@ -398,84 +396,98 @@ C_M_AXI_DATA_WIDTH/8
         end
     endgenerate
 
-    wire effective_req_mem_i =
+    logic effective_req_mem_i;
+    assign effective_req_mem_i =
         effective_from_split_second ? 1'b1 :
         (input_fifo_empty ? normal_req_mem : 1'b1);
-    wire [2:0] input_fifo_load_type_rd =
-        input_fifo_rd_ptr ? input_fifo1_load_type : input_fifo0_load_type;
-    wire [1:0] input_fifo_store_size_rd =
-        input_fifo_rd_ptr ? input_fifo1_store_size : input_fifo0_store_size;
-    wire input_fifo_is_store_rd = input_fifo_rd_ptr ? input_fifo1_is_store : input_fifo0_is_store;
-    wire [4:0] input_fifo_rd_addr_rd =
-        input_fifo_rd_ptr ? input_fifo1_rd_addr : input_fifo0_rd_addr;
-    wire [C_M_AXI_ADDR_WIDTH-1:0] input_fifo_mem_addr_rd =
-        input_fifo_rd_ptr ? input_fifo1_mem_addr : input_fifo0_mem_addr;
-    wire [`REG_DATA_WIDTH-1:0] input_fifo_mem_wdata_rd =
-        input_fifo_rd_ptr ? input_fifo1_mem_wdata : input_fifo0_mem_wdata;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] input_fifo_mem_wmask_rd =
-        input_fifo_rd_ptr ? input_fifo1_mem_wmask : input_fifo0_mem_wmask;
-    wire [`COMMIT_ID_WIDTH-1:0] input_fifo_commit_id_rd =
-        input_fifo_rd_ptr ? input_fifo1_commit_id : input_fifo0_commit_id;
-    wire input_fifo_ticket_valid_rd =
-        input_fifo_rd_ptr ? input_fifo1_ticket_valid :
-                            input_fifo0_ticket_valid;
-    wire [2:0] effective_load_type_i =
+    // 移位头队列直接输出 slot0，节省一级读指针 LUT 选择器
+    logic [2:0] input_fifo_load_type_rd;
+    assign input_fifo_load_type_rd = input_fifo0_load_type;
+    logic [1:0] input_fifo_store_size_rd;
+    assign input_fifo_store_size_rd = input_fifo0_store_size;
+    logic input_fifo_is_store_rd;
+    assign input_fifo_is_store_rd = input_fifo0_is_store;
+    logic [4:0] input_fifo_rd_addr_rd;
+    assign input_fifo_rd_addr_rd = input_fifo0_rd_addr;
+    logic [C_M_AXI_ADDR_WIDTH-1:0] input_fifo_mem_addr_rd;
+    assign input_fifo_mem_addr_rd = input_fifo0_mem_addr;
+    logic [`REG_DATA_WIDTH-1:0] input_fifo_mem_wdata_rd;
+    assign input_fifo_mem_wdata_rd = input_fifo0_mem_wdata;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] input_fifo_mem_wmask_rd;
+    assign input_fifo_mem_wmask_rd = input_fifo0_mem_wmask;
+    logic [`COMMIT_ID_WIDTH-1:0] input_fifo_commit_id_rd;
+    assign input_fifo_commit_id_rd = input_fifo0_commit_id;
+    logic input_fifo_ticket_valid_rd;
+    assign input_fifo_ticket_valid_rd = input_fifo0_ticket_valid;
+    logic [2:0] effective_load_type_i;
+    assign effective_load_type_i =
         effective_from_split_second ? split_second_load_type :
         (input_fifo_empty ? mem_load_type_i : input_fifo_load_type_rd);
-    wire [1:0] effective_store_size_i =
+    logic [1:0] effective_store_size_i;
+    assign effective_store_size_i =
         effective_from_split_second ? split_second_store_size :
         (input_fifo_empty ? mem_store_size_i : input_fifo_store_size_rd);
-    wire effective_mem_op_load_i =
+    logic effective_mem_op_load_i;
+    assign effective_mem_op_load_i =
         effective_from_split_second ? !split_second_is_store :
         (input_fifo_empty ? mem_op_load_i : !input_fifo_is_store_rd);
-    wire effective_mem_op_store_i =
+    logic effective_mem_op_store_i;
+    assign effective_mem_op_store_i =
         effective_from_split_second ? split_second_is_store :
         (input_fifo_empty ? mem_op_store_i : input_fifo_is_store_rd);
-    wire [4:0] effective_rd_addr_i = COMPACT_STAGE3_WADDR ? `ZeroReg :
+    logic [4:0] effective_rd_addr_i;
+    assign effective_rd_addr_i = COMPACT_STAGE3_WADDR ? `ZeroReg :
         (effective_from_split_second ? split_second_rd_addr :
          (input_fifo_empty ? rd_addr_i : input_fifo_rd_addr_rd));
-    wire [C_M_AXI_ADDR_WIDTH-1:0] effective_mem_addr_i =
+    logic [C_M_AXI_ADDR_WIDTH-1:0] effective_mem_addr_i;
+    assign effective_mem_addr_i =
         effective_from_split_second ? split_second_mem_addr :
         (input_fifo_empty ? mem_addr_i : input_fifo_mem_addr_rd);
-    wire [`REG_DATA_WIDTH-1:0] effective_mem_wdata_i =
+    logic [`REG_DATA_WIDTH-1:0] effective_mem_wdata_i;
+    assign effective_mem_wdata_i =
         effective_from_split_second ? split_second_mem_wdata :
         (input_fifo_empty ? mem_wdata_i : input_fifo_mem_wdata_rd);
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_i =
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_i;
+    assign effective_mem_wmask_i =
         effective_from_split_second ? split_second_mem_wmask :
         (input_fifo_empty ? mem_wmask_i : input_fifo_mem_wmask_rd);
-    wire [`COMMIT_ID_WIDTH-1:0] effective_commit_id_i =
+    logic [`COMMIT_ID_WIDTH-1:0] effective_commit_id_i;
+    assign effective_commit_id_i =
         effective_from_split_second ? split_second_commit_id :
         (input_fifo_empty ? commit_id_i : input_fifo_commit_id_rd);
-    wire effective_ticket_valid_i =
+    logic effective_ticket_valid_i;
+    assign effective_ticket_valid_i =
         effective_from_split_second ? split_second_ticket_valid :
         (input_fifo_empty ? stage3_ticket_valid_i :
                             input_fifo_ticket_valid_rd);
 
     // 输入FIFO控制逻辑 - 简化为普通请求处理
-    wire normal_awvalid;
-    wire normal_wvalid;
-    wire normal_arvalid;
-    wire normal_bready;
-    wire normal_rready;
-    wire lsu_hot_cache_hit;
-    wire [C_M_AXI_DATA_WIDTH-1:0] lsu_hot_cache_rdata;
+    logic normal_awvalid;
+    logic normal_wvalid;
+    logic normal_arvalid;
+    logic normal_bready;
+    logic normal_rready;
+    logic lsu_hot_cache_hit;
+    logic [C_M_AXI_DATA_WIDTH-1:0] lsu_hot_cache_rdata;
 
-    wire effective_request_accepted = effective_req_mem_i && !int_assert_i &&
-                                      ((effective_mem_op_load_i &&
-                                        ((normal_arvalid && M_AXI_ARREADY) ||
-                                         lsu_hot_cache_hit)) ||
-                                       (effective_mem_op_store_i && normal_awvalid && M_AXI_AWREADY));
-    wire input_request_accepted = !effective_from_split_second && effective_request_accepted;
+    logic effective_request_accepted;
+    assign effective_request_accepted =
+        (normal_arvalid && M_AXI_ARREADY) ||
+        (effective_req_mem_i && !int_assert_i && effective_mem_op_load_i && lsu_hot_cache_hit) ||
+        (normal_awvalid && M_AXI_AWREADY);
+    logic input_request_accepted;
+    assign input_request_accepted = !effective_from_split_second && effective_request_accepted;
 
     // MEM 请求出现时先写入输入 FIFO；若 FIFO 为空且本拍已被 AXI 接受，则同拍弹出
     // 这样当前请求仍可直通，同时避免 FIFO 写入使能经过 AXI ready、IFU 和 BRU 组成的长控制路径
-    wire should_push_input_fifo = normal_req_mem && !int_assert_i && input_fifo_wr_allow;
+    logic should_push_input_fifo;
+    assign should_push_input_fifo = normal_req_mem && !int_assert_i && input_fifo_wr_allow;
 
     // 输入FIFO写入使能
     assign input_fifo_wr_en = should_push_input_fifo;
 
-    // 输入FIFO读取使能 - FIFO为空时允许push+pop丢弃已直通接受的当前请求
-    assign input_fifo_rd_en = (input_fifo_rd_allow || input_fifo_wr_en) && input_request_accepted;
+    // 输入FIFO读取使能 - input_request_accepted 为高时必有队头可弹或空队直通推入
+    assign input_fifo_rd_en = input_request_accepted;
 
     // 输入FIFO操作码生成
     assign input_fifo_op    = {input_fifo_wr_en, input_fifo_rd_en};
@@ -485,8 +497,10 @@ C_M_AXI_DATA_WIDTH/8
     assign valid_op         = effective_req_mem_i && !int_assert_i;
 
     // 直接使用输入的load和store信号 - 使用effective信号
-    wire is_load_op = effective_mem_op_load_i;
-    wire is_store_op = effective_mem_op_store_i;
+    logic is_load_op;
+    assign is_load_op = effective_mem_op_load_i;
+    logic is_store_op;
+    assign is_store_op = effective_mem_op_store_i;
 
     // FIFO相关参数定义
     localparam FIFO_DEPTH = 2;
@@ -494,96 +508,101 @@ C_M_AXI_DATA_WIDTH/8
     localparam FIFO_CNT_WIDTH = $clog2(FIFO_DEPTH + 1);
 
     // 读FIFO计数器和状态
-    reg [FIFO_PTR_WIDTH-1:0] read_fifo_wr_ptr;
-    reg [FIFO_PTR_WIDTH-1:0] read_fifo_rd_ptr;
-    reg [FIFO_CNT_WIDTH-1:0] read_fifo_count;
+    logic [FIFO_PTR_WIDTH-1:0] read_fifo_wr_ptr;
+    logic [FIFO_PTR_WIDTH-1:0] read_fifo_rd_ptr;
+    logic [FIFO_CNT_WIDTH-1:0] read_fifo_count;
     // 热缓存查询只需知道读 FIFO 是否为空，不需使用完整计数
     // 性能配置寄存该条件，使计数比较器不位于当前周期读旁路之前
     // 基础配置继续直接比较 FIFO 计数
-    reg read_fifo_empty_q;
-    reg  [            1:0] read_fifo_op;    // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
+    logic read_fifo_empty_q;
+    logic  [            1:0] read_fifo_op;    // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
 
     // 写FIFO计数器和状态
-    reg [FIFO_PTR_WIDTH-1:0] write_fifo_wr_ptr;
-    reg [FIFO_PTR_WIDTH-1:0] write_fifo_rd_ptr;
-    reg [FIFO_CNT_WIDTH-1:0] write_fifo_count;
-    reg write_fifo_empty_q;
-    reg  [            1:0] write_fifo_op;   // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
+    logic [FIFO_PTR_WIDTH-1:0] write_fifo_wr_ptr;
+    logic [FIFO_PTR_WIDTH-1:0] write_fifo_rd_ptr;
+    logic [FIFO_CNT_WIDTH-1:0] write_fifo_count;
+    logic write_fifo_empty_q;
+    logic  [            1:0] write_fifo_op;   // FIFO操作码：00-无操作，01-只弹出，10-只推入，11-同时推入弹出
 
     // 读写响应跟踪同样使用深度为二的显式寄存器，避免推导为 LUTRAM
-    reg [2:0] read_fifo0_load_type;
-    reg [2:0] read_fifo1_load_type;
-    reg [4:0] read_fifo0_rd_addr;
-    reg [4:0] read_fifo1_rd_addr;
-    reg [BUS_BYTE_IDX_WIDTH-1:0] read_fifo0_mem_addr_index;
-    reg [BUS_BYTE_IDX_WIDTH-1:0] read_fifo1_mem_addr_index;
-    // Retain the aligned address of each in-flight read so stores need only
-    // wait for true same-word dependencies.
-    reg [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0] read_fifo0_word_addr;
-    reg [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0] read_fifo1_word_addr;
-    reg [`COMMIT_ID_WIDTH-1:0] read_fifo0_commit_id;
-    reg [`COMMIT_ID_WIDTH-1:0] read_fifo1_commit_id;
-    reg read_fifo0_ticket_valid;
-    reg read_fifo1_ticket_valid;
-    wire curr_split_first;
-    wire curr_split_second;
-    wire [1:0] curr_split_index;
+    logic [2:0] read_fifo0_load_type;
+    logic [2:0] read_fifo1_load_type;
+    logic [4:0] read_fifo0_rd_addr;
+    logic [4:0] read_fifo1_rd_addr;
+    logic [BUS_BYTE_IDX_WIDTH-1:0] read_fifo0_mem_addr_index;
+    logic [BUS_BYTE_IDX_WIDTH-1:0] read_fifo1_mem_addr_index;
+    // 读写保序冲突采用低 8 位字地址保守比较（1 KB 别名窗口，0 CARRY4），消除 30 位全宽比较器关键路径
+    localparam int ORDER_CONFLICT_TAG_WIDTH = 8;
+    logic [ORDER_CONFLICT_TAG_WIDTH-1:0] read_fifo0_word_addr;
+    logic [ORDER_CONFLICT_TAG_WIDTH-1:0] read_fifo1_word_addr;
+    logic [`COMMIT_ID_WIDTH-1:0] read_fifo0_commit_id;
+    logic [`COMMIT_ID_WIDTH-1:0] read_fifo1_commit_id;
+    logic read_fifo0_ticket_valid;
+    logic read_fifo1_ticket_valid;
+    logic curr_split_first;
+    logic curr_split_second;
+    logic [1:0] curr_split_index;
 
-    reg [`REG_DATA_WIDTH-1:0] write_fifo0_data;
-    reg [`REG_DATA_WIDTH-1:0] write_fifo1_data;
-    reg [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo0_strb;
-    reg [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo1_strb;
+    logic [`REG_DATA_WIDTH-1:0] write_fifo0_data;
+    logic [`REG_DATA_WIDTH-1:0] write_fifo1_data;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo0_strb;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo1_strb;
 
     // 读写FIFO状态信号
-    wire read_fifo_empty;
-    wire read_fifo_full;
-    wire write_fifo_empty;
+    logic read_fifo_empty;
+    logic read_fifo_full;
+    logic write_fifo_empty;
     // 热缓存完成判断只检查写 FIFO 是否为空
     // 本块单独保存该状态，避免热缓存、普通写请求、AXI 写通道和访存 stall 共用同一高扇出触发器输出
     // 仅启用热缓存时生成该副本，两个状态位使用相同更新规则
-    wire write_fifo_empty_for_hot_cache;
-    wire write_fifo_full;
-    wire read_fifo_wr_allow;  // 允许写入
-    wire read_fifo_rd_allow;  // 允许读取
-    wire write_fifo_wr_allow;  // 允许写入
-    wire write_fifo_rd_allow;  // 允许读取
-    wire axi_rready;
-    wire axi_bready;
+    logic write_fifo_empty_for_hot_cache;
+    logic write_fifo_full;
+    logic read_fifo_wr_allow;  // 允许写入
+    logic read_fifo_rd_allow;  // 允许读取
+    logic write_fifo_wr_allow;  // 允许写入
+    logic write_fifo_rd_allow;  // 允许读取
+    logic axi_rready;
+    logic axi_bready;
     localparam int WRITE_RESP_DEPTH = 4;
     localparam int WRITE_RESP_CNT_WIDTH = $clog2(WRITE_RESP_DEPTH + 1);
     localparam int WRITE_RESP_PTR_WIDTH =
         (WRITE_RESP_DEPTH > 1) ? $clog2(WRITE_RESP_DEPTH) : 1;
-    localparam int WRITE_RESP_ADDR_WIDTH =
-        C_M_AXI_ADDR_WIDTH - BUS_BYTE_IDX_WIDTH;
-    reg [WRITE_RESP_CNT_WIDTH-1:0] write_resp_count;
-    reg [WRITE_RESP_PTR_WIDTH-1:0] write_resp_wr_ptr;
-    reg [WRITE_RESP_PTR_WIDTH-1:0] write_resp_rd_ptr;
-    reg [WRITE_RESP_DEPTH-1:0] write_resp_addr_valid;
-    reg [WRITE_RESP_ADDR_WIDTH-1:0]
+    localparam int WRITE_RESP_ADDR_WIDTH = ORDER_CONFLICT_TAG_WIDTH;
+    logic [WRITE_RESP_CNT_WIDTH-1:0] write_resp_count;
+    logic [WRITE_RESP_PTR_WIDTH-1:0] write_resp_wr_ptr;
+    logic [WRITE_RESP_PTR_WIDTH-1:0] write_resp_rd_ptr;
+    logic [WRITE_RESP_DEPTH-1:0] write_resp_addr_valid;
+    logic [WRITE_RESP_ADDR_WIDTH-1:0]
         write_resp_word_addr [0:WRITE_RESP_DEPTH-1];
-    wire write_resp_pending = |write_resp_count;
-    wire write_resp_full = (write_resp_count == WRITE_RESP_DEPTH[WRITE_RESP_CNT_WIDTH-1:0]);
-    wire write_addr_fire;
-    wire write_data_fire;
-    wire write_resp_fire;
-    wire write_addr_allow;
-    wire read_after_write_clear;
-    reg  read_after_write_word_conflict;
-    reg  write_data_sent_before_addr;
-    wire normal_read_response;
-    wire queued_read_response;
-    wire atomic_stall;
-    wire atomic_busy;
+    logic write_resp_pending;
+    assign write_resp_pending = |write_resp_count;
+    logic write_resp_full;
+    assign write_resp_full = (write_resp_count == WRITE_RESP_DEPTH[WRITE_RESP_CNT_WIDTH-1:0]);
+    logic write_addr_fire;
+    logic write_data_fire;
+    logic write_resp_fire;
+    logic write_addr_allow;
+    logic read_after_write_clear;
+    logic  read_after_write_word_conflict;
+    logic  write_data_sent_before_addr;
+    logic normal_read_response;
+    logic queued_read_response;
+    logic atomic_stall;
+    logic atomic_busy;
+    logic amo_idle_ff;
+    logic amo_idle_next;
 
     // FIFO状态计算 - 使用计数器
-    wire read_fifo_empty_from_count = (read_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
+    logic read_fifo_empty_from_count;
+    assign read_fifo_empty_from_count = (read_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
     assign read_fifo_full = (read_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);
-    wire write_fifo_empty_from_count = (write_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
+    logic write_fifo_empty_from_count;
+    assign write_fifo_empty_from_count = (write_fifo_count == {FIFO_CNT_WIDTH{1'b0}});
     assign write_fifo_full = (write_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);
 
     generate
         if (ENABLE_LSU_HOT_CACHE) begin : gen_registered_fifo_empty
-            reg write_fifo_empty_for_hot_cache_q;
+            logic write_fifo_empty_for_hot_cache_q;
 
             assign read_fifo_empty                = read_fifo_empty_q;
             assign write_fifo_empty               = write_fifo_empty_q;
@@ -633,62 +652,96 @@ C_M_AXI_DATA_WIDTH/8
     assign write_fifo_rd_allow = !write_fifo_empty;
 
     // 从FIFO中获取当前处理的请求信息 - 使用effective信号
-    wire [BUS_BYTE_IDX_WIDTH-1:0] curr_mem_addr_index =
+    logic [BUS_BYTE_IDX_WIDTH-1:0] curr_mem_addr_index;
+    assign curr_mem_addr_index =
         read_fifo_rd_ptr ? read_fifo1_mem_addr_index : read_fifo0_mem_addr_index;
-    wire [2:0] curr_load_type = read_fifo_rd_ptr ? read_fifo1_load_type : read_fifo0_load_type;
-    wire [`REG_ADDR_WIDTH-1:0] curr_rd_addr =
+    logic [2:0] curr_load_type;
+    assign curr_load_type = read_fifo_rd_ptr ? read_fifo1_load_type : read_fifo0_load_type;
+    logic [`REG_ADDR_WIDTH-1:0] curr_rd_addr;
+    assign curr_rd_addr =
         read_fifo_rd_ptr ? read_fifo1_rd_addr : read_fifo0_rd_addr;
-    wire [`COMMIT_ID_WIDTH-1:0] curr_commit_id =
+    logic [`COMMIT_ID_WIDTH-1:0] curr_commit_id;
+    assign curr_commit_id =
         read_fifo_rd_ptr ? read_fifo1_commit_id : read_fifo0_commit_id;
-    wire curr_ticket_valid = read_fifo_rd_ptr ? read_fifo1_ticket_valid : read_fifo0_ticket_valid;
-    wire [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0]
-        curr_read_word_addr = read_fifo_rd_ptr ? read_fifo1_word_addr :
-                                                 read_fifo0_word_addr;
-    wire [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0]
-        next_read_word_addr = read_fifo_rd_ptr ? read_fifo0_word_addr :
-                                                 read_fifo1_word_addr;
-    wire [C_M_AXI_ADDR_WIDTH-BUS_BYTE_IDX_WIDTH-1:0]
-        effective_word_addr =
-            effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+    logic curr_ticket_valid;
+    assign curr_ticket_valid = read_fifo_rd_ptr ? read_fifo1_ticket_valid : read_fifo0_ticket_valid;
+    logic [ORDER_CONFLICT_TAG_WIDTH-1:0] effective_word_addr;
+    assign effective_word_addr =
+        effective_mem_addr_i[BUS_BYTE_IDX_WIDTH + ORDER_CONFLICT_TAG_WIDTH - 1 : BUS_BYTE_IDX_WIDTH];
     // AXI read and write channels may progress independently, while accesses
-    // to one aligned word must retain architectural order.  A response that
-    // is consumed this cycle no longer blocks a following store.
-    wire read_head_remains = !read_fifo_empty && !queued_read_response;
-    wire read_second_remains =
+    // to one aligned word must retain architectural order.  Do not bypass
+    // same-cycle RVALID into store_after_read_conflict, which breaks the
+    // AXI R -> interconnect -> AW/W combinational turnaround path.
+    logic read_head_remains;
+    assign read_head_remains = !read_fifo_empty;
+    logic read_second_remains;
+    assign read_second_remains =
         (read_fifo_count == FIFO_DEPTH[FIFO_CNT_WIDTH-1:0]);
-    wire store_after_read_conflict = is_store_op &&
-        ((read_head_remains && (curr_read_word_addr == effective_word_addr)) ||
-         (read_second_remains && (next_read_word_addr == effective_word_addr)));
+    // 按 FIFO 物理槽位直接并行比较，消除 8-bit 读指针多路选择并按 3-bit 分块压缩比较级数
+    logic read_entry0_remains;
+    logic read_entry1_remains;
+    assign read_entry0_remains = read_fifo_rd_ptr ? read_second_remains : read_head_remains;
+    assign read_entry1_remains = read_fifo_rd_ptr ? read_head_remains : read_second_remains;
 
-    wire split_req;
-    wire split_load_req;
-    wire split_store_req;
-    wire [`REG_DATA_WIDTH-1:0] effective_mem_wdata_bus;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_bus;
-    wire [`REG_DATA_WIDTH-1:0] split_store_second_data;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] split_second_wstrb_full;
-    wire [C_M_AXI_ADDR_WIDTH-1:0] split_next_addr;
-    wire read_issue_split_first;
-    wire read_issue_split_second;
-    wire [1:0] read_issue_split_index;
-    wire [`REG_DATA_WIDTH-1:0] split_load_result;
-    wire split_pending_busy;
+    logic store_after_read_conflict;
+    generate
+        if (ORDER_CONFLICT_TAG_WIDTH == 8) begin : gen_sar_cmp8_balanced
+            logic sar_rf0_eq_lo;
+            logic sar_rf0_eq_mid;
+            logic sar_rf0_eq_hi;
+            logic sar_rf1_eq_lo;
+            logic sar_rf1_eq_mid;
+            logic sar_rf1_eq_hi;
+
+            assign sar_rf0_eq_lo  = (read_fifo0_word_addr[2:0] == effective_word_addr[2:0]);
+            assign sar_rf0_eq_mid = (read_fifo0_word_addr[5:3] == effective_word_addr[5:3]);
+            assign sar_rf0_eq_hi  = read_entry0_remains &&
+                                    (read_fifo0_word_addr[7:6] == effective_word_addr[7:6]);
+
+            assign sar_rf1_eq_lo  = (read_fifo1_word_addr[2:0] == effective_word_addr[2:0]);
+            assign sar_rf1_eq_mid = (read_fifo1_word_addr[5:3] == effective_word_addr[5:3]);
+            assign sar_rf1_eq_hi  = read_entry1_remains &&
+                                    (read_fifo1_word_addr[7:6] == effective_word_addr[7:6]);
+
+            assign store_after_read_conflict =
+                (sar_rf0_eq_lo && sar_rf0_eq_mid && sar_rf0_eq_hi) ||
+                (sar_rf1_eq_lo && sar_rf1_eq_mid && sar_rf1_eq_hi);
+        end else begin : gen_sar_cmp_generic
+            assign store_after_read_conflict =
+                (read_entry0_remains && (read_fifo0_word_addr == effective_word_addr)) ||
+                (read_entry1_remains && (read_fifo1_word_addr == effective_word_addr));
+        end
+    endgenerate
+
+    logic split_req;
+    logic split_load_req;
+    logic split_store_req;
+    logic [`REG_DATA_WIDTH-1:0] effective_mem_wdata_bus;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] effective_mem_wmask_bus;
+    logic [`REG_DATA_WIDTH-1:0] split_store_second_data;
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] split_second_wstrb_full;
+    logic [C_M_AXI_ADDR_WIDTH-1:0] split_next_addr;
+    logic read_issue_split_first;
+    logic read_issue_split_second;
+    logic [1:0] read_issue_split_index;
+    logic [`REG_DATA_WIDTH-1:0] split_load_result;
+    logic split_pending_busy;
     // 热缓存只需知道拆分访问是否仍未完成
     // 本块单独保存该状态，避免将两个拆分有效位同时接入热缓存控制
     // 该状态的更新结果与拆分状态机一致，也用于热缓存命中后的发射控制
-    wire split_pending_busy_for_hot_cache;
+    logic split_pending_busy_for_hot_cache;
     // 仅拆分后的第二次响应跨寄存位置；普通非拆分读取保持原有响应拍完成
-    reg split_load_valid_q;
-    reg [31:0] split_load_first_data_q;
+    logic split_load_valid_q;
+    logic [31:0] split_load_first_data_q;
     // RV32 字拆分最多需要对齐响应的低三个字节，偏移 1、2、3 分别需要 8、16、24 位
     // 不保存未使用的高字节可以让 Vivado 删除无效寄存器位
-    reg [23:0] split_load_second_data_q;
-    reg [1:0] split_load_index_q;
-    reg [2:0] split_load_type_q;
-    reg [`REG_ADDR_WIDTH-1:0] split_load_rd_addr_q;
-    reg [`COMMIT_ID_WIDTH-1:0] split_load_commit_id_q;
-    reg split_load_ticket_valid_q;
-    wire split_load_capture;
+    logic [23:0] split_load_second_data_q;
+    logic [1:0] split_load_index_q;
+    logic [2:0] split_load_type_q;
+    logic [`REG_ADDR_WIDTH-1:0] split_load_rd_addr_q;
+    logic [`COMMIT_ID_WIDTH-1:0] split_load_commit_id_q;
+    logic split_load_ticket_valid_q;
+    logic split_load_capture;
 
     generate
         if (ENABLE_MISALIGNED_DATA) begin : gen_misaligned_split_path
@@ -704,51 +757,76 @@ C_M_AXI_DATA_WIDTH/8
                 end
             endfunction
 
-            wire effective_load_half =
+            function automatic [`REG_DATA_WIDTH-1:0] align_store_rv32(
+                input [`REG_DATA_WIDTH-1:0] data_i, input [1:0] idx_i);
+                begin
+                    unique case (idx_i)
+                        2'd1: align_store_rv32 = data_i << 5'd8;
+                        2'd2: align_store_rv32 = data_i << 5'd16;
+                        2'd3: align_store_rv32 = data_i << 5'd24;
+                        default: align_store_rv32 = data_i;
+                    endcase
+                end
+            endfunction
+
+            logic effective_load_half;
+            assign effective_load_half =
                 (effective_load_type_i == LOAD_TYPE_LH) ||
                 (effective_load_type_i == LOAD_TYPE_LHU);
-            wire effective_load_word = effective_load_type_i == LOAD_TYPE_LW;
-            wire effective_store_half = effective_store_size_i == MEM_SIZE_HALF;
-            wire effective_store_word = effective_store_size_i == MEM_SIZE_WORD;
-            wire split_rv32_supported = !ENABLE_RV64;
-            wire split_load_half_cross = effective_load_half && (mem_addr_index == 2'd3);
-            wire split_load_word_cross = effective_load_word && (mem_addr_index != 2'd0);
-            wire split_store_half_cross = effective_store_half && (mem_addr_index == 2'd3);
-            wire split_store_word_cross = effective_store_word && (mem_addr_index != 2'd0);
-            wire split_first_accepted;
-            wire split_second_accepted = effective_from_split_second && effective_request_accepted;
-            wire [1:0] split_addr_index2 = mem_addr_index[1:0];
-            wire [31:0] split_store_word = effective_mem_wdata_i[31:0];
-            logic [31:0] split_store_first_data32;
+            logic effective_load_word;
+            assign effective_load_word = effective_load_type_i == LOAD_TYPE_LW;
+            logic effective_store_half;
+            assign effective_store_half = effective_store_size_i == MEM_SIZE_HALF;
+            logic effective_store_word;
+            assign effective_store_word = effective_store_size_i == MEM_SIZE_WORD;
+            logic split_rv32_supported;
+            assign split_rv32_supported = !ENABLE_RV64;
+            logic split_load_half_cross;
+            assign split_load_half_cross = effective_load_half && (mem_addr_index[1:0] == 2'd3);
+            logic split_load_word_cross;
+            assign split_load_word_cross = effective_load_word && (mem_addr_index[1:0] != 2'd0);
+            logic split_store_half_cross;
+            assign split_store_half_cross = effective_store_half && (mem_addr_index[1:0] == 2'd3);
+            logic split_store_word_cross;
+            assign split_store_word_cross = effective_store_word && (mem_addr_index[1:0] != 2'd0);
+            logic split_first_accepted;
+            logic split_second_accepted;
+            assign split_second_accepted = effective_from_split_second && effective_request_accepted;
+            logic [1:0] split_addr_index2;
+            assign split_addr_index2 = mem_addr_index[1:0];
+            logic [31:0] split_store_word;
+            assign split_store_word = effective_mem_wdata_i[31:0];
             logic [31:0] split_store_second_data32;
             logic [3:0] split_first_wstrb4;
             logic [3:0] split_second_wstrb4;
-            wire [C_M_AXI_DATA_WIDTH/8-1:0] split_first_wstrb_full;
-            wire [`REG_DATA_WIDTH-1:0] split_store_first_data;
-            wire [31:0] split_word_result32;
-            wire [15:0] split_half_result16;
-            wire [`REG_DATA_WIDTH-1:0] split_lh_result;
-            wire [`REG_DATA_WIDTH-1:0] split_lhu_result;
-            wire signed [31:0] split_lw_signed;
-            wire [`REG_DATA_WIDTH-1:0] split_lw_result;
-            reg split_second_valid_q;
-            reg split_second_is_store_q;
-            reg [2:0] split_second_load_type_q;
-            reg [1:0] split_second_store_size_q;
-            reg [`REG_ADDR_WIDTH-1:0] split_second_rd_addr_q;
-            reg [C_M_AXI_ADDR_WIDTH-1:0] split_second_mem_addr_q;
-            reg [`REG_DATA_WIDTH-1:0] split_second_mem_wdata_q;
-            reg [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask_q;
-            reg [`COMMIT_ID_WIDTH-1:0] split_second_commit_id_q;
-            reg split_second_ticket_valid_q;
-            reg [1:0] split_second_orig_index_q;
-            reg split_read_hold_valid_q;
-            reg [31:0] split_read_hold_data_q;
-            reg split_pending_busy_for_hot_cache_q;
-            wire split_second_valid_next = split_second_accepted ? 1'b0 :
+            logic [C_M_AXI_DATA_WIDTH/8-1:0] split_first_wstrb_full;
+            logic [31:0] split_word_result32;
+            logic [15:0] split_half_result16;
+            logic [`REG_DATA_WIDTH-1:0] split_lh_result;
+            logic [`REG_DATA_WIDTH-1:0] split_lhu_result;
+            logic signed [31:0] split_lw_signed;
+            logic [`REG_DATA_WIDTH-1:0] split_lw_result;
+            logic split_second_valid_q;
+            logic split_second_is_store_q;
+            logic [2:0] split_second_load_type_q;
+            logic [1:0] split_second_store_size_q;
+            logic [`REG_ADDR_WIDTH-1:0] split_second_rd_addr_q;
+            logic [C_M_AXI_ADDR_WIDTH-1:0] split_second_mem_addr_q;
+            logic split_second_hit_dtcm_q;
+            logic [`REG_DATA_WIDTH-1:0] split_second_mem_wdata_q;
+            logic [C_M_AXI_DATA_WIDTH/8-1:0] split_second_mem_wmask_q;
+            logic [`COMMIT_ID_WIDTH-1:0] split_second_commit_id_q;
+            logic split_second_ticket_valid_q;
+            logic [1:0] split_second_orig_index_q;
+            logic split_read_hold_valid_q;
+            logic [31:0] split_read_hold_data_q;
+            logic split_pending_busy_for_hot_cache_q;
+            logic split_second_valid_next;
+            assign split_second_valid_next = split_second_accepted ? 1'b0 :
                                            split_first_accepted ? 1'b1 :
                                                                   split_second_valid_q;
-            wire split_read_hold_valid_next =
+            logic split_read_hold_valid_next;
+            assign split_read_hold_valid_next =
                 (queued_read_response && curr_split_first) ? 1'b1 :
                 (queued_read_response && curr_split_second) ? 1'b0 :
                                                                split_read_hold_valid_q;
@@ -767,23 +845,21 @@ C_M_AXI_DATA_WIDTH/8
             assign split_first_accepted = split_req && effective_request_accepted;
             assign split_next_addr = {effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:2] + 1'b1, 2'b00};
 
-            // 组合块按原访问宽度和地址低位构造第二次读写请求及其字节掩码
+            // 组合块按原访问宽度和地址低位构造第二次写数据及两次传输的字节掩码
+            // 首拍写数据与 align_store_rv32(normal_store_data_bus) 完全一致，直接复用以省去重复移位器与 32 位选择器
             always_comb begin
                 unique case (split_addr_index2)
                     2'd1: begin
-                        split_store_first_data32  = {split_store_word[23:0], 8'b0};
                         split_store_second_data32 = {24'b0, split_store_word[31:24]};
                         split_first_wstrb4        = 4'b1110;
                         split_second_wstrb4       = 4'b0001;
                     end
                     2'd2: begin
-                        split_store_first_data32  = {split_store_word[15:0], 16'b0};
                         split_store_second_data32 = {16'b0, split_store_word[31:16]};
                         split_first_wstrb4        = 4'b1100;
                         split_second_wstrb4       = 4'b0011;
                     end
                     default: begin
-                        split_store_first_data32 = {split_store_word[7:0], 24'b0};
                         split_first_wstrb4       = 4'b1000;
                         if (effective_store_half) begin
                             split_store_second_data32 = {24'b0, split_store_word[15:8]};
@@ -796,23 +872,19 @@ C_M_AXI_DATA_WIDTH/8
                 endcase
             end
 
-            assign split_first_wstrb_full  = split_first_wstrb4;
-            assign split_second_wstrb_full = split_second_wstrb4;
-            assign split_store_first_data  = split_store_first_data32;
-            assign split_store_second_data = split_store_second_data32;
+            assign split_first_wstrb_full  = (C_M_AXI_DATA_WIDTH/8)'(split_first_wstrb4);
+            assign split_second_wstrb_full = (C_M_AXI_DATA_WIDTH/8)'(split_second_wstrb4);
+            assign split_store_second_data = `REG_DATA_WIDTH'(split_store_second_data32);
 
             if (ENABLE_RV64) begin : gen_rv64_store_data
-                assign normal_store_data_bus = align_store_data_bus(
-                    effective_mem_wdata_i, mem_addr_index
-                );
+                assign normal_store_data_bus = effective_mem_wdata_i;
             end else begin : gen_rv32_store_data
-                assign normal_store_data_bus = align_store_data_bus(
-                    effective_mem_wdata_i, mem_addr_index
+                assign normal_store_data_bus = align_store_rv32(
+                    effective_mem_wdata_i, mem_addr_index[1:0]
                 );
             end
 
-            assign effective_mem_wdata_bus =
-                split_store_req ? split_store_first_data : normal_store_data_bus;
+            assign effective_mem_wdata_bus = normal_store_data_bus;
             assign effective_mem_wmask_bus =
                 split_store_req ? split_first_wstrb_full : effective_mem_wmask_i;
 
@@ -827,7 +899,7 @@ C_M_AXI_DATA_WIDTH/8
             };
             assign split_lhu_result = {{(`REG_DATA_WIDTH - 16) {1'b0}}, split_half_result16};
             assign split_lw_signed = split_word_result32;
-            assign split_lw_result = $signed(split_lw_signed);
+            assign split_lw_result = `REG_DATA_WIDTH'($signed(split_lw_signed));
 
             assign split_load_result =
                 (split_load_type_q == LOAD_TYPE_LH) ? split_lh_result :
@@ -846,6 +918,7 @@ C_M_AXI_DATA_WIDTH/8
             assign split_second_store_size = split_second_store_size_q;
             assign split_second_rd_addr = split_second_rd_addr_q;
             assign split_second_mem_addr = split_second_mem_addr_q;
+            assign split_second_hit_dtcm = split_second_hit_dtcm_q;
             assign split_second_mem_wdata = split_second_mem_wdata_q;
             assign split_second_mem_wmask = split_second_mem_wmask_q;
             assign split_second_commit_id = split_second_commit_id_q;
@@ -887,6 +960,10 @@ C_M_AXI_DATA_WIDTH/8
                     split_second_store_size_q   <= effective_store_size_i;
                     split_second_rd_addr_q      <= effective_rd_addr_i;
                     split_second_mem_addr_q     <= split_next_addr;
+                    // 预译码拆分第二拍是否命中 DTCM，避免发射周期经 3:1 地址选择器后再做高位比较
+                    split_second_hit_dtcm_q     <=
+                        (split_next_addr[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
+                         HOT_CACHE_DTCM_TAG);
                     split_second_mem_wdata_q    <= split_store_second_data;
                     split_second_mem_wmask_q    <= split_second_wstrb_full;
                     split_second_commit_id_q    <= effective_commit_id_i;
@@ -916,10 +993,8 @@ C_M_AXI_DATA_WIDTH/8
             assign split_req                        = 1'b0;
             assign split_load_req                   = 1'b0;
             assign split_store_req                  = 1'b0;
-            assign normal_store_data_bus            = align_store_data_bus(
-                effective_mem_wdata_i, mem_addr_index
-            );
-            assign effective_mem_wdata_bus          = normal_store_data_bus;
+            assign normal_store_data_bus            = effective_mem_wdata_i;
+            assign effective_mem_wdata_bus          = effective_mem_wdata_i;
             assign effective_mem_wmask_bus          = effective_mem_wmask_i;
             assign split_store_second_data          = {`REG_DATA_WIDTH{1'b0}};
             assign split_second_wstrb_full          = {(C_M_AXI_DATA_WIDTH / 8) {1'b0}};
@@ -936,6 +1011,7 @@ C_M_AXI_DATA_WIDTH/8
             assign split_second_store_size          = MEM_SIZE_BYTE;
             assign split_second_rd_addr             = {`REG_ADDR_WIDTH{1'b0}};
             assign split_second_mem_addr            = {C_M_AXI_ADDR_WIDTH{1'b0}};
+            assign split_second_hit_dtcm            = 1'b0;
             assign split_second_mem_wdata           = {`REG_DATA_WIDTH{1'b0}};
             assign split_second_mem_wmask           = {(C_M_AXI_DATA_WIDTH / 8) {1'b0}};
             assign split_second_commit_id           = {`COMMIT_ID_WIDTH{1'b0}};
@@ -980,19 +1056,39 @@ C_M_AXI_DATA_WIDTH/8
     // Keep read-after-write ordering only for outstanding stores to the same
     // naturally aligned bus word.  AXI B responses share one ID and retire
     // the recorded AW addresses in issue order.
-    integer write_resp_addr_index;
-    always @(*) begin
-        read_after_write_word_conflict = 1'b0;
-        for (write_resp_addr_index = 0;
-             write_resp_addr_index < WRITE_RESP_DEPTH;
-             write_resp_addr_index = write_resp_addr_index + 1) begin
-            if (write_resp_addr_valid[write_resp_addr_index] &&
-                (write_resp_word_addr[write_resp_addr_index] ==
-                 effective_word_addr)) begin
-                read_after_write_word_conflict = 1'b1;
+    // 按 3-bit 分块并行比较 4 项在途写地址（与 store_after_read_conflict 对齐），将 RAW 冲突树压缩至 3 级 LUT
+    generate
+        if ((ORDER_CONFLICT_TAG_WIDTH == 8) && (WRITE_RESP_DEPTH == 4)) begin : gen_raw_cmp8_balanced
+            logic [3:0] raw_entry_hit;
+            genvar raw_idx;
+            for (raw_idx = 0; raw_idx < 4; raw_idx = raw_idx + 1) begin : gen_raw_entry
+                logic raw_eq_lo;
+                logic raw_eq_mid;
+                logic raw_eq_hi;
+
+                assign raw_eq_lo  = (write_resp_word_addr[raw_idx][2:0] == effective_word_addr[2:0]);
+                assign raw_eq_mid = (write_resp_word_addr[raw_idx][5:3] == effective_word_addr[5:3]);
+                assign raw_eq_hi  = write_resp_addr_valid[raw_idx] &&
+                                    (write_resp_word_addr[raw_idx][7:6] == effective_word_addr[7:6]);
+                assign raw_entry_hit[raw_idx] = raw_eq_lo && raw_eq_mid && raw_eq_hi;
+            end
+            assign read_after_write_word_conflict = |raw_entry_hit;
+        end else begin : gen_raw_cmp_generic
+            integer write_resp_addr_index;
+            always_comb begin
+                read_after_write_word_conflict = 1'b0;
+                for (write_resp_addr_index = 0;
+                     write_resp_addr_index < WRITE_RESP_DEPTH;
+                     write_resp_addr_index = write_resp_addr_index + 1) begin
+                    if (write_resp_addr_valid[write_resp_addr_index] &&
+                        (write_resp_word_addr[write_resp_addr_index] ==
+                         effective_word_addr)) begin
+                        read_after_write_word_conflict = 1'b1;
+                    end
+                end
             end
         end
-    end
+    endgenerate
     assign read_after_write_clear = !read_after_write_word_conflict;
     // 访存阻塞信号 - 简化为32位指令处理
     assign mem_stall_o = (normal_req_mem && !int_assert_i && input_fifo_full) || atomic_stall;
@@ -1002,17 +1098,45 @@ C_M_AXI_DATA_WIDTH/8
                              split_load_valid_q;
 
     // 在由固定延迟完成有效位控制的 DTCM 提前读取逻辑前，先声明读取 FIFO 控制信号
-    wire read_fifo_wr_en;
-    wire read_fifo_rd_en;
+    logic read_fifo_wr_en;
+    logic read_fifo_rd_en;
 
     // 直通 DTCM 在 AR 握手后一拍返回；提前登记完成所有权，避免相关指令
     // 再等待一个 RVALID 可见周期。该常量参数由 SoC 的实际 M1 拓扑限定。
-    wire dtcm_read_issue =
+    // 预译码当前有效访存是否命中 DTCM（拆分第二拍与 FIFO 队首复用已寄存标志）
+    // 按 <=6 位分块比较 DTCM 高位标签，使 16 位比较器在首级仅占 3 个并列 LUT6，便于与控制位合并
+    logic live_hit_dtcm_c0;
+    logic live_hit_dtcm_c1;
+    logic live_hit_dtcm_c2;
+    logic live_hit_dtcm;
+    generate
+        if ((HOT_CACHE_DTCM_TAG_WIDTH > 12) && (HOT_CACHE_DTCM_TAG_WIDTH <= 18)) begin : gen_live_hit_dtcm_split3
+            assign live_hit_dtcm_c0 =
+                (mem_addr_i[`DTCM_ADDR_WIDTH + 5 : `DTCM_ADDR_WIDTH] == HOT_CACHE_DTCM_TAG[5:0]);
+            assign live_hit_dtcm_c1 =
+                (mem_addr_i[`DTCM_ADDR_WIDTH + 11 : `DTCM_ADDR_WIDTH + 6] == HOT_CACHE_DTCM_TAG[11:6]);
+            assign live_hit_dtcm_c2 =
+                (mem_addr_i[C_M_AXI_ADDR_WIDTH - 1 : `DTCM_ADDR_WIDTH + 12] ==
+                 HOT_CACHE_DTCM_TAG[HOT_CACHE_DTCM_TAG_WIDTH - 1 : 12]);
+        end else begin : gen_live_hit_dtcm_generic
+            assign live_hit_dtcm_c0 =
+                (mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] == HOT_CACHE_DTCM_TAG);
+            assign live_hit_dtcm_c1 = 1'b1;
+            assign live_hit_dtcm_c2 = 1'b1;
+        end
+    endgenerate
+    assign live_hit_dtcm = live_hit_dtcm_c0 && live_hit_dtcm_c1 && live_hit_dtcm_c2;
+    logic effective_hit_dtcm;
+    assign effective_hit_dtcm =
+        effective_from_split_second ? split_second_hit_dtcm :
+        (input_fifo_empty ? live_hit_dtcm : input_fifo0_hot_cacheable);
+
+    logic dtcm_read_issue;
+    assign dtcm_read_issue =
         ENABLE_DTCM_LOAD_LOOKAHEAD &&
         effective_ticket_valid_i &&
         normal_arvalid && M_AXI_ARREADY &&
-        (effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-         HOT_CACHE_DTCM_TAG) &&
+        effective_hit_dtcm &&
         !read_issue_split_first &&
         !read_issue_split_second &&
         (read_fifo_empty ||
@@ -1022,9 +1146,9 @@ C_M_AXI_DATA_WIDTH/8
     assign reg_dtcm_bypass_lookahead_commit_id_o = effective_commit_id_i;
 
     // 写请求FIFO操作
-    wire write_fifo_wr_en;
-    wire write_fifo_data_wr_en;
-    wire write_fifo_rd_en;
+    logic write_fifo_wr_en;
+    logic write_fifo_data_wr_en;
+    logic write_fifo_rd_en;
 
     // 读控制信号逻辑
     assign axi_rready = 1'b1;  // 始终保持读数据通道ready
@@ -1072,76 +1196,199 @@ C_M_AXI_DATA_WIDTH/8
     // 热缓存将近期可缓存地址的标签和数据分开保存，命中时只改变读数据选择
     // 该表只在参数启用时生成，普通访存不携带热缓存的标签、索引或数据状态
     generate
-        if (ENABLE_LSU_HOT_CACHE) begin : gen_lsu_hot_cache
-            reg read_fifo0_hot_cacheable;
-            reg read_fifo1_hot_cacheable;
-            reg [HOT_CACHE_IDX_WIDTH-1:0] read_fifo0_hot_idx;
-            reg [HOT_CACHE_IDX_WIDTH-1:0] read_fifo1_hot_idx;
-            reg [HOT_CACHE_TAG_WIDTH-1:0] read_fifo0_hot_tag;
-            reg [HOT_CACHE_TAG_WIDTH-1:0] read_fifo1_hot_tag;
-            reg read_fifo0_hot_way;
-            reg read_fifo1_hot_way;
-            reg read_fifo0_hot_stale;
-            reg read_fifo1_hot_stale;
-            wire [C_M_AXI_DATA_WIDTH-1:0] hot_data_rdata;
+        if (USE_EARLY_DTCM_READ) begin : gen_lsu_early_dtcm_read
+            // 预寄存浅层读队列/拆分写回/原子空闲联合标志，不引入输入或写队列关键路径，
+            // 将下游全部 8 个空闲触发器压缩至 6 个（单级 LUT6）
+            logic read_fifo_empty_next;
+            logic early_dtcm_r_amo_idle_q;
 
-            wire hot_meta_valid_raw;
-            wire hot_meta_clear_raw;
-            wire hot_meta_store_raw;
-            wire [C_M_AXI_ADDR_WIDTH-1:0] hot_meta_addr_raw;
-            wire hot_meta_way_raw;
-            wire hot_meta_live_store_valid_raw;
-            wire hot_meta_queued_store_valid_raw;
-            wire hot_meta_split_store_valid_raw;
-            wire hot_meta_fill_valid_raw;
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_live_store_beat_raw;
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_queued_store_beat_raw;
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_split_store_beat_raw;
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_fill_beat_raw;
-            wire hot_req_cacheable =
-                effective_mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                HOT_CACHE_DTCM_TAG;
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_req_beat =
+            always_comb begin
+                case (read_fifo_op)
+                    2'b10:   read_fifo_empty_next = 1'b0;
+                    2'b01:   read_fifo_empty_next =
+                                 (read_fifo_count == {{(FIFO_CNT_WIDTH-1){1'b0}}, 1'b1});
+                    default: read_fifo_empty_next = read_fifo_empty;
+                endcase
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    early_dtcm_r_amo_idle_q <= 1'b1;
+                end else begin
+                    early_dtcm_r_amo_idle_q <=
+                        read_fifo_empty_next && !split_load_capture && amo_idle_next;
+                end
+            end
+
+            // 发射级已于上一拍直接读取 DTCM（含同拍写旁路），本拍零气泡完成装载
+            // 仅 4 个纯触发器空闲标志（单级 LUT4），避免 atomic_req 提前串联拉深热读路径
+            logic hot_cache_idle_ff;
+            assign hot_cache_idle_ff =
+                early_dtcm_r_amo_idle_q &&
+                input_fifo_empty &&
+                write_fifo_empty_for_hot_cache &&
+                !split_pending_busy_for_hot_cache;
+
+            logic hot_cache_can_serve;
+            assign hot_cache_can_serve = hot_cache_idle_ff && !atomic_req;
+
+            logic hot_load_dispatch_hit;
+            assign hot_load_dispatch_hit =
+                hot_cache_idle_ff && lsu_hot_cache_hit_i && !int_assert_i && !atomic_req;
+
+            // 跟踪在途外部（非 DTCM）写事务，避免与路由器外部 AXI 写通路并发
+            // write_addr_fire 仅在 normal_awvalid (!amo_bus_active) 时置位，直接复用预译码的 effective_hit_dtcm
+            logic ext_write_pending_q;
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    ext_write_pending_q <= 1'b0;
+                end else if (write_addr_fire && !effective_hit_dtcm) begin
+                    ext_write_pending_q <= 1'b1;
+                end else if (!write_resp_pending ||
+                             (write_resp_fire &&
+                              (write_resp_count == {{(WRITE_RESP_CNT_WIDTH-1){1'b0}}, 1'b1}))) begin
+                    ext_write_pending_q <= 1'b0;
+                end
+            end
+
+            // 当前 EX 指令不占用 DTCM 读口、不发外部 AXI 且无拆分/原子事务时允许下一条 DTCM 装载提前读
+            // 全部 6 个空闲触发器合并于单级 LUT6，配合原始控制位构造 <=3 级平衡阻塞树
+            logic early_dtcm_idle_ff;
+            assign early_dtcm_idle_ff =
+                early_dtcm_r_amo_idle_q &&
+                input_fifo_empty &&
+                write_fifo_empty_for_hot_cache &&
+                !split_pending_busy_for_hot_cache &&
+                !ext_write_pending_q &&
+                !write_data_sent_before_addr;
+
+            logic ex_live_req_valid;
+            assign ex_live_req_valid = req_mem_i && !int_assert_i;
+
+            // 将非热读装载与非对齐拆分条件预合为 2 级浅树，使 live_hit_dtcm 与 6-FF 空闲位直入末级 LUT6
+            logic ex_split_or_nonhot_load_block;
+            if (ENABLE_MISALIGNED_DATA) begin : gen_early_dtcm_split_block
+                // 与 mem_load_type_i / mem_store_size_i 编码优先级严格等价，直接映射为单级 LUT6 与 LUT5
+                logic live_split_load_cross;
+                assign live_split_load_cross =
+                    (!mem_op_lb_i && (mem_op_lh_i || (!mem_op_lbu_i && mem_op_lhu_i)) &&
+                     (&mem_addr_i[1:0])) ||
+                    (!mem_op_lb_i && !mem_op_lh_i && !mem_op_lbu_i && !mem_op_lhu_i &&
+                     (|mem_addr_i[1:0]));
+
+                logic live_split_store_hit;
+                assign live_split_store_hit =
+                    mem_op_store_i &&
+                    ((mem_op_sw_i && (|mem_addr_i[1:0])) ||
+                     (!mem_op_sw_i && mem_op_sh_i && (&mem_addr_i[1:0])));
+
+                assign ex_split_or_nonhot_load_block =
+                    (mem_op_load_i && (!lsu_hot_cache_hit_i || live_split_load_cross)) ||
+                    live_split_store_hit;
+            end else begin : gen_no_early_dtcm_split_block
+                assign ex_split_or_nonhot_load_block =
+                    mem_op_load_i && !lsu_hot_cache_hit_i;
+            end
+
+            assign lsu_early_dtcm_ready_o =
+                early_dtcm_idle_ff &&
+                !atomic_req &&
+                !(ex_live_req_valid &&
+                  (ex_split_or_nonhot_load_block || (mem_op_store_i && !live_hit_dtcm)));
+            assign lsu_hot_cache_hit                       = hot_load_dispatch_hit;
+            assign lsu_hot_cache_rdata                     = dtcm_early_rdata_i;
+            assign lsu_hot_cache_ready_o                   = hot_cache_can_serve;
+            assign lsu_hot_cache_meta_valid_o              = 1'b0;
+            assign lsu_hot_cache_meta_addr_o               = {C_M_AXI_ADDR_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_way_o                = 1'b0;
+            assign lsu_hot_cache_meta_clear_o              = 1'b0;
+            assign lsu_hot_cache_meta_live_store_valid_o   = 1'b0;
+            assign lsu_hot_cache_meta_live_store_beat_o    = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_queued_store_valid_o = 1'b0;
+            assign lsu_hot_cache_meta_queued_store_beat_o  = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_split_store_valid_o  = 1'b0;
+            assign lsu_hot_cache_meta_split_store_beat_o   = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_fill_valid_o         = 1'b0;
+            assign lsu_hot_cache_meta_fill_beat_o          = {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_store_pending_valid_o = 1'b0;
+            assign lsu_hot_cache_meta_store_pending_beat_o =
+                {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_full_clear_o         = 1'b0;
+            assign lsu_hot_cache_meta_fill_preflight_o     = 1'b0;
+        end else if (ENABLE_LSU_HOT_CACHE) begin : gen_lsu_hot_cache
+            assign lsu_early_dtcm_ready_o = 1'b0;
+            logic read_fifo0_hot_cacheable;
+            logic read_fifo1_hot_cacheable;
+            logic [HOT_CACHE_IDX_WIDTH-1:0] read_fifo0_hot_idx;
+            logic [HOT_CACHE_IDX_WIDTH-1:0] read_fifo1_hot_idx;
+            logic [HOT_CACHE_TAG_WIDTH-1:0] read_fifo0_hot_tag;
+            logic [HOT_CACHE_TAG_WIDTH-1:0] read_fifo1_hot_tag;
+            logic read_fifo0_hot_way;
+            logic read_fifo1_hot_way;
+            logic read_fifo0_hot_stale;
+            logic read_fifo1_hot_stale;
+            logic [C_M_AXI_DATA_WIDTH-1:0] hot_data_rdata;
+
+            logic hot_meta_valid_raw;
+            logic hot_meta_clear_raw;
+            logic hot_meta_store_raw;
+            logic [C_M_AXI_ADDR_WIDTH-1:0] hot_meta_addr_raw;
+            logic hot_meta_way_raw;
+            logic hot_meta_live_store_valid_raw;
+            logic hot_meta_queued_store_valid_raw;
+            logic hot_meta_split_store_valid_raw;
+            logic hot_meta_fill_valid_raw;
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_live_store_beat_raw;
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_queued_store_beat_raw;
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_split_store_beat_raw;
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_meta_fill_beat_raw;
+            logic hot_req_cacheable;
+            assign hot_req_cacheable = effective_hit_dtcm;
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_req_beat;
+            assign hot_req_beat =
                 effective_mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
             // 当前存储请求、输入 FIFO 队首请求和拆分请求分别生成热缓存表地址
             // 通用有效地址选择器继续用于 AXI 地址和拆分地址计算
             // 若在此复用宽数据选择器，input_fifo_empty 会经过宽数据逻辑后返回发射冲突控制
             // input_fifo_count 表示当前输入 FIFO 状态，排队地址和拆分地址已保存在寄存器中
-            wire store_meta_live_owner = input_fifo_count == {INPUT_FIFO_CNT_WIDTH{1'b0}};
-            wire live_store_hot_cacheable =
-                mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                HOT_CACHE_DTCM_TAG;
-            wire queued_store_hot_cacheable =
-                input_fifo_rd_ptr ? input_fifo1_hot_cacheable :
-                                    input_fifo0_hot_cacheable;
-            wire split_store_hot_cacheable =
-                split_second_mem_addr[
-                    C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                HOT_CACHE_DTCM_TAG;
-            wire store_meta_cacheable =
+            logic store_meta_live_owner;
+            assign store_meta_live_owner = input_fifo_count == {INPUT_FIFO_CNT_WIDTH{1'b0}};
+            logic live_store_hot_cacheable;
+            assign live_store_hot_cacheable = live_hit_dtcm;
+            logic queued_store_hot_cacheable;
+            assign queued_store_hot_cacheable =
+                input_fifo0_hot_cacheable;
+            logic split_store_hot_cacheable;
+            assign split_store_hot_cacheable = split_second_hit_dtcm;
+            logic store_meta_cacheable;
+            assign store_meta_cacheable =
                 effective_from_split_second ? split_store_hot_cacheable :
                 (store_meta_live_owner ? live_store_hot_cacheable :
                                          queued_store_hot_cacheable);
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] live_store_meta_beat =
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] live_store_meta_beat;
+            assign live_store_meta_beat =
                 mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] queued_store_meta_beat =
-                input_fifo_rd_ptr ? input_fifo1_hot_beat :
-                                    input_fifo0_hot_beat;
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] split_store_meta_beat =
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] queued_store_meta_beat;
+            assign queued_store_meta_beat =
+                input_fifo0_hot_beat;
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] split_store_meta_beat;
+            assign split_store_meta_beat =
                 split_second_mem_addr[
                     `DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] store_meta_beat =
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] store_meta_beat;
+            assign store_meta_beat =
                 effective_from_split_second ? split_store_meta_beat :
                 (store_meta_live_owner ? live_store_meta_beat :
                                          queued_store_meta_beat);
-            wire [HOT_CACHE_IDX_WIDTH-1:0] hot_req_idx;
-            wire [HOT_CACHE_TAG_WIDTH-1:0] hot_req_tag;
-            wire [HOT_CACHE_IDX_WIDTH-1:0] store_meta_idx;
-            wire [HOT_CACHE_TAG_WIDTH-1:0] store_meta_tag;
-            wire hot_req_way = (HOT_CACHE_WAYS == 2) ? lsu_hot_cache_way_i : 1'b0;
-            wire hot_req_alloc_way;
-            wire store_meta_alloc_way;
-            wire [HOT_CACHE_ENTRY_WIDTH-1:0] hot_req_entry;
+            logic [HOT_CACHE_IDX_WIDTH-1:0] hot_req_idx;
+            logic [HOT_CACHE_TAG_WIDTH-1:0] hot_req_tag;
+            logic [HOT_CACHE_IDX_WIDTH-1:0] store_meta_idx;
+            logic [HOT_CACHE_TAG_WIDTH-1:0] store_meta_tag;
+            logic hot_req_way;
+            assign hot_req_way = (HOT_CACHE_WAYS == 2) ? lsu_hot_cache_way_i : 1'b0;
+            logic hot_req_alloc_way;
+            logic store_meta_alloc_way;
+            logic [HOT_CACHE_ENTRY_WIDTH-1:0] hot_req_entry;
 
             // 单项热缓存不需要索引位，多项热缓存从对齐地址提取组号和标签
             if (HOT_CACHE_INDEX_BITS == 0) begin : gen_hot_single_entry_index
@@ -1168,61 +1415,81 @@ C_M_AXI_DATA_WIDTH/8
                 assign hot_req_entry = {hot_req_way, hot_req_idx};
             end
 
-            wire hot_cache_can_serve =
+            logic hot_cache_idle_ff;
+            assign hot_cache_idle_ff =
                 input_fifo_empty &&
                 read_fifo_empty &&
                 write_fifo_empty_for_hot_cache &&
-                !atomic_busy &&
+                amo_idle_ff &&
                 !split_pending_busy_for_hot_cache &&
                 !split_load_valid_q;
+
+            logic hot_cache_can_serve;
+            assign hot_cache_can_serve = hot_cache_idle_ff && !atomic_req;
 
             // 发射模块提供已寄存的热读命中有效位，该有效位已包含读请求的立即完成条件
             // 本块不能从当前活动请求重新生成该信号
             // 否则热缓存完成、发射唤醒和下一次 AGU 请求会形成反馈控制路径，异常取消也可能脱离请求有效条件
             // LSU 本地队列、原子和拆分状态仍决定该命中有效位能否立即完成或须回退为普通读取
-            wire hot_load_dispatch_hit =
-                lsu_hot_cache_hit_i && !int_assert_i && hot_cache_can_serve;
-            wire curr_hot_cacheable =
+            logic hot_load_dispatch_hit;
+            assign hot_load_dispatch_hit =
+                hot_cache_idle_ff && lsu_hot_cache_hit_i && !int_assert_i && !atomic_req;
+            logic curr_hot_cacheable;
+            assign curr_hot_cacheable =
                 read_fifo_rd_ptr ? read_fifo1_hot_cacheable : read_fifo0_hot_cacheable;
-            wire [HOT_CACHE_IDX_WIDTH-1:0] curr_hot_idx =
+            logic [HOT_CACHE_IDX_WIDTH-1:0] curr_hot_idx;
+            assign curr_hot_idx =
                 read_fifo_rd_ptr ? read_fifo1_hot_idx : read_fifo0_hot_idx;
-            wire [HOT_CACHE_TAG_WIDTH-1:0] curr_hot_tag =
+            logic [HOT_CACHE_TAG_WIDTH-1:0] curr_hot_tag;
+            assign curr_hot_tag =
                 read_fifo_rd_ptr ? read_fifo1_hot_tag : read_fifo0_hot_tag;
-            wire curr_hot_way = read_fifo_rd_ptr ? read_fifo1_hot_way : read_fifo0_hot_way;
-            wire curr_hot_stale =
+            logic curr_hot_way;
+            assign curr_hot_way = read_fifo_rd_ptr ? read_fifo1_hot_way : read_fifo0_hot_way;
+            logic curr_hot_stale;
+            assign curr_hot_stale =
                 read_fifo_rd_ptr ? read_fifo1_hot_stale : read_fifo0_hot_stale;
-            wire hot_meta_store_matches_current_read =
+            logic hot_meta_store_matches_current_read;
+            assign hot_meta_store_matches_current_read =
                 hot_meta_store_raw &&
                 (curr_hot_idx == store_meta_idx);
             // 每个有效存储都有非空的原始掩码，RV32 中只有字存储具备完整原始掩码，且只有未对齐访问的前半段需要按分配结果清除
             // 将该例外与输入请求一起捕获，不在出队时从读类型和存储尺寸选择器重建 split_req
             // 这样读拆分分类不会进入回送发射模块的存储地址事件
-            wire hot_store_split_second = effective_from_split_second && split_second_is_store;
-            wire live_store_mask_full = &mem_wmask_i;
-            wire live_store_mask_any = |mem_wmask_i;
-            wire queued_store_mask_full =
-                input_fifo_rd_ptr ? input_fifo1_hot_mask_full :
-                                    input_fifo0_hot_mask_full;
-            wire queued_store_mask_any =
-                input_fifo_rd_ptr ? input_fifo1_hot_mask_any :
-                                    input_fifo0_hot_mask_any;
-            wire live_store_split_word_first =
+            logic hot_store_split_second;
+            assign hot_store_split_second = effective_from_split_second && split_second_is_store;
+            logic live_store_mask_full;
+            assign live_store_mask_full = &mem_wmask_i;
+            logic live_store_mask_any;
+            assign live_store_mask_any = |mem_wmask_i;
+            logic queued_store_mask_full;
+            assign queued_store_mask_full =
+                input_fifo0_hot_mask_full;
+            logic queued_store_mask_any;
+            assign queued_store_mask_any =
+                input_fifo0_hot_mask_any;
+            logic live_store_split_word_first;
+            assign live_store_split_word_first =
                 ENABLE_MISALIGNED_DATA && !ENABLE_RV64 &&
                 live_store_mask_full && (|mem_addr_i[1:0]);
-            wire queued_store_split_word_first =
-                input_fifo_rd_ptr ? input_fifo1_hot_split_word_first :
-                                    input_fifo0_hot_split_word_first;
-            wire store_split_word_first =
+            logic queued_store_split_word_first;
+            assign queued_store_split_word_first =
+                input_fifo0_hot_split_word_first;
+            logic store_split_word_first;
+            assign store_split_word_first =
                 store_meta_live_owner ? live_store_split_word_first :
                                         queued_store_split_word_first;
-            wire nonsplit_store_mask_full =
+            logic nonsplit_store_mask_full;
+            assign nonsplit_store_mask_full =
                 store_meta_live_owner ? live_store_mask_full :
                                         queued_store_mask_full;
-            wire nonsplit_store_mask_any =
+            logic nonsplit_store_mask_any;
+            assign nonsplit_store_mask_any =
                 store_meta_live_owner ? live_store_mask_any :
                                         queued_store_mask_any;
-            wire hot_store_nonsplit_full = !store_split_word_first && nonsplit_store_mask_full;
-            wire hot_store_nonsplit_any = nonsplit_store_mask_any;
+            logic hot_store_nonsplit_full;
+            assign hot_store_nonsplit_full = !store_split_word_first && nonsplit_store_mask_full;
+            logic hot_store_nonsplit_any;
+            assign hot_store_nonsplit_any = nonsplit_store_mask_any;
 
             // A store that is waiting behind an older same-word read cannot
             // issue AW this cycle, but its index is already stable.  Export a
@@ -1230,61 +1497,95 @@ C_M_AXI_DATA_WIDTH/8
             // same-index hot-read result while the real store event waits for
             // its handshake.  This is deliberately separate from the cache
             // mutation event: all data/tag changes still use write_addr_fire.
-            wire hot_store_collision_preflight =
+            logic hot_store_collision_preflight;
+            assign hot_store_collision_preflight =
                 write_req_valid && write_addr_allow && store_meta_cacheable &&
                 !(atomic_req || atomic_busy) &&
                 (effective_from_split_second ? hot_store_split_second :
                                               hot_store_nonsplit_any);
 
-            // 从已经寄存的地址和类别状态显式形成拆分第二路普通请求
-            // 该请求覆盖活动、排队和拆分首段存储，其写回编号和掩码归约在窄选择前完成
-            wire hot_store_split_second_req =
-                write_addr_fire &&
-                hot_store_split_second &&
-                split_store_hot_cacheable &&
-                !(atomic_req || atomic_busy);
-            wire hot_store_nonsplit_req =
-                write_addr_fire &&
+            // 预握手热缓存条件（不依赖 write_addr_fire），用于将 AWREADY 推至单级晚选 LUT3
+            logic hot_atomic_active;
+            assign hot_atomic_active = atomic_req || atomic_busy;
+            logic hot_store_nonsplit_cacheable;
+            assign hot_store_nonsplit_cacheable =
                 !effective_from_split_second &&
                 (store_meta_live_owner ? live_store_hot_cacheable :
-                                         queued_store_hot_cacheable) &&
-                !(atomic_req || atomic_busy);
-            wire hot_store_clear_req =
-                hot_store_split_second_req ||
-                (hot_store_nonsplit_req &&
+                                         queued_store_hot_cacheable);
+            logic hot_store_split_preflight;
+            assign hot_store_split_preflight =
+                hot_store_split_second && split_store_hot_cacheable && !hot_atomic_active;
+            logic hot_store_alloc_preflight;
+            assign hot_store_alloc_preflight =
+                hot_store_nonsplit_cacheable && hot_store_nonsplit_full && !hot_atomic_active;
+            logic hot_store_clear_preflight;
+            assign hot_store_clear_preflight =
+                hot_store_split_preflight ||
+                (hot_store_nonsplit_cacheable &&
                  hot_store_nonsplit_any &&
-                 !hot_store_nonsplit_full);
-            wire hot_store_alloc_req = hot_store_nonsplit_req && hot_store_nonsplit_full;
-            wire hot_store_meta_req =
+                 !hot_store_nonsplit_full &&
+                 !hot_atomic_active);
+            logic hot_fill_candidate;
+            assign hot_fill_candidate =
+                queued_read_response && curr_hot_cacheable && !curr_hot_stale && !hot_atomic_active;
+            logic hot_mem_wr_en_on_aw;
+            assign hot_mem_wr_en_on_aw =
+                hot_store_alloc_preflight || (hot_fill_candidate && !hot_store_clear_preflight);
+
+            // 从已经寄存的地址和类别状态显式形成拆分第二路普通请求
+            // 该请求覆盖活动、排队和拆分首段存储，其写回编号和掩码归约在窄选择前完成
+            logic hot_store_split_second_req;
+            assign hot_store_split_second_req =
+                write_addr_fire && hot_store_split_preflight;
+            logic hot_store_nonsplit_req;
+            assign hot_store_nonsplit_req =
+                write_addr_fire && hot_store_nonsplit_cacheable && !hot_atomic_active;
+            logic hot_store_clear_req;
+            assign hot_store_clear_req =
+                write_addr_fire && hot_store_clear_preflight;
+            logic hot_store_alloc_req;
+            assign hot_store_alloc_req =
+                write_addr_fire && hot_store_alloc_preflight;
+            logic hot_store_meta_req;
+            assign hot_store_meta_req =
                 hot_store_split_second_req ||
                 (hot_store_nonsplit_req && hot_store_nonsplit_any);
             // read_fifo*_hot_cacheable 只标记可填入热缓存的非拆分读取响应
-            // 热缓存填充只检查该标记
-            // 若重新检查拆分请求，会将读类型和拆分译码加入热缓存地址事件路径
-            // 当前状态已保存这些条件，因此无需再次译码
             // 较晚完成的同组存储会使未完成读取的返回数据失效，该返回数据只能完成原读取，不能再次写入热缓存。
-            wire hot_fill_req =
+            logic hot_fill_req;
+            assign hot_fill_req =
                 queued_read_response && curr_hot_cacheable && !curr_hot_stale &&
                 !hot_meta_store_matches_current_read;
-            wire hot_wr_store = hot_store_alloc_req;
-            wire hot_wr_fill = hot_fill_req && !hot_store_clear_req && !hot_wr_store;
-            wire hot_wr_en = hot_wr_fill || hot_wr_store;
-            wire [HOT_CACHE_IDX_WIDTH-1:0] hot_wr_idx =
+            logic hot_wr_store;
+            assign hot_wr_store = hot_store_alloc_req;
+            logic hot_wr_fill;
+            assign hot_wr_fill = hot_fill_candidate && !hot_store_clear_req && !hot_wr_store;
+            logic hot_wr_en;
+            assign hot_wr_en =
+                write_addr_fire ? hot_mem_wr_en_on_aw : hot_fill_candidate;
+            logic [HOT_CACHE_IDX_WIDTH-1:0] hot_wr_idx;
+            assign hot_wr_idx =
                 hot_wr_store ? store_meta_idx : curr_hot_idx;
-            wire [HOT_CACHE_TAG_WIDTH-1:0] hot_wr_tag =
+            logic [HOT_CACHE_TAG_WIDTH-1:0] hot_wr_tag;
+            assign hot_wr_tag =
                 hot_wr_store ? store_meta_tag : curr_hot_tag;
-            wire hot_wr_way = hot_wr_store ? store_meta_alloc_way : curr_hot_way;
-            wire [HOT_CACHE_ENTRY_WIDTH-1:0] hot_wr_entry;
-            wire [C_M_AXI_DATA_WIDTH-1:0] hot_wr_data =
+            logic hot_wr_way;
+            assign hot_wr_way = hot_wr_store ? store_meta_alloc_way : curr_hot_way;
+            logic [HOT_CACHE_ENTRY_WIDTH-1:0] hot_wr_entry;
+            logic [C_M_AXI_DATA_WIDTH-1:0] hot_wr_data;
+            assign hot_wr_data =
                 hot_wr_store ? effective_mem_wdata_bus : M_AXI_RDATA;
-            wire hot_mem_wr_en = hot_wr_en && !(atomic_req || atomic_busy);
-            wire [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_wr_beat;
+            logic hot_mem_wr_en;
+            // write_addr_fire 仅作为末级 2:1 选择器进入分布式 RAM 写使能，消除经元数据事件链回环的 3 级 LUT
+            assign hot_mem_wr_en =
+                write_addr_fire ? hot_mem_wr_en_on_aw : hot_fill_candidate;
+            logic [HOT_CACHE_OFFSET_BEAT_WIDTH-1:0] hot_wr_beat;
 
             // 单路热缓存没有替换状态，单独生成该实例；用常量保护每次写入会让 Vivado 先推断再删除整组寄存器
             // 只有双路配置需要生成替换状态
             // 双路热缓存只在真实填充时翻转替换位，读取不会更新有效位和标签状态
             if (HOT_CACHE_WAYS == 2) begin : gen_hot_victim_way
-                reg [HOT_CACHE_SETS-1:0] hot_victim_way;
+                logic [HOT_CACHE_SETS-1:0] hot_victim_way;
 
                 assign hot_req_alloc_way    = hot_victim_way[hot_req_idx];
                 assign store_meta_alloc_way = hot_victim_way[store_meta_idx];
@@ -1373,6 +1674,8 @@ C_M_AXI_DATA_WIDTH/8
             assign lsu_hot_cache_meta_store_pending_valid_o =
                 hot_store_collision_preflight;
             assign lsu_hot_cache_meta_store_pending_beat_o = store_meta_beat;
+            assign lsu_hot_cache_meta_full_clear_o      = hot_atomic_active;
+            assign lsu_hot_cache_meta_fill_preflight_o  = hot_fill_candidate;
 
             always_ff @(posedge clk) begin
                 if (read_fifo_wr_en && !read_fifo_wr_ptr) begin
@@ -1423,24 +1726,18 @@ C_M_AXI_DATA_WIDTH/8
             end
 
 
-            genvar hot_byte_g;
-            // 数据阵列按字节生成写使能，部分写入不会破坏同一字内的其他缓存字节
-            for (
-                hot_byte_g = 0; hot_byte_g < BUS_BYTES; hot_byte_g = hot_byte_g + 1
-            ) begin : gen_hot_data_byte
-                (* ram_style = "distributed" *)
-                reg [7:0] hot_data_byte[0:HOT_CACHE_DEPTH-1];
+            // 整字统一分布式 RAM（全字共享同一写使能 hot_mem_wr_en，合并后可减少 RAM64M 碎片）
+            logic [C_M_AXI_DATA_WIDTH-1:0] hot_data_mem [0:HOT_CACHE_DEPTH-1];
 
-                assign hot_data_rdata[hot_byte_g*8+:8] = hot_data_byte[hot_req_entry];
+            assign hot_data_rdata = hot_data_mem[hot_req_entry];
 
-                always_ff @(posedge clk) begin
-                    if (hot_mem_wr_en) begin
-                        hot_data_byte[hot_wr_entry] <=
-                            hot_wr_data[hot_byte_g*8+:8];
-                    end
+            always_ff @(posedge clk) begin
+                if (hot_mem_wr_en) begin
+                    hot_data_mem[hot_wr_entry] <= hot_wr_data;
                 end
             end
         end else begin : gen_no_lsu_hot_cache
+            assign lsu_early_dtcm_ready_o                  = 1'b0;
             assign lsu_hot_cache_hit                       = 1'b0;
             assign lsu_hot_cache_rdata                     = {C_M_AXI_DATA_WIDTH{1'b0}};
             assign lsu_hot_cache_ready_o                   = 1'b0;
@@ -1459,49 +1756,52 @@ C_M_AXI_DATA_WIDTH/8
             assign lsu_hot_cache_meta_store_pending_valid_o = 1'b0;
             assign lsu_hot_cache_meta_store_pending_beat_o =
                 {HOT_CACHE_OFFSET_BEAT_WIDTH{1'b0}};
+            assign lsu_hot_cache_meta_full_clear_o      = 1'b0;
+            assign lsu_hot_cache_meta_fill_preflight_o  = 1'b0;
         end
     endgenerate
 
     // 普通 AXI 数据和热缓存数据各自在本地完成格式化
     // 选择结果前，两条数据路径不经过对方的数据选择器
+    // RV32 浅层读数据格式化器：符号位直接从原始 4 字节 MSB 并行选出，与字节对齐移位并行执行以压缩 LUT 深度
     function automatic [`REG_DATA_WIDTH-1:0] format_rv32_shallow_load(
         input logic [31:0] data_i, input logic [1:0] index_i, input logic [2:0] load_type_i);
-        logic [ 7:0] byte_lane;
-        logic [15:0] half_lane;
-        logic [31:0] word_lane;
+        logic [31:0] aligned_word;
+        logic        is_lb;
+        logic        is_lh;
+        logic        is_byte;
+        logic        is_word;
+        logic        sign_en;
+        logic [1:0]  sign_byte_sel;
+        logic        raw_sign_bit;
+        logic        sign_bit;
+        logic [31:0] formatted32;
         begin
             unique case (index_i)
-                2'd0: byte_lane = data_i[7:0];
-                2'd1: byte_lane = data_i[15:8];
-                2'd2: byte_lane = data_i[23:16];
-                default: byte_lane = data_i[31:24];
+                2'd0:    aligned_word = data_i;
+                2'd1:    aligned_word = {8'b0,  data_i[31:8]};
+                2'd2:    aligned_word = {16'b0, data_i[31:16]};
+                default: aligned_word = {24'b0, data_i[31:24]};
             endcase
-            unique case (index_i)
-                2'd0: half_lane = data_i[15:0];
-                2'd1: half_lane = data_i[23:8];
-                2'd2: half_lane = data_i[31:16];
-                default: half_lane = {8'b0, data_i[31:24]};
+            is_lb         = (load_type_i == LOAD_TYPE_LB);
+            is_lh         = (load_type_i == LOAD_TYPE_LH);
+            is_byte       = is_lb || (load_type_i == LOAD_TYPE_LBU);
+            is_word       = (load_type_i == LOAD_TYPE_LW);
+            sign_en       = is_lb || (is_lh && (index_i != 2'd3));
+            sign_byte_sel = is_lb ? index_i : (index_i + 2'd1);
+            unique case (sign_byte_sel)
+                2'd0:    raw_sign_bit = data_i[7];
+                2'd1:    raw_sign_bit = data_i[15];
+                2'd2:    raw_sign_bit = data_i[23];
+                default: raw_sign_bit = data_i[31];
             endcase
-            unique case (index_i)
-                2'd0: word_lane = data_i;
-                2'd1: word_lane = {8'b0, data_i[31:8]};
-                2'd2: word_lane = {16'b0, data_i[31:16]};
-                default: word_lane = {24'b0, data_i[31:24]};
-            endcase
-            unique case (load_type_i)
-                LOAD_TYPE_LB:
-                format_rv32_shallow_load = {{(`REG_DATA_WIDTH - 8) {byte_lane[7]}}, byte_lane};
-                LOAD_TYPE_LH:
-                format_rv32_shallow_load = {{(`REG_DATA_WIDTH - 16) {half_lane[15]}}, half_lane};
-                LOAD_TYPE_LW:
-                // 由有符号字赋值可完成所需 RV32/RV64 扩展，且 RV32 构建无需零次复制
-                    format_rv32_shallow_load = $signed(word_lane);
-                LOAD_TYPE_LBU:
-                format_rv32_shallow_load = {{(`REG_DATA_WIDTH - 8) {1'b0}}, byte_lane};
-                LOAD_TYPE_LHU:
-                format_rv32_shallow_load = {{(`REG_DATA_WIDTH - 16) {1'b0}}, half_lane};
-                default: format_rv32_shallow_load = `ZeroWord;
-            endcase
+            sign_bit = sign_en && raw_sign_bit;
+            formatted32 = {
+                is_word ? aligned_word[31:16] : {16{sign_bit}},
+                is_byte ? {8{sign_bit}}       : aligned_word[15:8],
+                aligned_word[7:0]
+            };
+            format_rv32_shallow_load = `REG_DATA_WIDTH'($signed(formatted32));
         end
     endfunction
 
@@ -1533,8 +1833,8 @@ C_M_AXI_DATA_WIDTH/8
         end
     endfunction
 
-    wire [`REG_DATA_WIDTH-1:0] normal_load_data;
-    wire [`REG_DATA_WIDTH-1:0] hot_load_data;
+    logic [`REG_DATA_WIDTH-1:0] normal_load_data;
+    logic [`REG_DATA_WIDTH-1:0] hot_load_data;
     generate
         if (ENABLE_RV64) begin : gen_rv64_shallow_load_data
             assign normal_load_data = format_rv64_shallow_load(
@@ -1553,12 +1853,15 @@ C_M_AXI_DATA_WIDTH/8
         end
     endgenerate
 
-    wire normal_nonsplit_load_response =
+    logic normal_nonsplit_load_response;
+    assign normal_nonsplit_load_response =
         normal_read_response && !curr_split_first && !curr_split_second;
-    wire reg_write_valid_set =
+    logic reg_write_valid_set;
+    assign reg_write_valid_set =
         normal_nonsplit_load_response || split_load_valid_q ||
         lsu_hot_cache_hit;
-    wire reg_write_valid_nxt = reg_write_valid_set;
+    logic reg_write_valid_nxt;
+    assign reg_write_valid_nxt = reg_write_valid_set;
     // 热缓存命中源在本地决定是否产生零延迟结果
     // 下游寄存器的目的寄存器和 commit_id 路径因此独立于 AXI 返回结果
     assign reg_hot_we_o       = lsu_hot_cache_hit;
@@ -1566,122 +1869,145 @@ C_M_AXI_DATA_WIDTH/8
     assign hot_commit_id_o    = effective_commit_id_i;
     assign hot_ticket_valid_o = lsu_hot_cache_hit && effective_ticket_valid_i;
 
-    wire [`REG_ADDR_WIDTH-1:0] pending_wb_rd_addr =
+    logic [`REG_ADDR_WIDTH-1:0] pending_wb_rd_addr;
+    assign pending_wb_rd_addr =
         split_load_valid_q ? split_load_rd_addr_q : curr_rd_addr;
-    wire [`COMMIT_ID_WIDTH-1:0] pending_wb_commit_id =
+    logic [`COMMIT_ID_WIDTH-1:0] pending_wb_commit_id;
+    assign pending_wb_commit_id =
         split_load_valid_q ? split_load_commit_id_q : curr_commit_id;
-    wire pending_wb_ticket_valid =
+    logic pending_wb_ticket_valid;
+    assign pending_wb_ticket_valid =
         split_load_valid_q ? split_load_ticket_valid_q : curr_ticket_valid;
-    wire [`REG_ADDR_WIDTH-1:0] wb_rd_addr =
+    logic [`REG_ADDR_WIDTH-1:0] wb_rd_addr;
+    assign wb_rd_addr =
         lsu_hot_cache_hit ? effective_rd_addr_i : pending_wb_rd_addr;
-    wire [`COMMIT_ID_WIDTH-1:0] wb_commit_id =
+    logic [`COMMIT_ID_WIDTH-1:0] wb_commit_id;
+    assign wb_commit_id =
         lsu_hot_cache_hit ? effective_commit_id_i : pending_wb_commit_id;
 
+    // 将热缓存与拆分加载结果前置并行选择，使晚到的 AXI 读数据仅经过单级 2:1 多路选择器
+    logic                       alt_non_amo_wdata_sel;
+    logic [`REG_DATA_WIDTH-1:0] alt_non_amo_wdata;
     logic [`REG_DATA_WIDTH-1:0] current_reg_wdata;
-    // 组合请求选择优先服务已经保存的拆分访问，防止后到的普通请求越过它
-    always_comb begin
-        if (lsu_hot_cache_hit) begin
-            current_reg_wdata = hot_load_data;
-        end else if (split_load_valid_q) begin
-            current_reg_wdata = split_load_result;
-        end else begin
-            current_reg_wdata = normal_load_data;
-        end
-    end
+    assign alt_non_amo_wdata_sel = lsu_hot_cache_hit || split_load_valid_q;
+    assign alt_non_amo_wdata     = lsu_hot_cache_hit ? hot_load_data : split_load_result;
+    assign current_reg_wdata     = alt_non_amo_wdata_sel ? alt_non_amo_wdata : normal_load_data;
 
     // 从FIFO获取或直接使用的写数据 - 使用effective信号
-    wire [`REG_DATA_WIDTH-1:0] write_fifo_data_rd =
+    logic [`REG_DATA_WIDTH-1:0] write_fifo_data_rd;
+    assign write_fifo_data_rd =
         write_fifo_rd_ptr ? write_fifo1_data : write_fifo0_data;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo_strb_rd =
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] write_fifo_strb_rd;
+    assign write_fifo_strb_rd =
         write_fifo_rd_ptr ? write_fifo1_strb : write_fifo0_strb;
-    wire [`REG_DATA_WIDTH-1:0] mem_wdata_out =
+    logic [`REG_DATA_WIDTH-1:0] mem_wdata_out;
+    assign mem_wdata_out =
         !write_fifo_empty ? write_fifo_data_rd : effective_mem_wdata_bus;
-    wire [C_M_AXI_DATA_WIDTH/8-1:0] mem_wmask_out =
+    logic [C_M_AXI_DATA_WIDTH/8-1:0] mem_wmask_out;
+    assign mem_wmask_out =
         !write_fifo_empty ? write_fifo_strb_rd : effective_mem_wmask_bus;
 
-    // 输入 FIFO 将发射请求和 AXI 可接收时刻解耦，写入时完整保存访存控制信息
+    // 将 M_AXI_ARREADY 与 M_AXI_AWREADY 共同因子化到 input_fifo0_ce 末级单 LUT5，压缩关键路径
+    logic input_fifo0_pop_needed;
+    logic input_fifo0_ce_base;
+    logic input_fifo0_ce_ar_qual;
+    logic input_fifo0_ce_aw_qual;
+    logic input_fifo0_ce;
+
+    assign input_fifo0_pop_needed = !effective_from_split_second &&
+                                    (input_fifo_full || input_fifo_wr_en);
+    assign input_fifo0_ce_base =
+        (input_fifo_wr_en && input_fifo_empty) ||
+        (input_fifo0_pop_needed && read_req_valid && lsu_hot_cache_hit);
+    assign input_fifo0_ce_ar_qual = input_fifo0_pop_needed && normal_arvalid;
+    assign input_fifo0_ce_aw_qual = input_fifo0_pop_needed && normal_awvalid;
+    assign input_fifo0_ce = input_fifo0_ce_base ||
+                            (input_fifo0_ce_ar_qual && M_AXI_ARREADY) ||
+                            (input_fifo0_ce_aw_qual && M_AXI_AWREADY);
+
+    // 输入 FIFO 采用 2 项移位头寄存器结构：slot0 始终保存队头，满队弹出时由 slot1 前移
+    // 当 input_fifo0_ce 有效时，input_fifo_full 唯一决定数据来源（满队必移位、非满必载新请求）
     always_ff @(posedge clk) begin
-        if (input_fifo_wr_en) begin
-            if (input_fifo_wr_ptr) begin
-                input_fifo1_load_type <= mem_load_type_i;
-                input_fifo1_store_size <= mem_store_size_i;
-                input_fifo1_is_store <= mem_op_store_i;
-                input_fifo1_rd_addr <= COMPACT_STAGE3_WADDR ? `ZeroReg : rd_addr_i;
-                input_fifo1_mem_addr <= mem_addr_i;
-                input_fifo1_hot_cacheable <=
-                    mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                    HOT_CACHE_DTCM_TAG;
-                input_fifo1_hot_beat <= mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
-                input_fifo1_hot_mask_full <= &mem_wmask_i;
-                input_fifo1_hot_mask_any <= |mem_wmask_i;
-                input_fifo1_hot_split_word_first <=
-                    ENABLE_MISALIGNED_DATA && !ENABLE_RV64 &&
-                    (&mem_wmask_i) && (|mem_addr_i[1:0]);
-                input_fifo1_mem_wdata <= mem_wdata_i;
-                input_fifo1_mem_wmask <= mem_wmask_i;
-                input_fifo1_commit_id <= commit_id_i;
-                input_fifo1_ticket_valid <= stage3_ticket_valid_i;
+        if (input_fifo0_ce) begin
+            if (input_fifo_full) begin
+                input_fifo0_load_type            <= input_fifo1_load_type;
+                input_fifo0_store_size           <= input_fifo1_store_size;
+                input_fifo0_is_store             <= input_fifo1_is_store;
+                input_fifo0_rd_addr              <= input_fifo1_rd_addr;
+                input_fifo0_mem_addr             <= input_fifo1_mem_addr;
+                input_fifo0_hot_cacheable        <= input_fifo1_hot_cacheable;
+                input_fifo0_hot_beat             <= input_fifo1_hot_beat;
+                input_fifo0_hot_mask_full        <= input_fifo1_hot_mask_full;
+                input_fifo0_hot_mask_any         <= input_fifo1_hot_mask_any;
+                input_fifo0_hot_split_word_first <= input_fifo1_hot_split_word_first;
+                input_fifo0_mem_wdata            <= input_fifo1_mem_wdata;
+                input_fifo0_mem_wmask            <= input_fifo1_mem_wmask;
+                input_fifo0_commit_id            <= input_fifo1_commit_id;
+                input_fifo0_ticket_valid         <= input_fifo1_ticket_valid;
             end else begin
-                input_fifo0_load_type <= mem_load_type_i;
-                input_fifo0_store_size <= mem_store_size_i;
-                input_fifo0_is_store <= mem_op_store_i;
-                input_fifo0_rd_addr <= COMPACT_STAGE3_WADDR ? `ZeroReg : rd_addr_i;
-                input_fifo0_mem_addr <= mem_addr_i;
-                input_fifo0_hot_cacheable <=
-                    mem_addr_i[C_M_AXI_ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
-                    HOT_CACHE_DTCM_TAG;
-                input_fifo0_hot_beat <= mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
-                input_fifo0_hot_mask_full <= &mem_wmask_i;
-                input_fifo0_hot_mask_any <= |mem_wmask_i;
+                input_fifo0_load_type            <= mem_load_type_i;
+                input_fifo0_store_size           <= mem_store_size_i;
+                input_fifo0_is_store             <= mem_op_store_i;
+                input_fifo0_rd_addr              <= COMPACT_STAGE3_WADDR ? `ZeroReg : rd_addr_i;
+                input_fifo0_mem_addr             <= mem_addr_i;
+                input_fifo0_hot_cacheable        <= live_hit_dtcm;
+                input_fifo0_hot_beat             <= mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+                input_fifo0_hot_mask_full        <= &mem_wmask_i;
+                input_fifo0_hot_mask_any         <= |mem_wmask_i;
                 input_fifo0_hot_split_word_first <=
                     ENABLE_MISALIGNED_DATA && !ENABLE_RV64 &&
                     (&mem_wmask_i) && (|mem_addr_i[1:0]);
-                input_fifo0_mem_wdata <= mem_wdata_i;
-                input_fifo0_mem_wmask <= mem_wmask_i;
-                input_fifo0_commit_id <= commit_id_i;
-                input_fifo0_ticket_valid <= stage3_ticket_valid_i;
+                input_fifo0_mem_wdata            <= mem_wdata_i;
+                input_fifo0_mem_wmask            <= mem_wmask_i;
+                input_fifo0_commit_id            <= commit_id_i;
+                input_fifo0_ticket_valid         <= stage3_ticket_valid_i;
             end
+        end
+
+        if (input_fifo_wr_en && !input_fifo_empty) begin
+            input_fifo1_load_type            <= mem_load_type_i;
+            input_fifo1_store_size           <= mem_store_size_i;
+            input_fifo1_is_store             <= mem_op_store_i;
+            input_fifo1_rd_addr              <= COMPACT_STAGE3_WADDR ? `ZeroReg : rd_addr_i;
+            input_fifo1_mem_addr             <= mem_addr_i;
+            input_fifo1_hot_cacheable        <= live_hit_dtcm;
+            input_fifo1_hot_beat             <= mem_addr_i[`DTCM_ADDR_WIDTH-1:BUS_BYTE_IDX_WIDTH];
+            input_fifo1_hot_mask_full        <= &mem_wmask_i;
+            input_fifo1_hot_mask_any         <= |mem_wmask_i;
+            input_fifo1_hot_split_word_first <=
+                ENABLE_MISALIGNED_DATA && !ENABLE_RV64 &&
+                (&mem_wmask_i) && (|mem_addr_i[1:0]);
+            input_fifo1_mem_wdata            <= mem_wdata_i;
+            input_fifo1_mem_wmask            <= mem_wmask_i;
+            input_fifo1_commit_id            <= commit_id_i;
+            input_fifo1_ticket_valid         <= stage3_ticket_valid_i;
         end
     end
 
-    // 输入请求 FIFO 状态机处理 32 位访存请求
-    // 时序块在握手成功后推进请求状态，复位仅清空有效位和控制状态
-    // 输入 FIFO 控制状态机只更新计数和指针，数据 RAM 在独立时序块中写入
-    // 输入请求队列状态机随发射入队和 AXI 发出出队更新，占满时阻止新请求
+    // 输入请求 FIFO 状态机仅维护计数与空/满标志，无需读写指针
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            input_fifo_wr_ptr <= {INPUT_FIFO_PTR_WIDTH{1'b0}};
-            input_fifo_rd_ptr <= {INPUT_FIFO_PTR_WIDTH{1'b0}};
-            input_fifo_count  <= {INPUT_FIFO_CNT_WIDTH{1'b0}};
-            input_fifo_empty  <= 1'b1;
-            input_fifo_full   <= 1'b0;
+            input_fifo_count <= {INPUT_FIFO_CNT_WIDTH{1'b0}};
+            input_fifo_empty <= 1'b1;
+            input_fifo_full  <= 1'b0;
         end else begin
             case (input_fifo_op)
                 2'b10: begin  // 只推入
                     if (input_fifo_wr_allow) begin
-                        // 当前请求进入输入 FIFO
-                        input_fifo_wr_ptr <= input_fifo_wr_ptr + 1'b1;
-                        input_fifo_count  <= input_fifo_count + 1'b1;
-                        input_fifo_empty  <= 1'b0;
-                        input_fifo_full   <= (input_fifo_count == INPUT_FIFO_COUNT_PRE_FULL);
+                        input_fifo_count <= input_fifo_count + 1'b1;
+                        input_fifo_empty <= 1'b0;
+                        input_fifo_full  <= (input_fifo_count == INPUT_FIFO_COUNT_PRE_FULL);
                     end
                 end
                 2'b01: begin  // 只弹出
                     if (input_fifo_rd_allow) begin
-                        input_fifo_rd_ptr <= input_fifo_rd_ptr + 1'b1;
-                        input_fifo_count  <= input_fifo_count - 1'b1;
-                        input_fifo_empty  <= (input_fifo_count == INPUT_FIFO_COUNT_ONE);
-                        input_fifo_full   <= 1'b0;
+                        input_fifo_count <= input_fifo_count - 1'b1;
+                        input_fifo_empty <= (input_fifo_count == INPUT_FIFO_COUNT_ONE);
+                        input_fifo_full  <= 1'b0;
                     end
                 end
-                2'b11: begin  // 同时推入弹出
-                    // 单推入单弹出
-                    input_fifo_wr_ptr <= input_fifo_wr_ptr + 1'b1;
-                    input_fifo_rd_ptr <= input_fifo_rd_ptr + 1'b1;
-                    // 计数器不变
-                end
                 default: begin
-                    // 保持当前状态
+                    // 保持当前状态（含同时推入弹出时计数不变）
                 end
             endcase
         end
@@ -1711,21 +2037,14 @@ C_M_AXI_DATA_WIDTH/8
 
     // B responses share one AXI ID and therefore retire stored AW addresses
     // in order.  Maintain the address table alongside the response count.
-    integer write_resp_reset_index;
+    // 写响应跟踪表：仅控制指针与有效位做异步复位，地址数据位免复位以减少异步复位布线与 LUT 开销
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             write_resp_wr_ptr     <= {WRITE_RESP_PTR_WIDTH{1'b0}};
             write_resp_rd_ptr     <= {WRITE_RESP_PTR_WIDTH{1'b0}};
             write_resp_addr_valid <= {WRITE_RESP_DEPTH{1'b0}};
-            for (write_resp_reset_index = 0;
-                 write_resp_reset_index < WRITE_RESP_DEPTH;
-                 write_resp_reset_index = write_resp_reset_index + 1) begin
-                write_resp_word_addr[write_resp_reset_index] <=
-                    {WRITE_RESP_ADDR_WIDTH{1'b0}};
-            end
         end else begin
             if (write_addr_fire) begin
-                write_resp_word_addr[write_resp_wr_ptr] <= effective_word_addr;
                 write_resp_addr_valid[write_resp_wr_ptr] <= 1'b1;
                 write_resp_wr_ptr <= write_resp_wr_ptr + 1'b1;
             end
@@ -1736,14 +2055,20 @@ C_M_AXI_DATA_WIDTH/8
         end
     end
 
+    always_ff @(posedge clk) begin
+        if (write_addr_fire) begin
+            write_resp_word_addr[write_resp_wr_ptr] <= effective_word_addr;
+        end
+    end
+
     generate
         if (ENABLE_MISALIGNED_DATA) begin : gen_misaligned_read_fifo_split_meta
-            reg       read_fifo0_split_first;
-            reg       read_fifo1_split_first;
-            reg       read_fifo0_split_second;
-            reg       read_fifo1_split_second;
-            reg [1:0] read_fifo0_split_index;
-            reg [1:0] read_fifo1_split_index;
+            logic       read_fifo0_split_first;
+            logic       read_fifo1_split_first;
+            logic       read_fifo0_split_second;
+            logic       read_fifo1_split_second;
+            logic [1:0] read_fifo0_split_index;
+            logic [1:0] read_fifo1_split_index;
 
             always_ff @(posedge clk) begin
                 if (read_fifo_wr_en) begin
@@ -1886,60 +2211,79 @@ C_M_AXI_DATA_WIDTH/8
             localparam logic [2:0] AMO_B = 3'd4;
             localparam logic [2:0] AMO_DONE = 3'd5;
 
-            reg [2:0] amo_state;
-            reg [`AMO_OP_WIDTH-1:0] amo_op;
-            reg amo_reg_we;
-            reg amo_aw_done;
-            reg amo_w_done;
-            reg [C_M_AXI_ADDR_WIDTH-1:0] amo_addr;
-            reg [`REG_DATA_WIDTH-1:0] amo_rs2_data;
-            reg [`REG_DATA_WIDTH-1:0] amo_store_data;
-            reg [`REG_DATA_WIDTH-1:0] amo_result_data;
-            reg [C_M_AXI_DATA_WIDTH/8-1:0] amo_wmask;
-            reg [`REG_ADDR_WIDTH-1:0] amo_rd_addr;
-            reg [`COMMIT_ID_WIDTH-1:0] amo_commit_id;
-            reg amo_ticket_valid;
-            reg reservation_valid;
-            reg [C_M_AXI_ADDR_WIDTH-1:0] reservation_addr;
+            logic [2:0] amo_state;
+            logic       amo_idle_q;
+            logic       amo_bus_active_q;
+            logic [`AMO_OP_WIDTH-1:0] amo_op;
+            logic amo_reg_we;
+            logic amo_aw_done;
+            logic amo_w_done;
+            logic [C_M_AXI_ADDR_WIDTH-1:0] amo_addr;
+            logic [`REG_DATA_WIDTH-1:0] amo_rs2_data;
+            logic [`REG_DATA_WIDTH-1:0] amo_store_data;
+            logic [`REG_DATA_WIDTH-1:0] amo_result_data;
+            logic [C_M_AXI_DATA_WIDTH/8-1:0] amo_wmask;
+            logic [`REG_ADDR_WIDTH-1:0] amo_rd_addr;
+            logic [`COMMIT_ID_WIDTH-1:0] amo_commit_id;
+            logic amo_ticket_valid;
+            logic reservation_valid;
+            logic [C_M_AXI_ADDR_WIDTH-1:0] reservation_addr;
 
-            wire normal_path_idle =
+            logic normal_path_idle;
+            assign normal_path_idle =
 	            input_fifo_empty && read_fifo_empty && write_fifo_empty &&
 	            !write_resp_pending && !split_pending_busy &&
                 !split_load_valid_q;
-            wire amo_idle_accept =
-                atomic_req && !int_assert_i && normal_path_idle && (amo_state == AMO_IDLE);
-            wire amo_sc_success = reservation_valid && (reservation_addr == mem_addr_i);
-            wire amo_req_sc = mem_amo_op_i == `AMO_OP_SC;
-            wire amo_has_read_phase = mem_amo_op_i == `AMO_OP_LR || !amo_req_sc;
-            wire amo_read_fire = (amo_state == AMO_AR) && M_AXI_ARREADY;
-            wire amo_resp_fire = (amo_state == AMO_R) && M_AXI_RVALID;
-            wire amo_aw_fire = (amo_state == AMO_AW) && !amo_aw_done && M_AXI_AWREADY;
-            wire amo_w_fire = (amo_state == AMO_AW) && !amo_w_done && M_AXI_WREADY;
-            wire amo_b_fire = (amo_state == AMO_B) && M_AXI_BVALID;
-            wire amo_bus_active = (amo_state != AMO_IDLE) && (amo_state != AMO_DONE);
+            logic amo_idle_accept;
+            assign amo_idle_accept =
+                atomic_req && !int_assert_i && normal_path_idle && amo_idle_q;
+            logic amo_sc_success;
+            assign amo_sc_success = reservation_valid && (reservation_addr == mem_addr_i);
+            logic amo_req_sc;
+            assign amo_req_sc = mem_amo_op_i == `AMO_OP_SC;
+            logic amo_has_read_phase;
+            assign amo_has_read_phase = mem_amo_op_i == `AMO_OP_LR || !amo_req_sc;
+            logic amo_read_fire;
+            assign amo_read_fire = (amo_state == AMO_AR) && M_AXI_ARREADY;
+            logic amo_resp_fire;
+            assign amo_resp_fire = (amo_state == AMO_R) && M_AXI_RVALID;
+            logic amo_aw_fire;
+            assign amo_aw_fire = (amo_state == AMO_AW) && !amo_aw_done && M_AXI_AWREADY;
+            logic amo_w_fire;
+            assign amo_w_fire = (amo_state == AMO_AW) && !amo_w_done && M_AXI_WREADY;
+            logic amo_b_fire;
+            assign amo_b_fire = (amo_state == AMO_B) && M_AXI_BVALID;
+            logic amo_bus_active;
+            assign amo_bus_active = amo_bus_active_q;
             // AMOs own the native AXI exclusive-access indication throughout
             // their read-modify-write sequence.  This reaches the RAM and any
             // future coherency/exclusive monitor without a Lite shim.
             assign atomic_lock_active = amo_bus_active;
-            wire amo_d;
-            wire amo_lr = amo_op == `AMO_OP_LR;
+            logic amo_d;
+            logic amo_lr;
+            assign amo_lr = amo_op == `AMO_OP_LR;
             // 三级流水线在原子访存开始后才给出有效的提交编号，因此完成阶段必须优先使用该编号。
-            wire amo_stage3_ticket_available =
-                COMPACT_STAGE3_WADDR && (amo_state != AMO_IDLE) &&
+            logic amo_stage3_ticket_available;
+            assign amo_stage3_ticket_available =
+                COMPACT_STAGE3_WADDR && !amo_idle_q &&
                 stage3_ticket_valid_i;
-            wire [`COMMIT_ID_WIDTH-1:0] amo_completion_commit_id =
+            logic [`COMMIT_ID_WIDTH-1:0] amo_completion_commit_id;
+            assign amo_completion_commit_id =
                 (!amo_ticket_valid && amo_stage3_ticket_available) ?
                 commit_id_i : amo_commit_id;
-            wire amo_completion_ticket_valid = amo_ticket_valid || amo_stage3_ticket_available;
+            logic amo_completion_ticket_valid;
+            assign amo_completion_ticket_valid = amo_ticket_valid || amo_stage3_ticket_available;
 
-            assign atomic_busy = (amo_state != AMO_IDLE) || atomic_req;
+            assign amo_idle_ff = amo_idle_q;
+            assign amo_idle_next = (amo_idle_q && !amo_idle_accept) || (amo_state == AMO_DONE);
+            assign atomic_busy = !amo_idle_q || atomic_req;
             assign atomic_stall =
-                (atomic_req && !int_assert_i && (amo_state == AMO_IDLE)) ||
-                ((amo_state != AMO_IDLE) && (amo_state != AMO_DONE));
+                (atomic_req && !int_assert_i && amo_idle_q) ||
+                amo_bus_active_q;
 
             // 双字原子操作仅在 RV64 保存高半部分，RV32 不生成这些寄存器
             if (ENABLE_RV64) begin : gen_amo_d_hold
-                reg amo_d_q;
+                logic amo_d_q;
                 assign amo_d = amo_d_q;
 
                 // 原子操作启动时锁存操作数和地址，后续各总线阶段都使用这些寄存器
@@ -1952,14 +2296,15 @@ C_M_AXI_DATA_WIDTH/8
                 assign amo_d = 1'b0;
             end
 
-            wire [31:0] amo_old_w;
+            logic [31:0] amo_old_w;
             if (ENABLE_RV64) begin : gen_rv64_amo_word_select
                 assign amo_old_w = amo_addr[2] ? M_AXI_RDATA[63:32] : M_AXI_RDATA[31:0];
             end else begin : gen_rv32_amo_word_select
                 assign amo_old_w = M_AXI_RDATA[31:0];
             end
 
-            wire [31:0] amo_rs2_w = amo_rs2_data[31:0];
+            logic [31:0] amo_rs2_w;
+            assign amo_rs2_w = amo_rs2_data[31:0];
 
             function automatic [31:0] amo_calc32;
                 input [`AMO_OP_WIDTH-1:0] op_i;
@@ -2010,14 +2355,16 @@ C_M_AXI_DATA_WIDTH/8
                 end
             endfunction
 
-            wire [               31:0] amo_new_w = amo_calc32(amo_op, amo_old_w, amo_rs2_w);
+            logic [               31:0] amo_new_w;
+            assign amo_new_w = amo_calc32(amo_op, amo_old_w, amo_rs2_w);
 
-            wire [`REG_DATA_WIDTH-1:0] amo_old_word_result;
-            wire [`REG_DATA_WIDTH-1:0] amo_old_value;
-            wire [`REG_DATA_WIDTH-1:0] amo_new_xlen;
-            wire [`REG_DATA_WIDTH-1:0] amo_new_store_value;
+            logic [`REG_DATA_WIDTH-1:0] amo_old_word_result;
+            logic [`REG_DATA_WIDTH-1:0] amo_old_value;
+            logic [`REG_DATA_WIDTH-1:0] amo_new_xlen;
+            logic [`REG_DATA_WIDTH-1:0] amo_new_store_value;
             if (ENABLE_RV64) begin : gen_rv64_amo_values
-                wire [63:0] amo_old_d = M_AXI_RDATA[63:0];
+                logic [63:0] amo_old_d;
+                assign amo_old_d = M_AXI_RDATA[63:0];
                 assign amo_old_word_result = {{32{amo_old_w[31]}}, amo_old_w};
                 assign amo_old_value       = amo_d ? amo_old_d : amo_old_word_result;
                 assign amo_new_xlen        = amo_calc_xlen(amo_op, amo_old_d, amo_rs2_data);
@@ -2069,10 +2416,12 @@ C_M_AXI_DATA_WIDTH/8
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     amo_state         <= AMO_IDLE;
+                    amo_idle_q        <= 1'b1;
+                    amo_bus_active_q  <= 1'b0;
                     amo_aw_done       <= 1'b0;
                     amo_w_done        <= 1'b0;
                     reservation_valid <= 1'b0;
-                end else if (int_assert_i && (amo_state == AMO_IDLE)) begin
+                end else if (int_assert_i && amo_idle_q) begin
                     reservation_valid <= 1'b0;
                 end else begin
                     unique case (amo_state)
@@ -2080,11 +2429,14 @@ C_M_AXI_DATA_WIDTH/8
                             amo_aw_done <= 1'b0;
                             amo_w_done  <= 1'b0;
                             if (amo_idle_accept) begin
+                                amo_idle_q <= 1'b0;
                                 if (amo_req_sc) begin
                                     reservation_valid <= 1'b0;
                                     amo_state         <= amo_sc_success ? AMO_AW : AMO_DONE;
+                                    amo_bus_active_q  <= amo_sc_success;
                                 end else begin
-                                    amo_state <= amo_has_read_phase ? AMO_AR : AMO_DONE;
+                                    amo_state        <= amo_has_read_phase ? AMO_AR : AMO_DONE;
+                                    amo_bus_active_q <= amo_has_read_phase;
                                 end
                             end
                         end
@@ -2098,6 +2450,7 @@ C_M_AXI_DATA_WIDTH/8
                                 if (amo_lr) begin
                                     reservation_valid <= 1'b1;
                                     amo_state         <= AMO_DONE;
+                                    amo_bus_active_q  <= 1'b0;
                                 end else begin
                                     reservation_valid <= 1'b0;
                                     amo_state         <= AMO_AW;
@@ -2119,14 +2472,19 @@ C_M_AXI_DATA_WIDTH/8
                         end
                         AMO_B: begin
                             if (amo_b_fire) begin
-                                amo_state <= AMO_DONE;
+                                amo_state        <= AMO_DONE;
+                                amo_bus_active_q <= 1'b0;
                             end
                         end
                         AMO_DONE: begin
-                            amo_state <= AMO_IDLE;
+                            amo_state        <= AMO_IDLE;
+                            amo_idle_q       <= 1'b1;
+                            amo_bus_active_q <= 1'b0;
                         end
                         default: begin
-                            amo_state <= AMO_IDLE;
+                            amo_state        <= AMO_IDLE;
+                            amo_idle_q       <= 1'b1;
+                            amo_bus_active_q <= 1'b0;
                         end
                     endcase
                 end
@@ -2152,11 +2510,16 @@ C_M_AXI_DATA_WIDTH/8
             assign normal_bready = axi_bready && !amo_bus_active;
             assign normal_rready = axi_rready && !amo_bus_active && !split_load_valid_q;
 
-            wire amo_arvalid = (amo_state == AMO_AR);
-            wire amo_awvalid = (amo_state == AMO_AW) && !amo_aw_done;
-            wire amo_wvalid = (amo_state == AMO_AW) && !amo_w_done;
-            wire amo_bready = (amo_state == AMO_B);
-            wire amo_rready = (amo_state == AMO_R);
+            logic amo_arvalid;
+            assign amo_arvalid = (amo_state == AMO_AR);
+            logic amo_awvalid;
+            assign amo_awvalid = (amo_state == AMO_AW) && !amo_aw_done;
+            logic amo_wvalid;
+            assign amo_wvalid = (amo_state == AMO_AW) && !amo_w_done;
+            logic amo_bready;
+            assign amo_bready = (amo_state == AMO_B);
+            logic amo_rready;
+            assign amo_rready = (amo_state == AMO_R);
 
             assign M_AXI_AWADDR = amo_bus_active ? amo_addr : effective_mem_addr_i;
             assign M_AXI_AWPROT = 3'h0;
@@ -2178,9 +2541,15 @@ C_M_AXI_DATA_WIDTH/8
             // 读数据通道
             assign M_AXI_RREADY = amo_rready || normal_rready;
 
-            // 寄存器写回信号 - 直接使用组合逻辑连接，支持64位
-            assign reg_we_o = (amo_state == AMO_DONE) ? amo_reg_we : reg_write_valid_nxt;
-            assign reg_wdata_o = (amo_state == AMO_DONE) ? amo_result_data : current_reg_wdata;
+            // 寄存器写回信号 - 预合非 AXI 写回数据，使 normal_load_data 仅经单级 2:1 选择输出
+            logic                       amo_done_sel;
+            logic                       use_alt_reg_wdata;
+            logic [`REG_DATA_WIDTH-1:0] alt_reg_wdata;
+            assign amo_done_sel      = (amo_state == AMO_DONE);
+            assign use_alt_reg_wdata = amo_done_sel || alt_non_amo_wdata_sel;
+            assign alt_reg_wdata     = amo_done_sel ? amo_result_data : alt_non_amo_wdata;
+            assign reg_we_o          = amo_done_sel ? amo_reg_we : reg_write_valid_nxt;
+            assign reg_wdata_o       = use_alt_reg_wdata ? alt_reg_wdata : normal_load_data;
             assign reg_pending_waddr_o = (amo_state == AMO_DONE) ? amo_rd_addr : pending_wb_rd_addr;
             assign pending_commit_id_o =
 		        (amo_state == AMO_DONE) ? amo_completion_commit_id : pending_wb_commit_id;
@@ -2191,6 +2560,8 @@ C_M_AXI_DATA_WIDTH/8
             assign commit_id_o = (amo_state == AMO_DONE) ? amo_completion_commit_id : wb_commit_id;
         end else begin : gen_no_atomic_path
             assign atomic_lock_active = 1'b0;
+            assign amo_idle_ff = 1'b1;
+            assign amo_idle_next = 1'b1;
             assign atomic_busy = 1'b0;
             assign atomic_stall = 1'b0;
 

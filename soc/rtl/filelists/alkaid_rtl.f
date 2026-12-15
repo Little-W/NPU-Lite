@@ -1,5 +1,5 @@
 # Paths are repository-root relative. Run Verilator from the repository root.
-# Copied byte-for-byte from Alkaid de2d866b; see soc/SOURCE_MANIFEST.tsv.
+# Upstream revisions and SoC adaptations are recorded in soc/UPSTREAM.md.
 +incdir+soc/rtl/alkaid/cpu
 +incdir+soc/rtl/alkaid/fabric
 +incdir+soc/rtl/alkaid/fabric/cache
@@ -42,7 +42,9 @@ soc/rtl/alkaid/cpu/ifu_axi_master.sv
 soc/rtl/alkaid/cpu/ifu_c_stream.sv
 soc/rtl/alkaid/cpu/ifu_ifetch.sv
 soc/rtl/alkaid/cpu/ifu_pipe.sv
+soc/rtl/alkaid/cpu/ifu_tcm_router.sv
 soc/rtl/alkaid/cpu/inst_reserve_stack.sv
+soc/rtl/alkaid/cpu/lsu_dtcm_router.sv
 soc/rtl/alkaid/cpu/mul.sv
 soc/rtl/alkaid/cpu/plic.sv
 soc/rtl/alkaid/cpu/plic_priority_arbiter.sv
@@ -76,6 +78,8 @@ soc/rtl/alkaid/memory/gnrl_ram_4r1w_async.sv
 soc/rtl/alkaid/memory/gnrl_ram_axi.sv
 soc/rtl/alkaid/memory/gnrl_ram_pseudo_dual.sv
 soc/rtl/alkaid/memory/gnrl_ram_pseudo_dual_axi.sv
+soc/rtl/alkaid/memory/itcm_wrapper.sv
+soc/rtl/alkaid/memory/dtcm_wrapper.sv
 soc/rtl/alkaid/memory/pdram_axi_controller.sv
 soc/rtl/alkaid/memory/reg_wb_fifo.sv
 soc/rtl/alkaid/memory/simple_axi_ram.sv

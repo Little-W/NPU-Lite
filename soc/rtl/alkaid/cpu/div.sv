@@ -24,133 +24,134 @@
 
 `include "defines.svh"
 
-/*
- * 串行除法执行单元
- *
- * 本模块把一次除法拆成若干拍，向上游报告 busy，完成时只给出一拍 valid
- * 这样可以复用一组减法器，避免组合除法器带来的大面积和低时钟频率问题
- * RV32 使用同一条 33 位减法器处理取绝对值、试减和结果取反；RV64 将一次
- * 试减分为低半部分和高半部分两拍，以减小每拍的进位传播范围
- *
- * 设计目标是让乘除单元保持多周期属性，降低 EXU 内的大组合运算压力，并让
- * 控制器能够在结果未完成时稳定地阻塞相关指令
- */
+// ============================================================================
+// 模块名称：div（串行恢复除法执行单元）
+// 功能说明：多周期恢复除法器，RV64 与 RV32 通过 generate 严格隔离：
+//           1. RV64：每个商位分低/高 32 位两拍试减以控制进位链长度；
+//              将商寄存器合并入被除数移位寄存器 dividend_r，合并符号恢复标志，
+//              并复用同一 64 位取反加法器完成被除数绝对值与最终结果符号恢复，保持零 IPC 损失。
+//           2. RV32：复用单条 33 位减法器完成取绝对值、逐位试减与符号恢复，
+//              并将商寄存器合并入 dividend_r，保持原有迭代周期数不变。
+// ============================================================================
 module div (
-    input wire clk,
-    input wire rst_n,
+    input  logic                       clk,          // 系统时钟
+    input  logic                       rst_n,        // 低有效异步复位
 
-    input wire [`REG_DATA_WIDTH-1:0] dividend_i,
-    input wire [`REG_DATA_WIDTH-1:0] divisor_i,
-    input wire                       start_i,
-    input wire                       ctrl_ready_i,
-    input wire [                4:0] op_i,
+    input  logic [`REG_DATA_WIDTH-1:0] dividend_i,   // 被除数输入
+    input  logic [`REG_DATA_WIDTH-1:0] divisor_i,    // 除数输入
+    input  logic                       start_i,      // 启动除法运算请求
+    input  logic                       ctrl_ready_i, // 下游写回接收就绪
+    input  logic [                4:0] op_i,         // 操作编码：{word, remu, rem, divu, div}
 
-    output reg [`REG_DATA_WIDTH-1:0] result_o,
-    output reg busy_o,
-    output reg valid_o
+    output logic [`REG_DATA_WIDTH-1:0] result_o,     // 商或余数结果输出
+    output logic                       busy_o,       // 除法器忙碌标志
+    output logic                       valid_o       // 结果有效标志（保持至 ctrl_ready_i 握手）
 );
 
     generate
         if (`REG_DATA_WIDTH == 64) begin : gen_rv64_small_div
-            // RV64 每个商位分两拍计算：先求低 32 位借位，再求高位试减
-            // 这种拆分不改变恢复除法算法，只缩短单拍算术深度
+            // ----------------------------------------------------------------
+            // RV64 分半拍串行恢复除法状态定义
+            // ----------------------------------------------------------------
             typedef enum logic [2:0] {
-                STATE_IDLE    = 3'd0,
-                STATE_START   = 3'd1,
-                STATE_STEP_LO = 3'd2,
-                STATE_STEP_HI = 3'd3,
-                STATE_END     = 3'd4
+                STATE_IDLE    = 3'd0, // 空闲等待新请求
+                STATE_START   = 3'd1, // 除零判断、绝对值预处理与符号标志锁存
+                STATE_STEP_LO = 3'd2, // 低 32 位试减并寄存低位差与借位
+                STATE_STEP_HI = 3'd3, // 高 33 位试减、更新余数并向 dividend_r 移入新商位
+                STATE_END     = 3'd4  // 结果选择、符号恢复与 32 位字操作符号扩展
             } state_t;
 
             localparam int COUNT_WIDTH = $clog2(`REG_DATA_WIDTH + 1);
 
-            state_t state;
-            reg [63:0] dividend_r;
-            reg [63:0] divisor_r;
-            reg [4:0] op_r;
-            reg [COUNT_WIDTH-1:0] count;
-            reg [63:0] quotient_r;
-            reg [64:0] remain_r;
-            reg invert_quotient_r;
-            reg invert_remainder_r;
-            reg op_word_r;
-            reg op_quotient_r;
-            reg [64:0] trial_r;
-            reg [31:0] sub_low_r;
-            reg borrow_low_r;
+            // 状态机与数据通路打拍寄存器
+            state_t                   state;
+            logic [             63:0] dividend_r;      // 复用为被除数左移及商位收集寄存器
+            logic [             63:0] divisor_r;       // 锁存的除数绝对值
+            logic [              4:0] op_r;            // 锁存的操作编码
+            logic [COUNT_WIDTH-1:0]   count;           // 剩余迭代拍数（64 或 32）
+            logic [             64:0] remain_r;        // 65 位部分余数寄存器
+            logic                     invert_result_r; // 最终结果是否需要取负（商/余数合并单比特）
+            logic                     op_word_r;       // 是否为 32 位字操作（DIVW/DIVUW/REMW/REMUW）
+            logic                     op_quotient_r;   // 1 表示输出商，0 表示输出余数
+            logic [             64:0] trial_r;         // STEP_LO 锁存的移位后试减被减数
+            logic [             31:0] sub_low_r;       // STEP_LO 锁存的低 32 位减法结果
+            logic                     borrow_low_r;    // STEP_LO 锁存的低 32 位借位输出
 
-            // 字扩展指令必须在输出端恢复为 32 位有符号结果
-            function automatic [63:0] zext32;
-                input [31:0] data;
-                begin
-                    zext32 = {32'b0, data};
-                end
+            // 32 位字操作结果有符号扩展至 64 位
+            function automatic logic [63:0] sext32(input logic [31:0] data);
+                sext32 = 64'($signed(data));
             endfunction
 
-            function automatic [63:0] sext32;
-                input [31:0] data;
-                begin
-                    sext32 = 64'($signed(data));
-                end
-            endfunction
+            // 操作译码（仅依赖启动拍锁存的 op_r）
+            logic op_word;
+            logic op_div;
+            logic op_divu;
+            logic op_rem;
+            logic op_signed;
+            logic op_quotient;
 
-            // 译码结果在启动拍锁存，整个多周期计算期间不依赖上游输入
-            wire op_word = op_r[4];
-            wire op_div = op_r[0];
-            wire op_divu = op_r[1];
-            wire op_rem = op_r[2];
-            wire op_remu = op_r[3];
-            wire op_signed = op_div | op_rem;
-            wire op_quotient = op_div | op_divu;
+            assign op_word     = op_r[4];
+            assign op_div      = op_r[0];
+            assign op_divu     = op_r[1];
+            assign op_rem      = op_r[2];
+            assign op_signed   = op_div | op_rem;
+            assign op_quotient = op_div | op_divu;
 
-            wire dividend_sign = op_word ? dividend_r[31] : dividend_r[63];
-            wire divisor_sign = op_word ? divisor_r[31] : divisor_r[63];
-            wire [63:0] dividend_full_abs =
-                dividend_r[63] ? (~dividend_r + 64'd1) : dividend_r;
-            wire [63:0] divisor_full_abs =
-                divisor_r[63] ? (~divisor_r + 64'd1) : divisor_r;
-            wire [31:0] dividend_word_abs =
-                dividend_r[31] ? (~dividend_r[31:0] + 32'd1) : dividend_r[31:0];
-            wire [31:0] divisor_word_abs =
-                divisor_r[31] ? (~divisor_r[31:0] + 32'd1) : divisor_r[31:0];
-            wire [63:0] dividend_abs =
-                op_signed ? (op_word ? zext32(dividend_word_abs) : dividend_full_abs) :
-                            (op_word ? zext32(dividend_r[31:0]) : dividend_r);
-            wire [63:0] divisor_abs =
-                op_signed ? (op_word ? zext32(divisor_word_abs) : divisor_full_abs) :
-                            (op_word ? zext32(divisor_r[31:0]) : divisor_r);
-            wire [63:0] dividend_abs_aligned =
-                op_word ? {dividend_abs[31:0], 32'b0} : dividend_abs;
-            wire divisor_is_zero =
-                op_word ? (divisor_r[31:0] == 32'b0) : (divisor_r == 64'b0);
+            logic dividend_sign;
+            logic divisor_sign;
+            logic divisor_is_zero;
 
-            // STATE_STEP_LO 保存低半部分试减和借位；STATE_STEP_HI 使用该借位
-            // 完成高半部分试减，并同时移入一个新的商位
-            wire [64:0] trial_next = {remain_r[63:0], dividend_r[63]};
-            wire [32:0] sub_low_next =
-                {1'b0, trial_next[31:0]} - {1'b0, divisor_r[31:0]};
-            wire [33:0] sub_high_next =
-                {1'b0, trial_r[64:32]} -
-                {1'b0, 1'b0, divisor_r[63:32]} -
-                {{33{1'b0}}, borrow_low_r};
-            wire trial_ge_divisor = ~sub_high_next[33];
-            wire [64:0] remain_sub_next =
-                {sub_high_next[32:0], sub_low_r};
-            wire [64:0] remain_after_step =
-                trial_ge_divisor ? remain_sub_next : trial_r;
-            wire [63:0] quotient_after_step =
-                {quotient_r[62:0], trial_ge_divisor};
-            wire [63:0] quotient_signed =
-                invert_quotient_r ? (~quotient_r + 64'd1) : quotient_r;
-            wire [63:0] remainder_signed =
-                invert_remainder_r ? (~remain_r[63:0] + 64'd1) : remain_r[63:0];
-            wire [63:0] quotient_result =
-                op_word_r ? sext32(quotient_signed[31:0]) : quotient_signed;
-            wire [63:0] remainder_result =
-                op_word_r ? sext32(remainder_signed[31:0]) : remainder_signed;
+            assign dividend_sign   = op_word ? dividend_r[31] : dividend_r[63];
+            assign divisor_sign    = op_word ? divisor_r[31]  : divisor_r[63];
+            assign divisor_is_zero = op_word ? (divisor_r[31:0] == 32'd0) : (divisor_r == 64'd0);
 
-            // 状态机只维护请求接收、迭代和结果可见时刻；数据寄存器在后续时序块
-            // 单独更新，便于综合工具识别紧凑的状态控制逻辑
+            // 共享 64 位补码取反器：STATE_START 用于被除数取绝对值，STATE_END 用于商/余数符号恢复
+            // 低 32 位补码与 64 位补码低半完全等价，因此无需额外的 32 位取反加法器
+            logic [63:0] neg_a_in;
+            logic [63:0] neg_a_out;
+            logic [63:0] divisor_neg;
+
+            assign neg_a_in    = ((state == STATE_END) && !op_quotient_r) ? remain_r[63:0] : dividend_r;
+            assign neg_a_out   = ~neg_a_in + 64'd1;
+            assign divisor_neg = ~divisor_r + 64'd1;
+
+            logic [63:0] dividend_abs_raw;
+            logic [63:0] dividend_abs_aligned;
+            logic [63:0] divisor_abs_raw;
+            logic [63:0] divisor_abs;
+
+            assign dividend_abs_raw     = (op_signed && dividend_sign) ? neg_a_out : dividend_r;
+            assign dividend_abs_aligned = op_word ? {dividend_abs_raw[31:0], 32'd0} : dividend_abs_raw;
+            assign divisor_abs_raw      = (op_signed && divisor_sign) ? divisor_neg : divisor_r;
+            assign divisor_abs          = op_word ? {32'd0, divisor_abs_raw[31:0]} : divisor_abs_raw;
+
+            // 分半拍恢复除法组合路径：STEP_LO 算低 32 位借位，STEP_HI 算高 33 位试减
+            logic [64:0] trial_next;
+            logic [32:0] sub_low_next;
+            logic [33:0] sub_high_next;
+            logic        trial_ge_divisor;
+            logic [64:0] remain_sub_next;
+            logic [64:0] remain_after_step;
+
+            assign trial_next        = {remain_r[63:0], dividend_r[63]};
+            assign sub_low_next      = {1'b0, trial_next[31:0]} - {1'b0, divisor_r[31:0]};
+            assign sub_high_next     = {1'b0, trial_r[64:32]} -
+                                       {2'b00, divisor_r[63:32]} -
+                                       {33'd0, borrow_low_r};
+            assign trial_ge_divisor  = ~sub_high_next[33];
+            assign remain_sub_next   = {sub_high_next[32:0], sub_low_r};
+            assign remain_after_step = trial_ge_divisor ? remain_sub_next : trial_r;
+
+            // 最终结果选择与符号恢复（先选择无符号商/余数，再经共享单取反器恢复符号）
+            logic [63:0] unsigned_result;
+            logic [63:0] signed_result;
+            logic [63:0] final_result;
+
+            assign unsigned_result = op_quotient_r ? dividend_r : remain_r[63:0];
+            assign signed_result   = invert_result_r ? neg_a_out : unsigned_result;
+            assign final_result    = op_word_r ? sext32(signed_result[31:0]) : signed_result;
+
+            // 控制状态机时序逻辑（带异步复位）
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     state   <= STATE_IDLE;
@@ -171,7 +172,7 @@ module div (
                         end
 
                         STATE_START: begin
-                            // RISC-V 规定除零的商为全 1，余数为原被除数
+                            // 除零按 RISC-V 规范直接单拍完成，不进入迭代阶段
                             valid_o <= 1'b0;
                             if (divisor_is_zero) begin
                                 state   <= STATE_IDLE;
@@ -184,7 +185,6 @@ module div (
                         end
 
                         STATE_STEP_LO: begin
-                            // 低半部分与被除数移位分开处理，避免 65 位减法落在同拍
                             busy_o <= 1'b1;
                             state  <= STATE_STEP_HI;
                         end
@@ -199,7 +199,6 @@ module div (
                         end
 
                         STATE_END: begin
-                            // valid 仅在结果写入后的完成拍置位，便于写回单元采样
                             state   <= STATE_IDLE;
                             busy_o  <= 1'b0;
                             valid_o <= 1'b1;
@@ -214,8 +213,7 @@ module div (
                 end
             end
 
-            // 数据通路与状态通路分离，STATE_START 完成符号预处理，两个 STEP 状态
-            // 依次完成一轮恢复除法，STATE_END 再选择商或余数
+            // 数据通路打拍寄存器（无复位，减少控制扇出）
             always_ff @(posedge clk) begin
                 case (state)
                     STATE_IDLE: begin
@@ -234,100 +232,111 @@ module div (
                                 result_o <= op_word ? sext32(dividend_r[31:0]) : dividend_r;
                             end
                         end else begin
-                            count              <= op_word ? COUNT_WIDTH'(32) : COUNT_WIDTH'(64);
-                            quotient_r         <= 64'b0;
-                            remain_r           <= 65'b0;
-                            dividend_r         <= dividend_abs_aligned;
-                            divisor_r          <= divisor_abs;
-                            op_word_r          <= op_word;
-                            op_quotient_r      <= op_quotient;
-                            invert_quotient_r  <= op_signed && (dividend_sign ^ divisor_sign);
-                            invert_remainder_r <= op_signed && dividend_sign;
+                            count           <= op_word ? COUNT_WIDTH'(32) : COUNT_WIDTH'(64);
+                            remain_r        <= 65'd0;
+                            dividend_r      <= dividend_abs_aligned;
+                            divisor_r       <= divisor_abs;
+                            op_word_r       <= op_word;
+                            op_quotient_r   <= op_quotient;
+                            invert_result_r <= op_signed &&
+                                               (op_quotient ? (dividend_sign ^ divisor_sign) : dividend_sign);
                         end
                     end
 
                     STATE_STEP_LO: begin
-                        // 低位差和借位必须寄存，供下一拍高位减法使用
+                        // 仅保存低半部分试减与借位，dividend_r 推迟至 STEP_HI 与商位合并左移
                         trial_r      <= trial_next;
                         sub_low_r    <= sub_low_next[31:0];
                         borrow_low_r <= sub_low_next[32];
-                        dividend_r   <= {dividend_r[62:0], 1'b0};
                     end
 
                     STATE_STEP_HI: begin
-                        // 高位结果决定本轮商位，并递减剩余迭代次数
-                        quotient_r <= quotient_after_step;
+                        // dividend_r 左移 1 位并从低位压入本轮商位，省去独立 64 位商寄存器
+                        dividend_r <= {dividend_r[62:0], trial_ge_divisor};
                         remain_r   <= remain_after_step;
                         count      <= count - COUNT_WIDTH'(1);
                     end
 
                     STATE_END: begin
-                        result_o <= op_quotient_r ? quotient_result : remainder_result;
+                        result_o <= final_result;
                     end
 
                     default: begin
                     end
                 endcase
             end
+
         end else begin : gen_rv32_div
-            // RV32 依次执行取数、被除数取绝对值、除数取绝对值、逐位试减和结果符号恢复
-            // 每个阶段复用同一组 33 位减法资源
+            // ----------------------------------------------------------------
+            // RV32 单减法器复用串行恢复除法（商寄存器合并入 dividend_r）
+            // ----------------------------------------------------------------
             localparam logic [2:0] STATE_IDLE         = 3'd0;
             localparam logic [2:0] STATE_ABS_DIVIDEND = 3'd1;
             localparam logic [2:0] STATE_ABS_DIVISOR  = 3'd2;
             localparam logic [2:0] STATE_CALC         = 3'd3;
             localparam logic [2:0] STATE_SIGN         = 3'd4;
 
-            localparam int DIV_WIDTH = `REG_DATA_WIDTH;
+            localparam int DIV_WIDTH       = `REG_DATA_WIDTH;
             localparam int DIV_COUNT_WIDTH = $clog2(DIV_WIDTH + 1);
-            reg [2:0] state;
-            reg [`REG_DATA_WIDTH-1:0] dividend_r;
-            reg [`REG_DATA_WIDTH-1:0] divisor_r;
-            reg [2:0] op_r;
-            reg [DIV_COUNT_WIDTH-1:0] count;
-            reg [`REG_DATA_WIDTH-1:0] div_result;
-            reg [`REG_DATA_WIDTH-1:0] div_remain;
-            reg invert_result;
 
-            // 所有宽算术操作共用一条时分复用的进位链，用于取绝对值和结果取反
-            // 本块先逐位取反，再减去全 1，等价于加 1
-            // 因此两个一元操作只需选择一份宽操作数，无需分别选择减数和被减数
-            reg  [32:0] shared_operand;
+            // 状态机与数据通路打拍寄存器
+            logic [                2:0] state;
+            logic [      DIV_WIDTH-1:0] dividend_r;    // 复用为被除数移位与商收集寄存器
+            logic [      DIV_WIDTH-1:0] divisor_r;     // 除数绝对值寄存器
+            logic [                2:0] op_r;          // 锁存的操作类型 {rem, divu, div}
+            logic [DIV_COUNT_WIDTH-1:0] count;         // 剩余迭代次数
+            logic [      DIV_WIDTH-1:0] div_remain;    // 部分余数寄存器
+            logic                       invert_result; // 结果符号恢复标志
 
-            wire op_div = op_r[0];
-            wire op_divu = op_r[1];
-            wire op_rem = op_r[2];
-            wire op_signed = op_div | op_rem;
-            wire op_quotient = op_div | op_divu;
+            // 译码控制信号
+            logic op_div;
+            logic op_divu;
+            logic op_rem;
+            logic op_signed;
+            logic op_quotient;
+            logic dividend_sign;
+            logic divisor_sign;
+            logic divisor_is_zero;
 
-            wire dividend_sign = dividend_r[DIV_WIDTH-1];
-            wire divisor_sign  = divisor_r[DIV_WIDTH-1];
-            wire divisor_is_zero = (divisor_r == `ZeroWord);
+            assign op_div          = op_r[0];
+            assign op_divu         = op_r[1];
+            assign op_rem          = op_r[2];
+            assign op_signed       = op_div | op_rem;
+            assign op_quotient     = op_div | op_divu;
+            assign dividend_sign   = dividend_r[DIV_WIDTH-1];
+            assign divisor_sign    = divisor_r[DIV_WIDTH-1];
+            assign divisor_is_zero = (divisor_r == `ZeroWord);
 
-            reg calc_state;
-            reg unary_negate;
-            wire [32:0] shared_lhs =
-                shared_operand ^ {33{unary_negate}};
-            wire [32:0] shared_rhs = calc_state ? {1'b0, divisor_r} :
-                                                  {33{unary_negate}};
-            wire [32:0] shared_sub_result = shared_lhs - shared_rhs;
+            // 时分复用 33 位减法器：同时承担取绝对值、逐位试减与结果取反
+            logic [32:0] shared_operand;
+            logic        calc_state;
+            logic        unary_negate;
+            logic [32:0] shared_lhs;
+            logic [32:0] shared_rhs;
+            logic [32:0] shared_sub_result;
 
-            wire [`REG_DATA_WIDTH:0] trial_remainder = {div_remain, dividend_r[DIV_WIDTH-1]};
-            wire trial_ge_divisor = ~shared_sub_result[DIV_WIDTH];
-            wire [`REG_DATA_WIDTH-1:0] div_remain_tmp =
-                trial_ge_divisor ? shared_sub_result[DIV_WIDTH-1:0] :
-                                   trial_remainder[DIV_WIDTH-1:0];
-            wire [`REG_DATA_WIDTH-1:0] div_result_tmp = {div_result[DIV_WIDTH-2:0], trial_ge_divisor};
-            wire [`REG_DATA_WIDTH-1:0] dividend_shift_tmp = {dividend_r[DIV_WIDTH-2:0], 1'b0};
-            wire [`REG_DATA_WIDTH-1:0] unsigned_result =
-                op_quotient ? div_result : div_remain;
+            assign shared_lhs        = shared_operand ^ {33{unary_negate}};
+            assign shared_rhs        = calc_state ? {1'b0, divisor_r} : {33{unary_negate}};
+            assign shared_sub_result = shared_lhs - shared_rhs;
 
-            // 共享减法器的一元操作数由当前状态选择，各分支先给出默认值，防止产生锁存器
-            // 无关状态也不会翻转宽数据总线
+            logic [  DIV_WIDTH:0] trial_remainder;
+            logic                 trial_ge_divisor;
+            logic [DIV_WIDTH-1:0] div_remain_tmp;
+            logic [DIV_WIDTH-1:0] dividend_shift_tmp;
+            logic [DIV_WIDTH-1:0] unsigned_result;
+
+            assign trial_remainder    = {div_remain, dividend_r[DIV_WIDTH-1]};
+            assign trial_ge_divisor   = ~shared_sub_result[DIV_WIDTH];
+            assign div_remain_tmp     = trial_ge_divisor ? shared_sub_result[DIV_WIDTH-1:0] :
+                                                           trial_remainder[DIV_WIDTH-1:0];
+            assign dividend_shift_tmp = {dividend_r[DIV_WIDTH-2:0], trial_ge_divisor};
+            assign unsigned_result    = op_quotient ? dividend_r : div_remain;
+
+            // 共享减法器输入选择组合逻辑
             always_comb begin
-                shared_operand = 33'b0;
-                calc_state = 1'b0;
-                unary_negate = 1'b0;
+                shared_operand = 33'd0;
+                calc_state     = 1'b0;
+                unary_negate   = 1'b0;
                 case (state)
                     STATE_ABS_DIVIDEND: begin
                         shared_operand = {1'b0, dividend_r};
@@ -344,9 +353,8 @@ module div (
                     end
 
                     STATE_CALC: begin
-                        // 恢复除法的核心：将余数左移后减去当前除数
                         shared_operand = trial_remainder;
-                        calc_state = 1'b1;
+                        calc_state     = 1'b1;
                     end
 
                     STATE_SIGN: begin
@@ -361,12 +369,12 @@ module div (
                 endcase
             end
 
-            // 控制状态机不直接处理宽数据，仅决定何时推进阶段和报告完成
+            // 控制状态机时序逻辑
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    state         <= STATE_IDLE;
-                    busy_o        <= 1'b0;
-                    valid_o       <= 1'b0;
+                    state   <= STATE_IDLE;
+                    busy_o  <= 1'b0;
+                    valid_o <= 1'b0;
                 end else begin
                     case (state)
                         STATE_IDLE: begin
@@ -376,13 +384,12 @@ module div (
                                     state  <= STATE_ABS_DIVIDEND;
                                     busy_o <= 1'b1;
                                 end else begin
-                                    busy_o     <= 1'b0;
+                                    busy_o <= 1'b0;
                                 end
                             end
                         end
 
                         STATE_ABS_DIVIDEND: begin
-                            // 除零直接结束，不进入迭代阶段
                             valid_o <= 1'b0;
                             if (divisor_is_zero) begin
                                 state   <= STATE_IDLE;
@@ -400,9 +407,8 @@ module div (
                         end
 
                         STATE_CALC: begin
-                            // count 到最后一位后转入符号恢复阶段
                             busy_o <= 1'b1;
-                            if (count == {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1}) begin
+                            if (count == DIV_COUNT_WIDTH'(1)) begin
                                 state <= STATE_SIGN;
                             end
                         end
@@ -414,13 +420,15 @@ module div (
                         end
 
                         default: begin
+                            state   <= STATE_IDLE;
+                            busy_o  <= 1'b0;
+                            valid_o <= 1'b0;
                         end
                     endcase
                 end
             end
 
-            // 数据寄存器在状态稳定后更新，使每一拍只执行一个主要算术动作
-            // 该结构复用同一减法器，不展开多份相同的计算逻辑
+            // 数据通路打拍寄存器
             always_ff @(posedge clk) begin
                 case (state)
                     STATE_IDLE: begin
@@ -432,42 +440,33 @@ module div (
                     end
 
                     STATE_ABS_DIVIDEND: begin
-                        // 除零结果遵循 ISA 规定，正常情况保存被除数的绝对值
                         if (divisor_is_zero) begin
                             if (op_quotient) begin
-                                result_o <= {`REG_DATA_WIDTH{1'b1}};
+                                result_o <= {DIV_WIDTH{1'b1}};
                             end else begin
                                 result_o <= dividend_r;
                             end
                         end else begin
-                            dividend_r <= shared_sub_result[DIV_WIDTH-1:0];
-                            if ((op_div && (dividend_sign ^ divisor_sign)) ||
-                                (op_rem && dividend_sign)) begin
-                                invert_result <= 1'b1;
-                            end else begin
-                                invert_result <= 1'b0;
-                            end
+                            dividend_r    <= shared_sub_result[DIV_WIDTH-1:0];
+                            invert_result <= (op_div && (dividend_sign ^ divisor_sign)) ||
+                                             (op_rem && dividend_sign);
                         end
                     end
 
                     STATE_ABS_DIVISOR: begin
-                        // 初始化恢复除法所需的商、余数和迭代计数器
                         count      <= DIV_COUNT_WIDTH'(DIV_WIDTH);
-                        div_result <= `ZeroWord;
                         div_remain <= `ZeroWord;
                         divisor_r  <= shared_sub_result[DIV_WIDTH-1:0];
                     end
 
                     STATE_CALC: begin
-                        // 每拍产生一个商位，并把未完成余数保存在寄存器中
+                        // 合并商位收集至 dividend_r 低位，省去独立 32 位商寄存器
                         dividend_r <= dividend_shift_tmp;
-                        div_result <= div_result_tmp;
                         div_remain <= div_remain_tmp;
-                        count      <= count - {{(DIV_COUNT_WIDTH-1){1'b0}}, 1'b1};
+                        count      <= count - DIV_COUNT_WIDTH'(1);
                     end
 
                     STATE_SIGN: begin
-                        // shared_sub_result 已在组合块中选择为最终的有符号结果
                         result_o <= shared_sub_result[DIV_WIDTH-1:0];
                     end
 

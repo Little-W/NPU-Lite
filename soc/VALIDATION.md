@@ -1,5 +1,19 @@
 # RV64 bare-metal NPU smoke validation
 
+## Alkaid dev CPU integration
+
+With Alkaid `79083289`, `make -C soc sim-smoke-ddr` exercised the direct
+ITCM and DTCM ports, the DTCM AXI port, general DMA and the generated NPU
+matrix operation. The 256-bit DDR timing model was enabled. The run reached
+`SOC_NPU_SMOKE_PASS` at 287,714 cycles with 3 DDR read transactions
+and 3,329 DDR write transactions. It checked the complete 16-by-16 output
+against the scalar result. The programmed NPU interrupt also reached the RV64
+external interrupt handler in the separate MQR4 test.
+
+See [UPSTREAM.md](UPSTREAM.md) for source revisions and SoC configuration.
+
+## Original RV64 integration
+
 Validation was run in the isolated worktree on 2026-09-06 with Verilator 5.040
 and the Alkaid offline `riscv64-unknown-elf-gcc` toolchain under
 `/media/proj_tmp/alkaid_simulator/deps/software-level/bin/gcc_open/`. `TMPDIR`

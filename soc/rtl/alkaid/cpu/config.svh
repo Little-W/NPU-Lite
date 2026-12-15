@@ -98,12 +98,12 @@
 
 // 以下参数控制 crossbar 两侧的 AXI4-Full 乒乓 FIFO，与 LSU 热缓存独立。
 // 每个值都是准确 FIFO 深度：0 为直通，1/2 为一项/两项注册 FIFO。每个
-// 启用的边界同时包含 AW、W、B、AR 和 R 五个通道；集成默认各使用一级。
+// 启用的边界同时包含 AW、W、B、AR 和 R 五个通道；CPU 集成默认直通关闭缓冲。
 `ifndef AXI_PINGPONG_MASTER_STAGES
-`define AXI_PINGPONG_MASTER_STAGES 1
+`define AXI_PINGPONG_MASTER_STAGES 0
 `endif
 `ifndef AXI_PINGPONG_SLAVE_STAGES
-`define AXI_PINGPONG_SLAVE_STAGES 1
+`define AXI_PINGPONG_SLAVE_STAGES 0
 `endif
 // External NPU ports are optional and require the RV64 physical-address fabric.
 `ifndef ENABLE_NPU_AXI
@@ -111,7 +111,7 @@
 `endif
 
 `ifndef ENABLE_ICACHE
-`define ENABLE_ICACHE 1
+`define ENABLE_ICACHE 0
 `endif
 `ifndef ICACHE_ENTRIES
 `define ICACHE_ENTRIES 2048
@@ -126,7 +126,7 @@
 `define ICACHE_PREFETCH 0
 `endif
 `ifndef ENABLE_DCACHE
-`define ENABLE_DCACHE 1
+`define ENABLE_DCACHE 0
 `endif
 `ifndef DCACHE_ENTRIES
 `define DCACHE_ENTRIES 4096
@@ -260,13 +260,20 @@
 `define ALKAID_ADDR_WIDTH `XLEN
 `endif
 
-`define PC_RESET_ADDR `ALKAID_ADDR_WIDTH'h8000_0000
-
 // 内存地址规划
-`define ITCM_BASE_ADDR 32'h8000_0000         // ITCM基地址
+`define ITCM_BASE_ADDR `ALKAID_ADDR_WIDTH'h8000_0000         // ITCM基地址
 `define ITCM_SIZE (1 << `ITCM_ADDR_WIDTH)
-`define DTCM_BASE_ADDR 32'h8010_0000 // DTCM基地址
+`define DTCM_BASE_ADDR `ALKAID_ADDR_WIDTH'h8010_0000 // DTCM基地址
 `define DTCM_SIZE (1 << `DTCM_ADDR_WIDTH)
+
+// 集成 SoC 由现有 ITCM 镜像启动，保留原有固件地址。
+`define PC_RESET_BOOTROM `ALKAID_ADDR_WIDTH'h0001_0000
+`define PC_RESET_ITCM `ITCM_BASE_ADDR
+`define PC_RESET_ADDR `PC_RESET_ITCM
+
+`ifndef ENABLE_JTAG_DM
+`define ENABLE_JTAG_DM 0
+`endif
 
 // APB地址配置
 `define APB_ADDR_WIDTH 20  // APB地址宽度，20位

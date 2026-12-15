@@ -1,75 +1,79 @@
 `timescale 1 ns / 1 ps
 `include "defines.svh"
 
-// CLINT 软件中断 AXI4-Full 从端保存软件中断寄存器并输出中断请求
+// ============================================================================
+// 模块名称: clint_swi
+// 功能描述: CLINT 软件中断与定时器 AXI4-Full 从端模块
+//           实现 msip、mtime、mtimecmp 寄存器的读写访问，输出 timer_irq 与 soft_irq。
+// ============================================================================
 module clint_swi #(
-    parameter integer C_S_AXI_ID_WIDTH   = 2,
-    parameter integer C_S_AXI_DATA_WIDTH = 32,
-    parameter integer C_S_AXI_ADDR_WIDTH = 16
+    parameter int C_S_AXI_ID_WIDTH   = 2,
+    parameter int C_S_AXI_DATA_WIDTH = 32,
+    parameter int C_S_AXI_ADDR_WIDTH = 16
 ) (
-    input  wire                                S_AXI_ACLK,
-    input  wire                                S_AXI_ARESETN,
-    input  wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_AWID,
-    input  wire [    C_S_AXI_ADDR_WIDTH-1 : 0] S_AXI_AWADDR,
-    input  wire [                       7 : 0] S_AXI_AWLEN,
-    input  wire [                       2 : 0] S_AXI_AWSIZE,
-    input  wire [                       1 : 0] S_AXI_AWBURST,
-    input  wire                                S_AXI_AWLOCK,
-    input  wire [                       3 : 0] S_AXI_AWCACHE,
-    input  wire [                       2 : 0] S_AXI_AWPROT,
-    input  wire [                       3 : 0] S_AXI_AWQOS,
-    input  wire                                S_AXI_AWVALID,
-    output wire                                S_AXI_AWREADY,
-    input  wire [    C_S_AXI_DATA_WIDTH-1 : 0] S_AXI_WDATA,
-    input  wire [(C_S_AXI_DATA_WIDTH/8)-1 : 0] S_AXI_WSTRB,
-    input  wire                                S_AXI_WLAST,
-    input  wire                                S_AXI_WVALID,
-    output wire                                S_AXI_WREADY,
-    output wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_BID,
-    output wire [                       1 : 0] S_AXI_BRESP,
-    output wire                                S_AXI_BVALID,
-    input  wire                                S_AXI_BREADY,
-    input  wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_ARID,
-    input  wire [    C_S_AXI_ADDR_WIDTH-1 : 0] S_AXI_ARADDR,
-    input  wire [                       7 : 0] S_AXI_ARLEN,
-    input  wire [                       2 : 0] S_AXI_ARSIZE,
-    input  wire [                       1 : 0] S_AXI_ARBURST,
-    input  wire                                S_AXI_ARLOCK,
-    input  wire [                       3 : 0] S_AXI_ARCACHE,
-    input  wire [                       2 : 0] S_AXI_ARPROT,
-    input  wire [                       3 : 0] S_AXI_ARQOS,
-    input  wire                                S_AXI_ARVALID,
-    output wire                                S_AXI_ARREADY,
-    output wire [C_S_AXI_ID_WIDTH-1 : 0]       S_AXI_RID,
-    output wire [    C_S_AXI_DATA_WIDTH-1 : 0] S_AXI_RDATA,
-    output wire [                       1 : 0] S_AXI_RRESP,
-    output wire                                S_AXI_RLAST,
-    output wire                                S_AXI_RVALID,
-    input  wire                                S_AXI_RREADY,
-    output wire                                timer_irq,
-    output wire                                soft_irq
+    input  logic                                S_AXI_ACLK,
+    input  logic                                S_AXI_ARESETN,
+    input  logic [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_AWID,
+    input  logic [ C_S_AXI_ADDR_WIDTH-1:0]      S_AXI_AWADDR,
+    input  logic [7:0]                          S_AXI_AWLEN,
+    input  logic [2:0]                          S_AXI_AWSIZE,
+    input  logic [1:0]                          S_AXI_AWBURST,
+    input  logic                                S_AXI_AWLOCK,
+    input  logic [3:0]                          S_AXI_AWCACHE,
+    input  logic [2:0]                          S_AXI_AWPROT,
+    input  logic [3:0]                          S_AXI_AWQOS,
+    input  logic                                S_AXI_AWVALID,
+    output logic                                S_AXI_AWREADY,
+    input  logic [ C_S_AXI_DATA_WIDTH-1:0]      S_AXI_WDATA,
+    input  logic [(C_S_AXI_DATA_WIDTH/8)-1:0]   S_AXI_WSTRB,
+    input  logic                                S_AXI_WLAST,
+    input  logic                                S_AXI_WVALID,
+    output logic                                S_AXI_WREADY,
+    output logic [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_BID,
+    output logic [1:0]                          S_AXI_BRESP,
+    output logic                                S_AXI_BVALID,
+    input  logic                                S_AXI_BREADY,
+    input  logic [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_ARID,
+    input  logic [ C_S_AXI_ADDR_WIDTH-1:0]      S_AXI_ARADDR,
+    input  logic [7:0]                          S_AXI_ARLEN,
+    input  logic [2:0]                          S_AXI_ARSIZE,
+    input  logic [1:0]                          S_AXI_ARBURST,
+    input  logic                                S_AXI_ARLOCK,
+    input  logic [3:0]                          S_AXI_ARCACHE,
+    input  logic [2:0]                          S_AXI_ARPROT,
+    input  logic [3:0]                          S_AXI_ARQOS,
+    input  logic                                S_AXI_ARVALID,
+    output logic                                S_AXI_ARREADY,
+    output logic [   C_S_AXI_ID_WIDTH-1:0]      S_AXI_RID,
+    output logic [ C_S_AXI_DATA_WIDTH-1:0]      S_AXI_RDATA,
+    output logic [1:0]                          S_AXI_RRESP,
+    output logic                                S_AXI_RLAST,
+    output logic                                S_AXI_RVALID,
+    input  logic                                S_AXI_RREADY,
+    output logic                                timer_irq,      // 机器定时器中断输出
+    output logic                                soft_irq        // 机器软件中断输出
 );
 
-    reg  [C_S_AXI_ADDR_WIDTH-1 : 0] axi_awaddr;
-    reg  [C_S_AXI_ID_WIDTH-1 : 0]   axi_awid;
-    reg  [C_S_AXI_ID_WIDTH-1 : 0]   axi_arid;
-    reg                             axi_awready;
-    reg                             axi_wready;
-    reg  [                   1 : 0] axi_bresp;
-    reg                             axi_bvalid;
-    reg                             axi_arready;
-    reg  [                   1 : 0] axi_rresp;
-    reg                             axi_rvalid;
+    // AXI 通道状态与地址/ID 锁存寄存器
+    logic [C_S_AXI_ADDR_WIDTH-1:0] axi_awaddr;
+    logic [  C_S_AXI_ID_WIDTH-1:0] axi_awid;
+    logic [  C_S_AXI_ID_WIDTH-1:0] axi_arid;
+    logic                          axi_awready;
+    logic                          axi_wready;
+    logic [1:0]                    axi_bresp;
+    logic                          axi_bvalid;
+    logic                          axi_arready;
+    logic [1:0]                    axi_rresp;
+    logic                          axi_rvalid;
 
-    // 只有 64 位 AXI 响应需要保存当前访问的是高 32 位还是低 32 位
-    // 32 位配置不生成该状态，因为读地址的高位没有接收端
-    wire                            axi_read_hi_lane;
+    // 64 位总线高/低 32 位通道选择（32 位配置不生成该寄存器）
+    logic axi_read_hi_lane;
     generate
         if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_axi_read_hi_lane
-            reg axi_read_hi_lane_q;
+            logic axi_read_hi_lane_q;
             assign axi_read_hi_lane = axi_read_hi_lane_q;
-            always @(posedge S_AXI_ACLK) begin
-                if (S_AXI_ARESETN == 1'b0) begin
+            always_ff @(posedge S_AXI_ACLK) begin
+                if (!S_AXI_ARESETN) begin
                     axi_read_hi_lane_q <= 1'b0;
                 end else if (S_AXI_ARVALID && S_AXI_ARREADY) begin
                     axi_read_hi_lane_q <= S_AXI_ARADDR[2];
@@ -80,20 +84,18 @@ module clint_swi #(
         end
     endgenerate
 
-    // 在将命令译码至 CLINT 寄存器组前，于本地寄存位置完成 AXI 写握手
-    // W 通道可能包含较长的 LSU 和互连控制路径，只有 write_cmd_valid 使用该活动状态
-    // 定时器寄存器的写使能在下一拍由本地寄存副本驱动，写数据寄存器不复制该时钟使能
-    reg                             write_cmd_valid;
-    reg [C_S_AXI_DATA_WIDTH-1 : 0] write_cmd_data;
-    reg [(C_S_AXI_DATA_WIDTH/8)-1 : 0] write_cmd_strb;
+    // 本地写命令打拍寄存器（隔离 W 通道与定时器寄存器写使能）
+    logic                              write_cmd_valid;
+    logic [  C_S_AXI_DATA_WIDTH-1:0]   write_cmd_data;
+    logic [(C_S_AXI_DATA_WIDTH/8)-1:0] write_cmd_strb;
 
+    // CLINT 架构寄存器
+    logic        msip;
+    logic [31:0] mtimecmp_lo;
+    logic [31:0] mtimecmp_hi;
+    logic [31:0] mtime_lo;
+    logic [31:0] mtime_hi;
 
-    // CLINT寄存器
-    reg                             msip;
-    reg [31:0] mtimecmp_lo, mtimecmp_hi;
-    reg [31:0] mtime_lo, mtime_hi;
-
-    // === 定时器中断和软件中断信号 ===
     assign timer_irq     = ({mtime_hi, mtime_lo} >= {mtimecmp_hi, mtimecmp_lo});
     assign soft_irq      = msip;
 
@@ -108,7 +110,7 @@ module clint_swi #(
     assign S_AXI_RVALID  = axi_rvalid;
     assign S_AXI_RLAST   = axi_rvalid;
 
-    always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
+    always_ff @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
         if (!S_AXI_ARESETN) begin
             axi_awid <= '0;
             axi_arid <= '0;
@@ -118,15 +120,22 @@ module clint_swi #(
         end
     end
 
-    reg [1:0] state_write;
-    reg [1:0] state_read;
-    localparam Idle = 2'b00, Wresp = 2'b01, Raddr = 2'b10,
-               Rdata = 2'b11, Waddr = 2'b10, Wdata = 2'b11;
+    // AXI 读/写通道状态机编码（保留 state_write/state_read 信号名供验证探针使用）
+    logic [1:0] state_write;
+    logic [1:0] state_read;
+    localparam logic [1:0] Idle  = 2'b00;
+    localparam logic [1:0] Wresp = 2'b01;
+    localparam logic [1:0] Raddr = 2'b10;
+    localparam logic [1:0] Rdata = 2'b11;
+    localparam logic [1:0] Waddr = 2'b10;
+    localparam logic [1:0] Wdata = 2'b11;
 
-    wire [31:0] bus_wdata_low = write_cmd_data[31:0];
-    wire [ 3:0] bus_wstrb_low = write_cmd_strb[3:0];
-    wire [31:0] bus_wdata_high;
-    wire [ 3:0] bus_wstrb_high;
+    logic [31:0] bus_wdata_low;
+    logic [ 3:0] bus_wstrb_low;
+    logic [31:0] bus_wdata_high;
+    logic [ 3:0] bus_wstrb_high;
+    assign bus_wdata_low = write_cmd_data[31:0];
+    assign bus_wstrb_low = write_cmd_strb[3:0];
 
     generate
         if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_bus64_lane
@@ -138,12 +147,16 @@ module clint_swi #(
         end
     endgenerate
 
-    wire        word_hi_lane     = (C_S_AXI_DATA_WIDTH >= 64) && axi_awaddr[2];
-    wire [31:0] clint_wdata_word = word_hi_lane ? bus_wdata_high : bus_wdata_low;
-    wire [ 3:0] clint_wstrb_word = word_hi_lane ? bus_wstrb_high : bus_wstrb_low;
+    logic        word_hi_lane;
+    logic [31:0] clint_wdata_word;
+    logic [ 3:0] clint_wstrb_word;
+    assign word_hi_lane     = (C_S_AXI_DATA_WIDTH >= 64) && axi_awaddr[2];
+    assign clint_wdata_word = word_hi_lane ? bus_wdata_high : bus_wdata_low;
+    assign clint_wstrb_word = word_hi_lane ? bus_wstrb_high : bus_wstrb_low;
 
-    always @(posedge S_AXI_ACLK) begin
-        if (S_AXI_ARESETN == 1'b0) begin
+    // 写命令打拍
+    always_ff @(posedge S_AXI_ACLK) begin
+        if (!S_AXI_ARESETN) begin
             write_cmd_valid <= 1'b0;
             write_cmd_data  <= {C_S_AXI_DATA_WIDTH{1'b0}};
             write_cmd_strb  <= {(C_S_AXI_DATA_WIDTH/8){1'b0}};
@@ -154,24 +167,23 @@ module clint_swi #(
         end
     end
 
-    always @(posedge S_AXI_ACLK) begin
-        if (S_AXI_ARESETN == 1'b0) begin
-            axi_awready <= 0;
-            axi_wready  <= 0;
-            axi_bvalid  <= 0;
-            axi_bresp   <= 0;
-            axi_awaddr  <= 0;
+    // AXI 写通道状态机
+    always_ff @(posedge S_AXI_ACLK) begin
+        if (!S_AXI_ARESETN) begin
+            axi_awready <= 1'b0;
+            axi_wready  <= 1'b0;
+            axi_bvalid  <= 1'b0;
+            axi_bresp   <= 2'b00;
+            axi_awaddr  <= {C_S_AXI_ADDR_WIDTH{1'b0}};
             state_write <= Idle;
         end else begin
             if (state_write == Idle) begin
-                if (S_AXI_ARESETN == 1'b1) begin
-                    axi_awready <= 1'b1;
-                    axi_wready  <= 1'b0;
-                    state_write <= Waddr;
-                end else state_write <= state_write;
+                axi_awready <= 1'b1;
+                axi_wready  <= 1'b0;
+                state_write <= Waddr;
             end else if (state_write == Waddr) begin
                 if (S_AXI_AWVALID && S_AXI_AWREADY) begin
-                    axi_awaddr <= S_AXI_AWADDR;
+                    axi_awaddr  <= S_AXI_AWADDR;
                     axi_awready <= 1'b0;
                     axi_wready  <= 1'b1;
                     state_write <= Wdata;
@@ -183,7 +195,6 @@ module clint_swi #(
                 end
             end else if (state_write == Wresp) begin
                 if (write_cmd_valid) begin
-                    // 命令也在该沿执行，因此在寄存器写入前无法观察到响应
                     axi_bvalid <= 1'b1;
                     axi_bresp  <= 2'b00;
                 end else if (S_AXI_BREADY && axi_bvalid) begin
@@ -192,7 +203,6 @@ module clint_swi #(
                     state_write <= Waddr;
                 end
             end else begin
-                // X/Z 状态不匹配任何合法编码，下一拍恢复到安全空闲状态
                 state_write <= Idle;
                 axi_awready <= 1'b0;
                 axi_wready  <= 1'b0;
@@ -201,8 +211,9 @@ module clint_swi #(
         end
     end
 
-    always @(posedge S_AXI_ACLK) begin
-        if (S_AXI_ARESETN == 1'b0) begin
+    // AXI 读通道状态机
+    always_ff @(posedge S_AXI_ACLK) begin
+        if (!S_AXI_ARESETN) begin
             axi_arready <= 1'b0;
             axi_rvalid  <= 1'b0;
             axi_rresp   <= 2'b00;
@@ -210,24 +221,22 @@ module clint_swi #(
         end else begin
             case (state_read)
                 Idle: begin
-                    if (S_AXI_ARESETN == 1'b1) begin
-                        state_read  <= Raddr;
-                        axi_arready <= 1'b1;
-                    end else state_read <= state_read;
+                    state_read  <= Raddr;
+                    axi_arready <= 1'b1;
                 end
                 Raddr: begin
                     if (S_AXI_ARVALID && S_AXI_ARREADY) begin
                         state_read  <= Rdata;
                         axi_rvalid  <= 1'b1;
                         axi_arready <= 1'b0;
-                    end else state_read <= state_read;
+                    end
                 end
                 Rdata: begin
                     if (S_AXI_RVALID && S_AXI_RREADY) begin
                         axi_rvalid  <= 1'b0;
                         axi_arready <= 1'b1;
                         state_read  <= Raddr;
-                    end else state_read <= state_read;
+                    end
                 end
                 default: begin
                     state_read  <= Idle;
@@ -238,17 +247,15 @@ module clint_swi #(
         end
     end
 
-    // 写操作
-    always @(posedge S_AXI_ACLK) begin
-        if (S_AXI_ARESETN == 1'b0) begin
+    // CLINT 寄存器写操作与 mtime 递增
+    always_ff @(posedge S_AXI_ACLK) begin
+        if (!S_AXI_ARESETN) begin
             msip        <= 1'b0;
             mtimecmp_lo <= 32'hFFFF_FFFF;
             mtimecmp_hi <= 32'hFFFF_FFFF;
-            mtime_lo    <= 32'h0;  // 复位低 32 位计时值
-            mtime_hi    <= 32'h0;  // 复位高 32 位计时值
+            mtime_lo    <= 32'h0;
+            mtime_hi    <= 32'h0;
         end else begin
-
-            // 每个时钟周期将 64 位 mtime 加一
             {mtime_hi, mtime_lo} <= {mtime_hi, mtime_lo} + 64'd1;
 
             if (write_cmd_valid) begin
@@ -258,23 +265,23 @@ module clint_swi #(
                     end
                     `CLINT_MTIMECMP_ADDR: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (clint_wstrb_word[i]) mtimecmp_lo[i*8+:8] <= clint_wdata_word[i*8+:8];
+                            if (clint_wstrb_word[i]) mtimecmp_lo[i*8+:8] <= clint_wdata_word[i*8+:8];
                         for (int i = 0; i < 4; i = i + 1)
-                        if (bus_wstrb_high[i]) mtimecmp_hi[i*8+:8] <= bus_wdata_high[i*8+:8];
+                            if (bus_wstrb_high[i]) mtimecmp_hi[i*8+:8] <= bus_wdata_high[i*8+:8];
                     end
                     `CLINT_MTIMECMP_ADDR_H: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (clint_wstrb_word[i]) mtimecmp_hi[i*8+:8] <= clint_wdata_word[i*8+:8];
+                            if (clint_wstrb_word[i]) mtimecmp_hi[i*8+:8] <= clint_wdata_word[i*8+:8];
                     end
                     `CLINT_MTIME_ADDR: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (clint_wstrb_word[i]) mtime_lo[i*8+:8] <= clint_wdata_word[i*8+:8];
+                            if (clint_wstrb_word[i]) mtime_lo[i*8+:8] <= clint_wdata_word[i*8+:8];
                         for (int i = 0; i < 4; i = i + 1)
-                        if (bus_wstrb_high[i]) mtime_hi[i*8+:8] <= bus_wdata_high[i*8+:8];
+                            if (bus_wstrb_high[i]) mtime_hi[i*8+:8] <= bus_wdata_high[i*8+:8];
                     end
                     `CLINT_MTIME_ADDR_H: begin
                         for (int i = 0; i < 4; i = i + 1)
-                        if (clint_wstrb_word[i]) mtime_hi[i*8+:8] <= clint_wdata_word[i*8+:8];
+                            if (clint_wstrb_word[i]) mtime_hi[i*8+:8] <= clint_wdata_word[i*8+:8];
                     end
                     default: ;
                 endcase
@@ -282,10 +289,10 @@ module clint_swi #(
         end
     end
 
-    // 读操作
-    reg [31:0] clint_rdata;
+    // CLINT 寄存器读操作
+    logic [31:0] clint_rdata;
 
-    always @(posedge S_AXI_ACLK) begin
+    always_ff @(posedge S_AXI_ACLK) begin
         if (!S_AXI_ARESETN) begin
             clint_rdata <= 32'b0;
         end else if (S_AXI_ARVALID && S_AXI_ARREADY) begin
@@ -302,7 +309,9 @@ module clint_swi #(
 
     generate
         if (C_S_AXI_DATA_WIDTH >= 64) begin : gen_bus64_rdata
-            assign S_AXI_RDATA = axi_read_hi_lane ? {clint_rdata, 32'b0} : {{(C_S_AXI_DATA_WIDTH - 32) {1'b0}}, clint_rdata};
+            assign S_AXI_RDATA = axi_read_hi_lane ?
+                                 {clint_rdata, 32'b0} :
+                                 {{(C_S_AXI_DATA_WIDTH - 32){1'b0}}, clint_rdata};
         end else begin : gen_bus32_rdata
             assign S_AXI_RDATA = clint_rdata;
         end

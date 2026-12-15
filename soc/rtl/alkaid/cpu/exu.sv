@@ -44,8 +44,7 @@ module exu #(
     parameter int LSU_HOT_CACHE_WAYS     = 1,
     parameter bit ENABLE_BPU_LEGACY      = 1'b1,
     parameter bit ENABLE_BPU_ENHANCED    = 1'b0,
-    parameter bit ENABLE_PROFILE4_ALU_BRANCH_COMPARE = 1'b0,
-    parameter int BPU_GHR_BITS           = 2
+    parameter bit ENABLE_PROFILE4_ALU_BRANCH_COMPARE = 1'b0
 ) (
     input wire clk,
     input wire rst_n,
@@ -73,7 +72,6 @@ module exu #(
     input wire is_pred_jalr_i,
     input wire [`INST_ADDR_WIDTH-1:0] pred_target_i,
     input wire pred_taken_i,
-    input wire [BPU_GHR_BITS-1:0] pred_ghr_i,
     input wire [`INST_DATA_WIDTH-1:0] inst_i,
 
     // 来自通用寄存器堆
@@ -162,6 +160,7 @@ module exu #(
     input wire                           mem_misaligned_store_i,
     input wire                           lsu_hot_cache_hit_i,
     input wire                           lsu_hot_cache_way_i,
+    input wire [    `BUS_DATA_WIDTH-1:0] dtcm_early_rdata_i,
 
     // 发射到系统操作单元
     input wire sys_op_nop_i,
@@ -214,6 +213,7 @@ module exu #(
     output wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id_o,
     output wire [ `REG_DATA_WIDTH-1:0] lsu_bypass_bank_data_o,
+    output wire                        lsu_early_dtcm_ready_o,
     output wire                        alu_bypass_bank_o,
     output wire                        mul_bypass_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] mul_bypass_commit_id_o,
@@ -255,7 +255,6 @@ module exu #(
     output wire [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_o,
     output wire [`BP_KIND_WIDTH-1:0]   bp_enh_update_kind_o,
     output wire                        bp_enh_update_taken_o,
-    output wire [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_o,
 
     // 输出LSU未完成传输事务信号
     output wire mem_store_busy_o,
@@ -279,6 +278,8 @@ module exu #(
     output wire lsu_hot_cache_meta_store_pending_valid_o,
     output wire [`DTCM_ADDR_WIDTH-$clog2(`BUS_DATA_WIDTH/8)-1:0]
                 lsu_hot_cache_meta_store_pending_beat_o,
+    output wire lsu_hot_cache_meta_full_clear_o,
+    output wire lsu_hot_cache_meta_fill_preflight_o,
 
     // 系统操作信号输出到顶层，供 CLINT 识别需要处理的系统指令
     output wire exu_op_ecall_o,
@@ -338,77 +339,70 @@ module exu #(
     localparam bit STAGE3_INTERLOCKED = (PIPELINE_STAGES == 3);
 
     // 内部连线定义
-    wire [`COMMIT_ID_WIDTH-1:0] alu_commit_id;
+    logic [`COMMIT_ID_WIDTH-1:0] alu_commit_id;
 
     // ALU握手相关信号
-    wire                        alu_stall;
+    logic                        alu_stall;
 
     // 新CSR握手相关信号
-    wire                        csr_stall;
+    logic                        csr_stall;
 
-    wire                        alu_reg_we;
-    wire [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr;
-    wire [ `REG_DATA_WIDTH-1:0] alu_agu_forward_data;
+    logic                        alu_reg_we;
+    logic [ `REG_ADDR_WIDTH-1:0] alu_reg_waddr;
+    logic [ `REG_DATA_WIDTH-1:0] alu_agu_forward_data;
 
-    wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata;
-    wire                        lsu_reg_we;
-    wire [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr;
-    wire [`COMMIT_ID_WIDTH-1:0] lsu_commit_id;
-    wire                        lsu_mem_stall;
-    wire                        lsu_mem_busy;
+    logic [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata;
+    logic                        lsu_reg_we;
+    logic [ `REG_ADDR_WIDTH-1:0] lsu_reg_waddr;
+    logic [`COMMIT_ID_WIDTH-1:0] lsu_commit_id;
+    logic                        lsu_mem_stall;
+    logic                        lsu_mem_busy;
 
-    wire                        bru_jump_flag;
-    wire                        bru_flush_flag;
-    wire [`INST_ADDR_WIDTH-1:0] bru_jump_addr;
-    wire                        bru_ifu_generic_redirect;
-    wire                        bru_cond_taken_redirect;
-    wire                        bru_cond_rollback_redirect;
-    wire [`INST_ADDR_WIDTH-1:0] bru_jump_sequential_addr;
-    wire                        bru_bp_update_valid;
-    wire [`INST_ADDR_WIDTH-1:0] bru_bp_update_pc;
-    wire                        bru_bp_update_taken;
-    wire                        bru_bp_update_static_taken;
-    wire                        bru_bp_update_backward;
-    wire                        bru_jalr_update_valid;
-    wire [`INST_ADDR_WIDTH-1:0] bru_jalr_update_pc;
-    wire [`INST_ADDR_WIDTH-1:0] bru_jalr_update_target;
-    wire                        bru_bp_enh_update_valid;
-    wire [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_pc;
-    wire [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_target;
-    wire [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_next;
-    wire [`BP_KIND_WIDTH-1:0]   bru_bp_enh_update_kind;
-    wire                        bru_bp_enh_update_taken;
-    wire [BPU_GHR_BITS-1:0]     bru_bp_enh_update_ghr;
-    reg                         bp_update_valid_r;
-    reg  [`INST_ADDR_WIDTH-1:0] bp_update_pc_r;
-    reg                         bp_update_taken_r;
-    reg                         bp_update_static_taken_r;
-    reg                         bp_update_backward_r;
-    reg                         jalr_update_valid_r;
-    reg  [`INST_ADDR_WIDTH-1:0] jalr_update_pc_r;
-    reg  [`INST_ADDR_WIDTH-1:0] jalr_update_target_r;
+    logic                        bru_jump_flag;
+    logic                        bru_flush_flag;
+    logic [`INST_ADDR_WIDTH-1:0] bru_jump_addr;
+    logic                        bru_ifu_generic_redirect;
+    logic                        bru_cond_taken_redirect;
+    logic                        bru_cond_rollback_redirect;
+    logic [`INST_ADDR_WIDTH-1:0] bru_jump_sequential_addr;
+    logic                        bru_bp_update_valid;
+    logic [`INST_ADDR_WIDTH-1:0] bru_bp_update_pc;
+    logic                        bru_bp_update_taken;
+    logic                        bru_bp_update_static_taken;
+    logic                        bru_bp_update_backward;
+    logic                        bru_jalr_update_valid;
+    logic [`INST_ADDR_WIDTH-1:0] bru_jalr_update_pc;
+    logic [`INST_ADDR_WIDTH-1:0] bru_jalr_update_target;
+    logic                        bru_bp_enh_update_valid;
+    logic [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_pc;
+    logic [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_target;
+    logic [`INST_ADDR_WIDTH-1:0] bru_bp_enh_update_next;
+    logic [`BP_KIND_WIDTH-1:0]   bru_bp_enh_update_kind;
+    logic                        bru_bp_enh_update_taken;
+    // 后向分支标志打拍寄存器：增强 BPU 与传统 BPU 均需使用
+    logic                       bp_update_backward_r;
 
-    wire [ `REG_DATA_WIDTH-1:0] csr_unit_wdata;
-    wire [ `REG_DATA_WIDTH-1:0] csr_unit_reg_wdata;
+    logic [ `REG_DATA_WIDTH-1:0] csr_unit_wdata;
+    logic [ `REG_DATA_WIDTH-1:0] csr_unit_reg_wdata;
 
-    wire                        mul_stall_flag;
-    wire                        div_stall_flag;
-    wire [ `REG_DATA_WIDTH-1:0] mul_reg_wdata;
-    wire                        mul_reg_we;
-    wire [ `REG_ADDR_WIDTH-1:0] mul_reg_waddr;
-    wire [`COMMIT_ID_WIDTH-1:0] mul_commit_id;
-    wire [`COMMIT_ID_WIDTH-1:0] mul_normal_bypass_commit_id;
-    wire                        mul_normal_bypass_valid;
-    wire [`COMMIT_ID_WIDTH-1:0] mul_zbc_bypass_commit_id;
-    wire                        mul_zbc_bypass_valid;
-    wire [ `REG_DATA_WIDTH-1:0] div_reg_wdata;
-    wire                        div_reg_we;
-    wire [ `REG_ADDR_WIDTH-1:0] div_reg_waddr;
-    wire [`COMMIT_ID_WIDTH-1:0] div_commit_id;
-    wire                        mul_ticket_valid;
-    wire                        div_ticket_valid;
-    wire                        lsu_pending_ticket_valid;
-    wire                        lsu_hot_ticket_valid;
+    logic                        mul_stall_flag;
+    logic                        div_stall_flag;
+    logic [ `REG_DATA_WIDTH-1:0] mul_reg_wdata;
+    logic                        mul_reg_we;
+    logic [ `REG_ADDR_WIDTH-1:0] mul_reg_waddr;
+    logic [`COMMIT_ID_WIDTH-1:0] mul_commit_id;
+    logic [`COMMIT_ID_WIDTH-1:0] mul_normal_bypass_commit_id;
+    logic                        mul_normal_bypass_valid;
+    logic [`COMMIT_ID_WIDTH-1:0] mul_zbc_bypass_commit_id;
+    logic                        mul_zbc_bypass_valid;
+    logic [ `REG_DATA_WIDTH-1:0] div_reg_wdata;
+    logic                        div_reg_we;
+    logic [ `REG_ADDR_WIDTH-1:0] div_reg_waddr;
+    logic [`COMMIT_ID_WIDTH-1:0] div_commit_id;
+    logic                        mul_ticket_valid;
+    logic                        div_ticket_valid;
+    logic                        lsu_pending_ticket_valid;
+    logic                        lsu_hot_ticket_valid;
 
     assign lsu_reg_wdata_o = lsu_reg_wdata;
     assign lsu_reg_we_o    = lsu_reg_we;
@@ -443,43 +437,50 @@ module exu #(
         mul_wb_ready_i;
     assign mul_bypass_commit_id_o = mul_zbc_bypass_valid ?
         mul_zbc_bypass_commit_id : mul_normal_bypass_commit_id;
-    wire bypass_op1_used = !STAGE3_INTERLOCKED && |bypass_src_op1_i;
-    wire bypass_op2_used = !STAGE3_INTERLOCKED && |bypass_src_op2_i;
-    wire req_alu_exec = req_alu_i;
+    logic bypass_op1_used;
+    assign bypass_op1_used = !STAGE3_INTERLOCKED && |bypass_src_op1_i;
+    logic bypass_op2_used;
+    assign bypass_op2_used = !STAGE3_INTERLOCKED && |bypass_src_op2_i;
+    logic req_alu_exec;
+    assign req_alu_exec = req_alu_i;
     // JAL 和 JALR 的链接地址已经由 dispatch 写入结果字段，因此 EXU 不再为这两类指令单独生成旁路有效位
     // 旁路选择只根据操作数来源字段工作，不再把分支操作码比较放在操作数选择器、加法器和结果选择器之前
     // req_alu_exec 只限定结果接收动作
     // 接收端还会用 alu_reg_we_o 或 agu_forward_valid_o 检查结果是否有效
     // 因此无效指令可能产生无关的 ALU 数据，但不会写入架构状态，也不会让较晚的 dispatch 有效位进入宽数据控制路径
-    wire alu_pass_op1 = bypass_op1_used;
-    wire alu_pass_op2 = bypass_op2_used;
-    wire bjp_pass_op1 = 1'b0;
-    wire mul_pass_op1 = req_mul_i && bypass_op1_used;
-    wire mul_pass_op2 = req_mul_i && bypass_op2_used;
-    wire mem_pass_op2 =
+    logic bjp_pass_op1;
+    assign bjp_pass_op1 = 1'b0;
+    logic mul_pass_op1;
+    assign mul_pass_op1 = req_mul_i && bypass_op1_used;
+    logic mul_pass_op2;
+    assign mul_pass_op2 = req_mul_i && bypass_op2_used;
+    logic mem_pass_op2;
+    assign mem_pass_op2 =
         req_mem_i && mem_op_store_i && bypass_op2_used;
-    wire [`REG_DATA_WIDTH-1:0] bypass_data_op1;
-    wire [`REG_DATA_WIDTH-1:0] bypass_data_op2;
+    logic [`REG_DATA_WIDTH-1:0] bypass_data_op1;
+    logic [`REG_DATA_WIDTH-1:0] bypass_data_op2;
     // 在旁路数据比较逻辑之前编码条件分支的比较类型，00 用于气泡、JAL 和 JALR
     // 01、10、11 分别选择相等、有符号小于和无符号小于比较，反转位区分正向和反向条件
-    wire [1:0] branch_compare_mode = {
+    logic [1:0] branch_compare_mode;
+    assign branch_compare_mode = {
         req_bjp_i & (bjp_op_blt_i | bjp_op_bge_i |
                      bjp_op_bltu_i | bjp_op_bgeu_i),
         req_bjp_i & (bjp_op_beq_i | bjp_op_bne_i |
                      bjp_op_bltu_i | bjp_op_bgeu_i)
     };
-    wire branch_compare_invert =
+    logic branch_compare_invert;
+    assign branch_compare_invert =
         req_bjp_i & (bjp_op_bne_i | bjp_op_bge_i | bjp_op_bgeu_i);
-    wire cond_branch_taken_local;
-    wire alu_compare_eq;
-    wire alu_compare_lt_signed;
-    wire alu_compare_lt_unsigned;
+    logic cond_branch_taken_local;
+    logic alu_compare_eq;
+    logic alu_compare_lt_signed;
+    logic alu_compare_lt_unsigned;
 
     // P3 和所有 P4 配置由 dispatch 将 BEQ/BNE 转为 SUB，将有序分支转为 SLT 或 SLTU
     // 条件分支直接读取 ALU 比较结果，因此这些配置不生成独立的旁路比较器；P5 保留本地跳转地址修正逻辑
     localparam bit USE_ALU_BRANCH_COMPARE =
         STAGE3_INTERLOCKED || ENABLE_PROFILE4_ALU_BRANCH_COMPARE;
-    reg cond_branch_taken_from_alu;
+    logic cond_branch_taken_from_alu;
     always_comb begin
         case (branch_compare_mode)
             2'b01: cond_branch_taken_from_alu =
@@ -491,7 +492,8 @@ module exu #(
             default: cond_branch_taken_from_alu = 1'b0;
         endcase
     end
-    wire cond_branch_taken = USE_ALU_BRANCH_COMPARE ?
+    logic cond_branch_taken;
+    assign cond_branch_taken = USE_ALU_BRANCH_COMPARE ?
         cond_branch_taken_from_alu : cond_branch_taken_local;
     generate
         if (STAGE3_INTERLOCKED) begin : gen_stage3_no_bypass_bank
@@ -533,40 +535,57 @@ module exu #(
     endgenerate
 
     // BRU 产生的未对齐取指和链接地址未对齐状态
-    wire misaligned_fetch_bru;
-    wire link_misaligned_bru;
+    logic misaligned_fetch_bru;
+    logic link_misaligned_bru;
     // wire misaligned_fetch_alu; // ALU 当前不产生该信号，该端口仅用于保持接口一致
 
-    wire lsu_req_mem = req_mem_i;
-    wire [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr = mem_addr_i;
-    wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_raw =
+    logic lsu_req_mem;
+    assign lsu_req_mem = req_mem_i;
+    logic [`BUS_ADDR_WIDTH-1:0] lsu_mem_addr;
+    assign lsu_mem_addr = mem_addr_i;
+    logic [`REG_DATA_WIDTH-1:0] lsu_store_rs2_raw;
+    assign lsu_store_rs2_raw =
         mem_pass_op2 ? bypass_data_op2 : mem_wdata_i;
     // 访存类型字段与 req_mem_i 一起保存于 dispatch 输出，并原样传给 LSU
     // LSU 只在 req_mem_i 有效时执行访存操作
     // valid_op 再限定存储大小、拆分掩码、热缓存表和 AXI 状态
     // 因此无效指令携带的访存类型不会被外部接口观察到
-    wire agu_mem_op_lb = mem_op_lb_i;
-    wire agu_mem_op_lh = mem_op_lh_i;
-    wire agu_mem_op_lw = mem_op_lw_i;
-    wire agu_mem_op_lbu = mem_op_lbu_i;
-    wire agu_mem_op_lhu = mem_op_lhu_i;
-    wire agu_mem_op_lwu;
-    wire agu_mem_op_ld;
-    wire agu_mem_op_load = mem_op_load_i;
-    wire agu_mem_op_store = mem_op_store_i;
-    wire agu_mem_op_sb = mem_op_sb_i;
-    wire agu_mem_op_sh = mem_op_sh_i;
-    wire agu_mem_op_sw = mem_op_sw_i;
-    wire agu_mem_op_sd;
-    wire [`REG_DATA_WIDTH-1:0] lsu_store_rs2_data =
+    logic agu_mem_op_lb;
+    assign agu_mem_op_lb = mem_op_lb_i;
+    logic agu_mem_op_lh;
+    assign agu_mem_op_lh = mem_op_lh_i;
+    logic agu_mem_op_lw;
+    assign agu_mem_op_lw = mem_op_lw_i;
+    logic agu_mem_op_lbu;
+    assign agu_mem_op_lbu = mem_op_lbu_i;
+    logic agu_mem_op_lhu;
+    assign agu_mem_op_lhu = mem_op_lhu_i;
+    logic agu_mem_op_lwu;
+    logic agu_mem_op_ld;
+    logic agu_mem_op_load;
+    assign agu_mem_op_load = mem_op_load_i;
+    logic agu_mem_op_store;
+    assign agu_mem_op_store = mem_op_store_i;
+    logic agu_mem_op_sb;
+    assign agu_mem_op_sb = mem_op_sb_i;
+    logic agu_mem_op_sh;
+    assign agu_mem_op_sh = mem_op_sh_i;
+    logic agu_mem_op_sw;
+    assign agu_mem_op_sw = mem_op_sw_i;
+    logic agu_mem_op_sd;
+    logic [`REG_DATA_WIDTH-1:0] lsu_store_rs2_data;
+    assign lsu_store_rs2_data =
         lsu_store_rs2_raw;
-    wire [`REG_DATA_WIDTH-1:0] lsu_store_sb_data = {BUS_BYTES{lsu_store_rs2_data[7:0]}};
-    wire [`REG_DATA_WIDTH-1:0] lsu_store_sh_data = {(BUS_BYTES / 2) {lsu_store_rs2_data[15:0]}};
-    wire [`REG_DATA_WIDTH-1:0] lsu_store_sw_data = {(BUS_BYTES / 4) {lsu_store_rs2_data[31:0]}};
-    wire [`REG_DATA_WIDTH-1:0] lsu_store_sd_data;
-    wire                       lsu_mem_op_amo;
-    wire [`AMO_OP_WIDTH-1:0]   lsu_mem_amo_op;
-    wire                       lsu_mem_op_amo_d;
+    logic [`REG_DATA_WIDTH-1:0] lsu_store_sb_data;
+    assign lsu_store_sb_data = {BUS_BYTES{lsu_store_rs2_data[7:0]}};
+    logic [`REG_DATA_WIDTH-1:0] lsu_store_sh_data;
+    assign lsu_store_sh_data = {(BUS_BYTES / 2) {lsu_store_rs2_data[15:0]}};
+    logic [`REG_DATA_WIDTH-1:0] lsu_store_sw_data;
+    assign lsu_store_sw_data = {(BUS_BYTES / 4) {lsu_store_rs2_data[31:0]}};
+    logic [`REG_DATA_WIDTH-1:0] lsu_store_sd_data;
+    logic                       lsu_mem_op_amo;
+    logic [`AMO_OP_WIDTH-1:0]   lsu_mem_amo_op;
+    logic                       lsu_mem_op_amo_d;
 
     generate
         if (ENABLE_RV64) begin : gen_rv64_mem_ops
@@ -598,11 +617,27 @@ module exu #(
         end
     endgenerate
 
-    wire [`REG_DATA_WIDTH-1:0] lsu_mem_wdata =
-	        ({`REG_DATA_WIDTH{agu_mem_op_sb}} & lsu_store_sb_data) |
-	        ({`REG_DATA_WIDTH{agu_mem_op_sh}} & lsu_store_sh_data) |
-	        ({`REG_DATA_WIDTH{agu_mem_op_sw}} & lsu_store_sw_data) |
-	        ({`REG_DATA_WIDTH{agu_mem_op_sd}} & lsu_store_sd_data);
+    // 存储写数据字节复制多路器：移除冗余 4 路零门控与门，按字节通道直接选通
+    logic [`REG_DATA_WIDTH-1:0] lsu_mem_wdata;
+    generate
+        if (ENABLE_RV64) begin : gen_rv64_lsu_wdata_mux
+            assign lsu_mem_wdata =
+                agu_mem_op_sb ? lsu_store_sb_data :
+                agu_mem_op_sh ? lsu_store_sh_data :
+                agu_mem_op_sw ? lsu_store_sw_data :
+                                lsu_store_sd_data;
+        end else begin : gen_rv32_lsu_wdata_mux
+            // RV32：低字节恒为 rs2[7:0]，字节 1 仅在 SB 时复制，高半字在 SB/SH 时复制
+            assign lsu_mem_wdata = {
+                agu_mem_op_sb ? {2{lsu_store_rs2_data[7:0]}} :
+                agu_mem_op_sh ? lsu_store_rs2_data[15:0] :
+                                lsu_store_rs2_data[31:16],
+                agu_mem_op_sb ? lsu_store_rs2_data[7:0] :
+                                lsu_store_rs2_data[15:8],
+                lsu_store_rs2_data[7:0]
+            };
+        end
+    endgenerate
 
     // 地址生成单元模块例化 
     exu_lsu #(
@@ -651,6 +686,8 @@ module exu #(
         .mem_busy_o                  (lsu_mem_busy),
         .lsu_hot_cache_hit_i         (lsu_hot_cache_hit_i),
         .lsu_hot_cache_way_i         (lsu_hot_cache_way_i),
+        .dtcm_early_rdata_i          (dtcm_early_rdata_i),
+        .lsu_early_dtcm_ready_o      (lsu_early_dtcm_ready_o),
         .lsu_hot_cache_ready_o       (lsu_hot_cache_ready_o),
         .lsu_hot_cache_meta_valid_o  (lsu_hot_cache_meta_valid_o),
         .lsu_hot_cache_meta_addr_o   (lsu_hot_cache_meta_addr_o),
@@ -676,6 +713,10 @@ module exu #(
                                       (lsu_hot_cache_meta_store_pending_valid_o),
         .lsu_hot_cache_meta_store_pending_beat_o
                                       (lsu_hot_cache_meta_store_pending_beat_o),
+        .lsu_hot_cache_meta_full_clear_o
+                                      (lsu_hot_cache_meta_full_clear_o),
+        .lsu_hot_cache_meta_fill_preflight_o
+                                      (lsu_hot_cache_meta_fill_preflight_o),
         .reg_wdata_o                 (lsu_reg_wdata),
         .reg_we_o                    (lsu_reg_we),
         .reg_hot_we_o                (lsu_bypass_hot_valid_o),
@@ -743,14 +784,16 @@ module exu #(
         .rst_n                  (rst_n),
         .req_alu_i              (req_alu_exec),
         .hazard_stall_i         (hazard_stall_i),         // 来自 HDU 的冒险 stall 信号
-        .alu_op1_i              (alu_op1_i),
-        .alu_op2_i              (alu_op2_i),
+        // bypass_data_op1/2 已在 exu_bypass_bank 中以两级 LUT 折叠原始操作数，
+        // 直接送入 ALU 可消除 exu_alu 内部第三级旁路选择器的组合级数
+        .alu_op1_i              (bypass_data_op1),
+        .alu_op2_i              (bypass_data_op2),
         .alu_op_info_i          (alu_op_info_i),
         .alu_result_sel_i       (alu_result_sel_i),
         .alu_rd_i               (reg_waddr_i),
         .commit_id_i            (commit_id_i),
-        .alu_pass_op1_i         (alu_pass_op1),
-        .alu_pass_op2_i         (alu_pass_op2),
+        .alu_pass_op1_i         (1'b0),
+        .alu_pass_op2_i         (1'b0),
         .alu_result_bypass_op1_i(bypass_data_op1),
         .alu_result_bypass_op2_i(bypass_data_op2),
         .wb_ready_i             (alu_wb_ready_i),
@@ -778,8 +821,7 @@ module exu #(
         .PIPELINE_STAGES     (PIPELINE_STAGES),
         .ENABLE_C           (ENABLE_C),
         .ENABLE_BPU_LEGACY  (ENABLE_BPU_LEGACY),
-        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
-        .BPU_GHR_BITS       (BPU_GHR_BITS)
+        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED)
     ) u_bru (
         .rst_n                (rst_n),
         .req_bjp_i            (req_bjp_i),
@@ -795,7 +837,6 @@ module exu #(
         .is_pred_jalr_i       (is_pred_jalr_i),
         .pred_target_i        (pred_target_i),
         .pred_taken_i         (pred_taken_i),
-        .pred_ghr_i           (pred_ghr_i),
         // 信号
         .bjp_adder_result_i   (bjp_adder_result_i),
         .inst_i               (inst_i),
@@ -829,7 +870,6 @@ module exu #(
         .bp_enh_update_next_o (bru_bp_enh_update_next),
         .bp_enh_update_kind_o (bru_bp_enh_update_kind),
         .bp_enh_update_taken_o(bru_bp_enh_update_taken),
-        .bp_enh_update_ghr_o  (bru_bp_enh_update_ghr),
         // 连接misaligned_fetch信号
         .misaligned_fetch_o   (misaligned_fetch_bru),
         .link_misaligned_o    (link_misaligned_bru)
@@ -967,45 +1007,69 @@ module exu #(
     assign bru_cond_taken_redirect_o = bru_cond_taken_redirect;
     assign bru_cond_rollback_redirect_o = bru_cond_rollback_redirect;
     assign jump_sequential_addr_o = bru_jump_sequential_addr;
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            bp_update_valid_r <= 1'b0;
-            jalr_update_valid_r <= 1'b0;
-        end else begin
-            bp_update_valid_r <= bru_bp_update_valid;
-            jalr_update_valid_r <= bru_jalr_update_valid;
-        end
-    end
-
-    always @(posedge clk) begin
-        bp_update_pc_r    <= bru_bp_update_pc;
-        bp_update_taken_r <= bru_bp_update_taken;
-        bp_update_static_taken_r <= bru_bp_update_static_taken;
+    // 后向分支标志始终打拍输出，供增强 BPU 循环预测器及传统 BPU 使用
+    always_ff @(posedge clk) begin
         bp_update_backward_r <= bru_bp_update_backward;
-        jalr_update_pc_r <= bru_jalr_update_pc;
-        jalr_update_target_r <= bru_jalr_update_target;
     end
-
-    assign bp_update_valid_o  = bp_update_valid_r;
-    assign bp_update_pc_o     = bp_update_pc_r;
-    assign bp_update_taken_o  = bp_update_taken_r;
-    assign bp_update_static_taken_o = bp_update_static_taken_r;
     assign bp_update_backward_o = bp_update_backward_r;
-    assign jalr_update_valid_o = jalr_update_valid_r;
-    assign jalr_update_pc_o = jalr_update_pc_r;
-    assign jalr_update_target_o = jalr_update_target_r;
+
+    // 传统 BPU 更新打拍寄存器仅在未启用增强 BPU 时生成，避免增强模式下浪费约百个触发器
+    generate
+        if (!ENABLE_BPU_ENHANCED) begin : gen_legacy_bp_update_pipe
+            logic                        bp_update_valid_r;
+            logic [`INST_ADDR_WIDTH-1:0] bp_update_pc_r;
+            logic                        bp_update_taken_r;
+            logic                        bp_update_static_taken_r;
+            logic                        jalr_update_valid_r;
+            logic [`INST_ADDR_WIDTH-1:0] jalr_update_pc_r;
+            logic [`INST_ADDR_WIDTH-1:0] jalr_update_target_r;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    bp_update_valid_r   <= 1'b0;
+                    jalr_update_valid_r <= 1'b0;
+                end else begin
+                    bp_update_valid_r   <= bru_bp_update_valid;
+                    jalr_update_valid_r <= bru_jalr_update_valid;
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                bp_update_pc_r           <= bru_bp_update_pc;
+                bp_update_taken_r        <= bru_bp_update_taken;
+                bp_update_static_taken_r <= bru_bp_update_static_taken;
+                jalr_update_pc_r         <= bru_jalr_update_pc;
+                jalr_update_target_r     <= bru_jalr_update_target;
+            end
+
+            assign bp_update_valid_o        = bp_update_valid_r;
+            assign bp_update_pc_o           = bp_update_pc_r;
+            assign bp_update_taken_o        = bp_update_taken_r;
+            assign bp_update_static_taken_o = bp_update_static_taken_r;
+            assign jalr_update_valid_o      = jalr_update_valid_r;
+            assign jalr_update_pc_o         = jalr_update_pc_r;
+            assign jalr_update_target_o     = jalr_update_target_r;
+        end else begin : gen_no_legacy_bp_update_pipe
+            assign bp_update_valid_o        = 1'b0;
+            assign bp_update_pc_o           = {`INST_ADDR_WIDTH{1'b0}};
+            assign bp_update_taken_o        = 1'b0;
+            assign bp_update_static_taken_o = 1'b0;
+            assign jalr_update_valid_o      = 1'b0;
+            assign jalr_update_pc_o         = {`INST_ADDR_WIDTH{1'b0}};
+            assign jalr_update_target_o     = {`INST_ADDR_WIDTH{1'b0}};
+        end
+    endgenerate
 
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bp_update_pipe
-            reg                         bp_enh_update_valid_r;
-            reg  [`INST_ADDR_WIDTH-1:0] bp_enh_update_pc_r;
-            reg  [`INST_ADDR_WIDTH-1:0] bp_enh_update_target_r;
-            reg  [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_r;
-            reg  [`BP_KIND_WIDTH-1:0]   bp_enh_update_kind_r;
-            reg                         bp_enh_update_taken_r;
-            reg  [BPU_GHR_BITS-1:0]     bp_enh_update_ghr_r;
+            logic                        bp_enh_update_valid_r;
+            logic [`INST_ADDR_WIDTH-1:0] bp_enh_update_pc_r;
+            logic [`INST_ADDR_WIDTH-1:0] bp_enh_update_target_r;
+            logic [`INST_ADDR_WIDTH-1:0] bp_enh_update_next_r;
+            logic [`BP_KIND_WIDTH-1:0]   bp_enh_update_kind_r;
+            logic                        bp_enh_update_taken_r;
 
-            always @(posedge clk or negedge rst_n) begin
+            always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     bp_enh_update_valid_r <= 1'b0;
                 end else begin
@@ -1013,13 +1077,12 @@ module exu #(
                 end
             end
 
-            always @(posedge clk) begin
+            always_ff @(posedge clk) begin
                 bp_enh_update_pc_r <= bru_bp_enh_update_pc;
                 bp_enh_update_target_r <= bru_bp_enh_update_target;
                 bp_enh_update_next_r <= bru_bp_enh_update_next;
                 bp_enh_update_kind_r <= bru_bp_enh_update_kind;
                 bp_enh_update_taken_r <= bru_bp_enh_update_taken;
-                bp_enh_update_ghr_r <= bru_bp_enh_update_ghr;
             end
 
             assign bp_enh_update_valid_o = bp_enh_update_valid_r;
@@ -1028,7 +1091,6 @@ module exu #(
             assign bp_enh_update_next_o = bp_enh_update_next_r;
             assign bp_enh_update_kind_o = bp_enh_update_kind_r;
             assign bp_enh_update_taken_o = bp_enh_update_taken_r;
-            assign bp_enh_update_ghr_o = bp_enh_update_ghr_r;
         end else begin : gen_no_enhanced_bp_update_pipe
             assign bp_enh_update_valid_o = 1'b0;
             assign bp_enh_update_pc_o = {`INST_ADDR_WIDTH{1'b0}};
@@ -1036,7 +1098,6 @@ module exu #(
             assign bp_enh_update_next_o = {`INST_ADDR_WIDTH{1'b0}};
             assign bp_enh_update_kind_o = `BPKIND_INVALID;
             assign bp_enh_update_taken_o = 1'b0;
-            assign bp_enh_update_ghr_o = {BPU_GHR_BITS{1'b0}};
         end
     endgenerate
 

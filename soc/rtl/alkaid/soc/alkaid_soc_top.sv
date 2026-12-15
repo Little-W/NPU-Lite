@@ -642,9 +642,6 @@ module alkaid_soc_top #(
     wire IMEM_AXI_RLAST;
     wire                        IMEM_AXI_RVALID;
     wire                        IMEM_AXI_RREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_RDATA_RAW;
-    wire [    `BUS_DATA_WIDTH-1:0] IMEM_AXI_RDATA_FIFO_HEAD;
-    wire                        IMEM_AXI_RDATA_FIFO_NONEMPTY;
 
     wire [`BUS_ID_WIDTH-1:0] DMEM_AXI_AWID;
     wire [    `BUS_ADDR_WIDTH-1:0] DMEM_AXI_AWADDR;
@@ -685,9 +682,6 @@ module alkaid_soc_top #(
     wire                        DMEM_AXI_RREADY;
     // 两个存储端口都完整连接 RAM 控制器的读数据辅助输出
     // LSU 当前不使用数据侧副本，但省略具名连接会使 IP 包装器报告 RTL 告警
-    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA_RAW;
-    wire [    `BUS_DATA_WIDTH-1:0] DMEM_AXI_RDATA_FIFO_HEAD;
-    wire                        DMEM_AXI_RDATA_FIFO_NONEMPTY;
 
     // OM1_AXI_* 连接 CLINT 的 AXI4-Full 从端。
     wire                           OM1_AXI_ACLK;
@@ -810,13 +804,15 @@ module alkaid_soc_top #(
     // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
     localparam bit USE_LEGACY_BPU =
         (ENABLE_LSU_HOT_CACHE || !ENABLE_BPU_ENHANCED);
-    // TCM is implemented with a synchronous block-RAM read port.  AXI
-    // response latency is therefore an interface property, not a fixed
-    // one-cycle promise that the LSU may speculate on.  Keep completion on
-    // the ordinary R-channel handshake for every topology; caches and
-    // ping-pong stages then require no profile-specific exception either.
-    localparam bit USE_DTCM_LOAD_LOOKAHEAD = 1'b0;
-    // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
+    // 取指和数据访问使用 TCM 本地端口，DMA 继续通过 AXI 访问同一存储体。
+    wire itcm_req, itcm_gnt, itcm_rvalid;
+    wire [`ITCM_ADDR_WIDTH-1:0] itcm_addr;
+    wire [`BUS_DATA_WIDTH-1:0] itcm_rdata;
+    wire dtcm_re, dtcm_rvalid, dtcm_we, dtcm_gnt, dtcm_axi_rd_busy;
+    wire [`DTCM_ADDR_WIDTH-1:0] dtcm_raddr, dtcm_waddr;
+    wire [`BUS_DATA_WIDTH-1:0] dtcm_rdata, dtcm_wdata;
+    wire [(`BUS_DATA_WIDTH/8)-1:0] dtcm_wstrb;
+
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
         .ENABLE_RV64           (ENABLE_RV64),
@@ -828,7 +824,8 @@ module alkaid_soc_top #(
         .ENABLE_A              (ENABLE_A),
         .ENABLE_MISALIGNED_DATA(ENABLE_MISALIGNED_DATA),
         .ENABLE_LSU_HOT_CACHE  (ENABLE_LSU_HOT_CACHE),
-        .ENABLE_DTCM_LOAD_LOOKAHEAD(USE_DTCM_LOAD_LOOKAHEAD),
+        .ENABLE_DTCM_LOAD_LOOKAHEAD(1'b1),
+        .ENABLE_JTAG_DM       (1'b0),
         .ENABLE_BPU_LEGACY     (USE_LEGACY_BPU),
         .LSU_HOT_CACHE_DEPTH   (LSU_HOT_CACHE_DEPTH),
         .LSU_HOT_CACHE_WAYS    (LSU_HOT_CACHE_WAYS),
@@ -859,7 +856,42 @@ module alkaid_soc_top #(
     ) u_core (
         .clk        (clk),
         .rst_n      (rst_n),
+        .boot_sel_i (1'b0),
         .irq_sources(irq_vec[7:0]), // 中断向量输入
+        .itcm_req_o(itcm_req),
+        .itcm_addr_o(itcm_addr),
+        .itcm_gnt_i(itcm_gnt),
+        .itcm_rdata_i(itcm_rdata),
+        .itcm_rvalid_i(itcm_rvalid),
+        .dtcm_re_o(dtcm_re),
+        .dtcm_raddr_o(dtcm_raddr),
+        .dtcm_rdata_i(dtcm_rdata),
+        .dtcm_rvalid_i(dtcm_rvalid),
+        .dtcm_we_o(dtcm_we),
+        .dtcm_wstrb_o(dtcm_wstrb),
+        .dtcm_waddr_o(dtcm_waddr),
+        .dtcm_wdata_o(dtcm_wdata),
+        .dtcm_gnt_i(dtcm_gnt),
+        .dtcm_axi_rd_busy_i(dtcm_axi_rd_busy),
+        .dbg_halt_req_i(1'b0),
+        .dbg_resume_req_i(1'b0),
+        .dbg_resethaltreq_i(1'b0),
+        .dbg_halted_o(),
+        .dbg_resume_ack_o(),
+        .dbg_gpr_we_i(1'b0),
+        .dbg_gpr_addr_i(5'b0),
+        .dbg_gpr_wdata_i(32'b0),
+        .dbg_gpr_rdata_o(),
+        .dbg_csr_we_i(1'b0),
+        .dbg_csr_addr_i(12'b0),
+        .dbg_csr_wdata_i(32'b0),
+        .dbg_csr_rdata_o(),
+        .dbg_progbuf_run_i(1'b0),
+        .dbg_progbuf_done_o(),
+        .dbg_progbuf0_i(32'b0),
+        .dbg_progbuf1_i(32'b0),
+        .dbg_progbuf2_i(32'b0),
+        .dbg_progbuf3_i(32'b0),
         .clint_int_addr_i      (clint_int_addr_i),
         .clint_int_jump_i      (clint_int_jump_i),
         .clint_int_assert_i    (clint_int_assert_i),
@@ -1570,9 +1602,9 @@ module alkaid_soc_top #(
         .IMEM_AXI_RLAST  (IMEM_AXI_RLAST),
         .IMEM_AXI_RVALID (IMEM_AXI_RVALID),
         .IMEM_AXI_RREADY (IMEM_AXI_RREADY),
-        .IMEM_AXI_RDATA_RAW          (IMEM_AXI_RDATA_RAW),
-        .IMEM_AXI_RDATA_FIFO_HEAD    (IMEM_AXI_RDATA_FIFO_HEAD),
-        .IMEM_AXI_RDATA_FIFO_NONEMPTY(IMEM_AXI_RDATA_FIFO_NONEMPTY),
+        .IMEM_AXI_RDATA_RAW          (IMEM_AXI_RDATA),
+        .IMEM_AXI_RDATA_FIFO_HEAD    ('0),
+        .IMEM_AXI_RDATA_FIFO_NONEMPTY(1'b0),
 
         // DMEM_AXI_* 原生 AXI4-Full 数据存储器端口
         .DMEM_AXI_AWID   (DMEM_AXI_AWID),
@@ -1777,28 +1809,26 @@ module alkaid_soc_top #(
         .DM_AXI_RREADY ()
     );
 
-    // u_imem 提供指令存储器；REGISTER_RDATA 固定关闭以维持既有取指读延迟
-    gnrl_ram_pseudo_dual_axi #(
+    itcm_wrapper #(
         .ADDR_WIDTH        (`ITCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
-        .INIT_MEM          (INIT_ITCM),
-        .INIT_FILE         (ITCM_INIT_FILE),
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
-        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(`ITCM_ADDR_WIDTH),
-        .REGISTER_RDATA    (1'b0)
+        .INIT_MEM          (INIT_ITCM),
+        .INIT_FILE         (ITCM_INIT_FILE)
     ) u_imem (
-        .S_AXI_ACLK   (clk),
-        .S_AXI_ARESETN(rst_n),
+        .clk(clk),
+        .rst_n(rst_n),
+        .itcm_req_i(itcm_req),
+        .itcm_addr_i(itcm_addr),
+        .itcm_gnt_o(itcm_gnt),
+        .itcm_rdata_o(itcm_rdata),
+        .itcm_rvalid_o(itcm_rvalid),
         .S_AXI_AWID   (IMEM_AXI_AWID),
         .S_AXI_AWADDR (IMEM_AXI_AWADDR[`ITCM_ADDR_WIDTH-1:0]),
         .S_AXI_AWLEN  (IMEM_AXI_AWLEN),
         .S_AXI_AWSIZE (IMEM_AXI_AWSIZE),
         .S_AXI_AWBURST(IMEM_AXI_AWBURST),
-        .S_AXI_AWLOCK (IMEM_AXI_AWLOCK),
-        .S_AXI_AWCACHE(IMEM_AXI_AWCACHE),
-        .S_AXI_AWPROT (IMEM_AXI_AWPROT),
-        .S_AXI_AWQOS  (IMEM_AXI_AWQOS),
         .S_AXI_AWVALID(IMEM_AXI_AWVALID),
         .S_AXI_AWREADY(IMEM_AXI_AWREADY),
         .S_AXI_WDATA  (IMEM_AXI_WDATA),
@@ -1815,10 +1845,6 @@ module alkaid_soc_top #(
         .S_AXI_ARLEN  (IMEM_AXI_ARLEN),
         .S_AXI_ARSIZE (IMEM_AXI_ARSIZE),
         .S_AXI_ARBURST(IMEM_AXI_ARBURST),
-        .S_AXI_ARLOCK (IMEM_AXI_ARLOCK),
-        .S_AXI_ARCACHE(IMEM_AXI_ARCACHE),
-        .S_AXI_ARPROT (IMEM_AXI_ARPROT),
-        .S_AXI_ARQOS  (IMEM_AXI_ARQOS),
         .S_AXI_ARVALID(IMEM_AXI_ARVALID),
         .S_AXI_ARREADY(IMEM_AXI_ARREADY),
         .S_AXI_RID    (IMEM_AXI_RID),
@@ -1826,34 +1852,54 @@ module alkaid_soc_top #(
         .S_AXI_RRESP  (IMEM_AXI_RRESP),
         .S_AXI_RLAST  (IMEM_AXI_RLAST),
         .S_AXI_RVALID (IMEM_AXI_RVALID),
-        .S_AXI_RREADY (IMEM_AXI_RREADY),
-        .S_AXI_RDATA_RAW          (IMEM_AXI_RDATA_RAW),
-        .S_AXI_RDATA_FIFO_HEAD    (IMEM_AXI_RDATA_FIFO_HEAD),
-        .S_AXI_RDATA_FIFO_NONEMPTY(IMEM_AXI_RDATA_FIFO_NONEMPTY)
+        .S_AXI_RREADY (IMEM_AXI_RREADY)
     );
 
-    // u_dmem 提供数据存储器；其伪双端口 RAM 允许独立读写地址同时工作
-    gnrl_ram_pseudo_dual_axi #(
+    wire [`BUS_ID_WIDTH-1:0] dtcm_axi_rid;
+    wire [`BUS_DATA_WIDTH-1:0] dtcm_axi_rdata;
+    wire [1:0] dtcm_axi_rresp;
+    wire dtcm_axi_rlast, dtcm_axi_rvalid, dtcm_axi_rready;
+
+    // 可选寄存级仅作用于 AXI 读响应，内核本地读端口仍为同步一拍。
+    axi_channel_fifo #(
+        .DATA_WIDTH(`BUS_ID_WIDTH + `BUS_DATA_WIDTH + 3),
+        .STAGES(int'(DTCM_REGISTER_RDATA))
+    ) u_dtcm_read_fifo (
+        .clk(clk),
+        .rst_n(rst_n),
+        .in_valid(dtcm_axi_rvalid),
+        .in_ready(dtcm_axi_rready),
+        .in_data({dtcm_axi_rid, dtcm_axi_rdata, dtcm_axi_rresp, dtcm_axi_rlast}),
+        .out_valid(DMEM_AXI_RVALID),
+        .out_ready(DMEM_AXI_RREADY),
+        .out_data({DMEM_AXI_RID, DMEM_AXI_RDATA, DMEM_AXI_RRESP, DMEM_AXI_RLAST})
+    );
+
+    dtcm_wrapper #(
         .ADDR_WIDTH        (`DTCM_ADDR_WIDTH),
         .DATA_WIDTH        (`BUS_DATA_WIDTH),
-        .INIT_MEM          (INIT_DTCM),
-        .INIT_FILE         (DTCM_INIT_FILE),
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
-        .C_S_AXI_DATA_WIDTH(`BUS_DATA_WIDTH),
         .C_S_AXI_ADDR_WIDTH(`DTCM_ADDR_WIDTH),
-        .REGISTER_RDATA    (DTCM_REGISTER_RDATA)
+        .INIT_MEM          (INIT_DTCM),
+        .INIT_FILE         (DTCM_INIT_FILE)
     ) u_dmem (
-        .S_AXI_ACLK   (clk),
-        .S_AXI_ARESETN(rst_n),
+        .clk(clk),
+        .rst_n(rst_n),
+        .dtcm_re_i(dtcm_re),
+        .dtcm_raddr_i(dtcm_raddr),
+        .dtcm_rdata_o(dtcm_rdata),
+        .dtcm_rvalid_o(dtcm_rvalid),
+        .dtcm_we_i(dtcm_we),
+        .dtcm_wstrb_i(dtcm_wstrb),
+        .dtcm_waddr_i(dtcm_waddr),
+        .dtcm_wdata_i(dtcm_wdata),
+        .dtcm_gnt_o(dtcm_gnt),
+        .dtcm_axi_rd_busy_o(dtcm_axi_rd_busy),
         .S_AXI_AWID   (DMEM_AXI_AWID),
         .S_AXI_AWADDR (DMEM_AXI_AWADDR[`DTCM_ADDR_WIDTH-1:0]),
         .S_AXI_AWLEN  (DMEM_AXI_AWLEN),
         .S_AXI_AWSIZE (DMEM_AXI_AWSIZE),
         .S_AXI_AWBURST(DMEM_AXI_AWBURST),
-        .S_AXI_AWLOCK (DMEM_AXI_AWLOCK),
-        .S_AXI_AWCACHE(DMEM_AXI_AWCACHE),
-        .S_AXI_AWPROT (DMEM_AXI_AWPROT),
-        .S_AXI_AWQOS  (DMEM_AXI_AWQOS),
         .S_AXI_AWVALID(DMEM_AXI_AWVALID),
         .S_AXI_AWREADY(DMEM_AXI_AWREADY),
         .S_AXI_WDATA  (DMEM_AXI_WDATA),
@@ -1870,21 +1916,14 @@ module alkaid_soc_top #(
         .S_AXI_ARLEN  (DMEM_AXI_ARLEN),
         .S_AXI_ARSIZE (DMEM_AXI_ARSIZE),
         .S_AXI_ARBURST(DMEM_AXI_ARBURST),
-        .S_AXI_ARLOCK (DMEM_AXI_ARLOCK),
-        .S_AXI_ARCACHE(DMEM_AXI_ARCACHE),
-        .S_AXI_ARPROT (DMEM_AXI_ARPROT),
-        .S_AXI_ARQOS  (DMEM_AXI_ARQOS),
         .S_AXI_ARVALID(DMEM_AXI_ARVALID),
         .S_AXI_ARREADY(DMEM_AXI_ARREADY),
-        .S_AXI_RID    (DMEM_AXI_RID),
-        .S_AXI_RDATA  (DMEM_AXI_RDATA),
-        .S_AXI_RRESP  (DMEM_AXI_RRESP),
-        .S_AXI_RLAST  (DMEM_AXI_RLAST),
-        .S_AXI_RVALID (DMEM_AXI_RVALID),
-        .S_AXI_RREADY (DMEM_AXI_RREADY),
-        .S_AXI_RDATA_RAW          (DMEM_AXI_RDATA_RAW),
-        .S_AXI_RDATA_FIFO_HEAD    (DMEM_AXI_RDATA_FIFO_HEAD),
-        .S_AXI_RDATA_FIFO_NONEMPTY(DMEM_AXI_RDATA_FIFO_NONEMPTY)
+        .S_AXI_RID    (dtcm_axi_rid),
+        .S_AXI_RDATA  (dtcm_axi_rdata),
+        .S_AXI_RRESP  (dtcm_axi_rresp),
+        .S_AXI_RLAST  (dtcm_axi_rlast),
+        .S_AXI_RVALID (dtcm_axi_rvalid),
+        .S_AXI_RREADY (dtcm_axi_rready)
     );
 
 endmodule
