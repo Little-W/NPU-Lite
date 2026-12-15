@@ -23,51 +23,51 @@ module npu_program_sequencer #(
   localparam int unsigned PREFETCH_BEAT_W =
     $clog2((PREFETCH_COMMANDS * 2) + 1)
 ) (
-  input  logic        clk_i,
-  input  logic        reset_n,
-  input  logic        abort_i,
-  input  logic        start_i,
-  input  logic        clear_i,
-  input  logic [47:0] program_addr_i,
-  input  logic [31:0] command_count_i,
-  input  logic [31:0] runtime_position_i,
-  input  logic [31:0] runtime_valid_tokens_i,
+  input  wire         clk_i,
+  input  wire         reset_n,
+  input  wire         abort_i,
+  input  wire         start_i,
+  input  wire         clear_i,
+  input  wire  [47:0] program_addr_i,
+  input  wire  [31:0] command_count_i,
+  input  wire  [31:0] runtime_position_i,
+  input  wire  [31:0] runtime_valid_tokens_i,
 
-  output logic        busy_o,
-  output logic        done_o,
-  output logic        error_o,
-  output logic [7:0]  error_status_o,
-  output logic [31:0] submitted_count_o,
-  output logic [31:0] completed_count_o,
+  output wire         busy_o,
+  output wire         done_o,
+  output wire         error_o,
+  output wire  [7:0]  error_status_o,
+  output wire  [31:0] submitted_count_o,
+  output wire  [31:0] completed_count_o,
 
-  output logic        mif_req_valid_o,
-  input  logic        mif_req_ready_i,
-  output logic        mif_req_write_o,
-  output logic [47:0] mif_req_addr_o,
-  output logic [MIF_DATA_W-1:0] mif_req_wdata_o,
-  output logic [MIF_BYTES-1:0] mif_req_wstrb_o,
-  output logic [7:0]  mif_req_burst_len_o,
-  input  logic        mif_rsp_valid_i,
-  output logic        mif_rsp_ready_o,
-  input  logic [MIF_DATA_W-1:0] mif_rsp_rdata_i,
-  input  logic [2:0]  mif_rsp_status_i,
+  output wire         mif_req_valid_o,
+  input  wire         mif_req_ready_i,
+  output wire         mif_req_write_o,
+  output wire  [47:0] mif_req_addr_o,
+  output wire  [MIF_DATA_W-1:0] mif_req_wdata_o,
+  output wire  [MIF_BYTES-1:0] mif_req_wstrb_o,
+  output wire  [7:0]  mif_req_burst_len_o,
+  input  wire         mif_rsp_valid_i,
+  output wire         mif_rsp_ready_o,
+  input  wire  [MIF_DATA_W-1:0] mif_rsp_rdata_i,
+  input  wire  [2:0]  mif_rsp_status_i,
 
-  output logic        cmd_valid_o,
-  input  logic        cmd_ready_i,
-  output logic [63:0] cmd_data_o,
-  output logic        cmd_first_o,
-  output logic        cmd_last_o,
-  input  logic        cmd_rsp_valid_i,
-  output logic        cmd_rsp_ready_o,
-  input  logic [63:0] cmd_rsp_data_i,
+  output wire         cmd_valid_o,
+  input  wire         cmd_ready_i,
+  output wire  [63:0] cmd_data_o,
+  output wire         cmd_first_o,
+  output wire         cmd_last_o,
+  input  wire         cmd_rsp_valid_i,
+  output wire         cmd_rsp_ready_o,
+  input  wire  [63:0] cmd_rsp_data_i,
 
-  input  logic        completion_valid_i,
-  output logic        completion_ready_o,
-  input  logic [11:0] completion_command_id_i,
-  input  logic [7:0]  completion_status_i,
-  output logic        task_ack_valid_o,
-  output logic [11:0] task_ack_command_id_o,
-  input  logic        task_ack_ready_i
+  input  wire         completion_valid_i,
+  output wire         completion_ready_o,
+  input  wire  [11:0] completion_command_id_i,
+  input  wire  [7:0]  completion_status_i,
+  output wire         task_ack_valid_o,
+  output wire  [11:0] task_ack_command_id_o,
+  input  wire         task_ack_ready_i
 );
   import npu_rtl_pkg::*;
   import npu_program_sequencer_pkg::*;
@@ -163,8 +163,15 @@ module npu_program_sequencer #(
   logic signed [32:0] patch_position_signed_next;
   logic signed [32:0] patch_valid_length_signed_next;
   logic [47:0] patch_delta;
+  // 环回窗口总字节数（stride << wrap_log2），在 SEQ_PATCH_DELTA 节拍锁存，供末端越界判定使用。
+  logic [34:0] patch_ring_bytes_q;
   logic [23:0] patch_ref;
   logic [23:0] patch_offset_sum;
+  logic [22:0] patch_dma_bytes;
+  logic [24:0] patch_end_offset;
+  logic [35:0] patch_ring_end;
+  logic patch_aref_end_overflow;
+  logic patch_ring_wrap_overflow;
   logic patch_ref_overflow;
   logic patch_position_invalid;
   logic [6:0] patch_valid_length;
@@ -261,23 +268,34 @@ module npu_program_sequencer #(
     .read_valid_i(state_q==SEQ_WAIT_COMMAND && !halted_q && buffer_count_q!=0),
     .read_slot_i(buffer_read_ptr_q),.read_data_o(command_read_q),.read_index_o(command_index_read_q));
 
+  // 命令输出端口通过内部组合信号驱动后连续赋值，满足显式 wire 端口规范。
+  logic        cmd_valid_comb;
+  logic [63:0] cmd_data_comb;
+  logic        cmd_first_comb;
+  logic        cmd_last_comb;
+
   always_comb begin
-    cmd_valid_o = 1'b0;
-    cmd_data_o = 64'd0;
-    cmd_first_o = 1'b0;
-    cmd_last_o = 1'b0;
+    cmd_valid_comb = 1'b0;
+    cmd_data_comb = 64'd0;
+    cmd_first_comb = 1'b0;
+    cmd_last_comb = 1'b0;
     if (busy_q && !halted_q && !abort_i &&
         (state_q == SEQ_SEND_LOW)) begin
-      cmd_valid_o = 1'b1;
-      cmd_data_o = command_low_q;
-      cmd_first_o = 1'b1;
+      cmd_valid_comb = 1'b1;
+      cmd_data_comb = command_low_q;
+      cmd_first_comb = 1'b1;
     end else if (busy_q && !abort_i &&
                  (state_q == SEQ_SEND_HIGH)) begin
-      cmd_valid_o = 1'b1;
-      cmd_data_o = command_high_q;
-      cmd_last_o = 1'b1;
+      cmd_valid_comb = 1'b1;
+      cmd_data_comb = command_high_q;
+      cmd_last_comb = 1'b1;
     end
   end
+
+  assign cmd_valid_o = cmd_valid_comb;
+  assign cmd_data_o = cmd_data_comb;
+  assign cmd_first_o = cmd_first_comb;
+  assign cmd_last_o = cmd_last_comb;
 
   // 低半指令已握手后，fetch 故障/abort 不能遗留半条 CMD_DATA 事务。
   // 完成高半与准入应答，再按正常 completion/ack 规则排空已接收任务。
@@ -414,6 +432,11 @@ module npu_program_sequencer #(
     patched_command_high = command_read_q[127:64];
     patch_ref = 24'd0;
     patch_offset_sum = 24'd0;
+    patch_dma_bytes = 23'd0;
+    patch_end_offset = 25'd0;
+    patch_ring_end = 36'd0;
+    patch_aref_end_overflow = 1'b0;
+    patch_ring_wrap_overflow = 1'b0;
     patch_ref_overflow = 1'b0;
     if (patch_pending_q) begin
       if (patch_target_q == 2'd2) begin
@@ -431,12 +454,41 @@ module npu_program_sequencer #(
       end else begin
         patch_ref = command_read_q[47:24];
       end
+      // 解析被 patch DMA 命令的实际传输字节数，核查末尾地址是否跨越 16 MiB AREF 窗口或环回边界。
+      patch_dma_bytes = 23'd0;
+      if ((command_read_q[127:122] == 6'd5) ||
+          (command_read_q[127:122] == 6'd6)) begin
+        unique case ((patch_target_q == 2'd0) ? command_read_q[81:80]
+                                              : command_read_q[3:2])
+          NPU_DTYPE_INT8:  patch_dma_bytes = {3'd0, command_read_q[23:4]};
+          NPU_DTYPE_INT16: patch_dma_bytes = {2'd0, command_read_q[23:4], 1'b0};
+          NPU_DTYPE_INT32: patch_dma_bytes = {1'd0, command_read_q[23:4], 2'b00};
+          default:         patch_dma_bytes = {3'd0, command_read_q[23:4]};
+        endcase
+      end else if ((command_read_q[127:122] == 6'd7) &&
+                   (patch_target_q == 2'd0)) begin
+        unique case (command_read_q[81:80])
+          NPU_DTYPE_INT8:  patch_dma_bytes = {3'd0, command_read_q[51:32]};
+          NPU_DTYPE_INT16: patch_dma_bytes = {2'd0, command_read_q[51:32], 1'b0};
+          NPU_DTYPE_INT32: patch_dma_bytes = {1'd0, command_read_q[51:32], 2'b00};
+          default:         patch_dma_bytes = {3'd0, command_read_q[51:32]};
+        endcase
+      end
+      patch_offset_sum = patch_ref[23:0] + patch_delta[23:0];
+      patch_end_offset = {1'b0, patch_offset_sum} + {2'd0, patch_dma_bytes};
+      patch_aref_end_overflow = (patch_dma_bytes != 23'd0) &&
+        patch_end_offset[24] && (patch_end_offset[23:0] != 24'd0);
+      patch_ring_end = {12'd0, patch_delta[23:0]} + {13'd0, patch_dma_bytes};
+      patch_ring_wrap_overflow = (patch_wrap_log2_q != 8'd0) &&
+        (patch_dma_bytes != 23'd0) &&
+        (patch_ring_end > {1'b0, patch_ring_bytes_q});
       if (patch_target_q != 2'd2) begin
         patch_ref_overflow = patch_position_invalid ||
           patch_delta[47:24] != 24'd0 ||
-          (patch_ref[23:0] > (24'hff_ffff - patch_delta[23:0]));
+          (patch_ref[23:0] > (24'hff_ffff - patch_delta[23:0])) ||
+          patch_aref_end_overflow ||
+          patch_ring_wrap_overflow;
       end
-      patch_offset_sum = patch_ref[23:0] + patch_delta[23:0];
       if (!patch_ref_overflow) begin
         if (patch_target_q == 2'd2) begin
             patched_command_low[6:0] =
@@ -535,6 +587,7 @@ module npu_program_sequencer #(
       patch_wrap_log2_q <= 8'd0;
       patch_stride_q <= 16'd0;
       patch_position_bias_q <= 22'sd0;
+      patch_ring_bytes_q <= 35'd0;
       loop_active_q <= 1'b0;
       loop_body_start_q <= 32'd0;
       loop_end_index_q <= 32'd0;
@@ -577,6 +630,7 @@ module npu_program_sequencer #(
         patch_wrap_log2_q <= 8'd0;
         patch_stride_q <= 16'd0;
         patch_position_bias_q <= 22'sd0;
+        patch_ring_bytes_q <= 35'd0;
         loop_active_q <= 1'b0;
         loop_body_start_q <= 32'd0;
         loop_end_index_q <= 32'd0;
@@ -926,6 +980,8 @@ module npu_program_sequencer #(
           end
           SEQ_PATCH_DELTA: begin
             patch_delta <= {16'd0, patch_position} * {32'd0, patch_stride_q};
+            patch_ring_bytes_q <= (patch_wrap_log2_q != 8'd0)
+              ? ({19'd0, patch_stride_q} << patch_wrap_log2_q[4:0]) : 35'd0;
             state_q <= SEQ_PATCH_APPLY;
           end
           SEQ_PATCH_APPLY: begin

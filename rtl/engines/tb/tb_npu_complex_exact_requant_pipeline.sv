@@ -14,7 +14,9 @@ module tb_npu_complex_exact_requant_pipeline;
   integer lo[0:30000],hi[0:30000],expected[0:30000],error[0:30000];
   logic [6:0] tags[0:30000];
   integer fd,fields,head=0,tail=0,checked=0,canceled=0,cycle=0;
-  integer a,b,c,d,e;
+  integer a,b,c,d;
+  logic [31:0] x_in,scale_in;
+  logic signed [31:0] zero_point_in;
   longint signed clamped;
   bit eof=0,reset_tested=0,full_rate=0;
   string filename;
@@ -40,8 +42,11 @@ module tb_npu_complex_exact_requant_pipeline;
         reset_n=0;canceled=tail-head;head=tail;reset_tested=1;
         repeat(3)@(negedge clk);reset_n=1;
       end else if(!eof && (full_rate || (cycle%7!=2 && cycle%7!=5)))begin
-        fields=$fscanf(fd,"%h %h %d %d %d %d %d\n",x,scale,zero_point,a,b,c,d);
+        // 兼容 Verilator 5.006： 不会把 $fscanf 直接写入的变量计入组合逻辑依赖触发，
+        // 需先读入临时变量再通过常规过程赋值驱动 DUT 输入端口。
+        fields=$fscanf(fd,"%h %h %d %d %d %d %d\n",x_in,scale_in,zero_point_in,a,b,c,d);
         if(fields==7)begin
+          x=x_in;scale=scale_in;zero_point=zero_point_in;
           tag=7'(tail);tags[tail]=tag;lo[tail]=a;hi[tail]=b;expected[tail]=c;error[tail]=d;
           tail++;valid=1;
         end else eof=1;

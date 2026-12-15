@@ -821,6 +821,77 @@ module tb_program_sequencer #(parameter int MIF_DATA_W=64);
       loop_patch_expectation=0;
     end
 
+    // 32K KV 环回边界防护测试 1：恰好贴合 16 MiB 单层 KV 窗口末尾（32640*512 + 65536 == 16 MiB）应放行。
+    pulse_reset();
+    release_completions = 1'b1;
+    patch_expectation = 1'b1;
+    runtime_position = 32'd32640;
+    runtime_valid_tokens = 32'd32768;
+    command_memory[0] = make_context_patch(10'd1, 2'd0, 8'd15, 16'd512, 22'sd0);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[1][127:122] = 6'd5;            // DMA_COPY_1D
+    command_memory[1][81:80] = NPU_DTYPE_INT8;    // src_dtype = INT8
+    command_memory[1][79:76] = 4'h9;              // KV region selector
+    command_memory[1][75:64] = 12'h000;           // src_aref offset[23:12] = 0
+    command_memory[1][63:52] = 12'h000;           // src_aref offset[11:0]  = 0
+    command_memory[1][23:4]  = 20'd65536;         // 128 * 512 B = 65536 B
+    command_memory[1][3:2]   = NPU_DTYPE_INT8;
+    patch_expected_low = command_memory[1][63:0];
+    patch_expected_high = command_memory[1][127:64];
+    patch_expected_low[63:52] = 12'h000;
+    patch_expected_high[11:0] = 12'hff0;          // 32640 * 512 = 0xff0000
+    launch(PROGRAM_BASE, 2);
+    wait (done);
+    if (error || submitted_count != 1 || completed_count != 1 ||
+        accepted_count_q != 1 || dut.processed_count_q != 2) begin
+      $fatal(1, "32K KV exact-fit DMA patch unexpectedly failed error=%0d status=%0d",
+        error, error_status);
+    end
+    patch_expectation = 1'b0;
+
+    // 32K KV 环回边界防护测试 2：position >= 32768 环回后整块 65536 B DMA 跨越 16 MiB 窗口末尾（0xff0200 + 0x10000 > 16 MiB），必须 fail-closed 报 ADDR_FAULT。
+    pulse_reset();
+    release_completions = 1'b1;
+    runtime_position = 32'd32768;
+    runtime_valid_tokens = 32'd32768;
+    command_memory[0] = make_context_patch(10'd1, 2'd0, 8'd15, 16'd512, -22'sd127);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[1][127:122] = 6'd5;            // DMA_COPY_1D
+    command_memory[1][81:80] = NPU_DTYPE_INT8;    // src_dtype = INT8
+    command_memory[1][79:76] = 4'h9;
+    command_memory[1][75:64] = 12'h000;
+    command_memory[1][63:52] = 12'h000;
+    command_memory[1][23:4]  = 20'd65536;         // 128 * 512 B = 65536 B
+    command_memory[1][3:2]   = NPU_DTYPE_INT8;
+    launch(PROGRAM_BASE, 2);
+    wait (done);
+    if (!error || error_status != NPU_STATUS_ADDR_FAULT ||
+        submitted_count != 0 || completed_count != 0) begin
+      $fatal(1, "32K KV wrap-around end-of-transfer overflow was not rejected error=%0d status=%0d submitted=%0d",
+        error, error_status, submitted_count);
+    end
+
+    // 32K KV 环回边界防护测试 3：子窗口环回（wrap_log2=10, 512 KiB 环）内 DMA 末端跨环回边界，必须 fail-closed 报 ADDR_FAULT。
+    pulse_reset();
+    release_completions = 1'b1;
+    runtime_position = 32'd1000;
+    runtime_valid_tokens = 32'd1024;
+    command_memory[0] = make_context_patch(10'd1, 2'd1, 8'd10, 16'd512, 22'sd0);
+    command_memory[1] = make_nop(10'd2);
+    command_memory[1][127:122] = 6'd5;            // DMA_COPY_1D
+    command_memory[1][81:80] = NPU_DTYPE_INT16;
+    command_memory[1][47:24] = 24'h000000;        // dst_aref offset = 0
+    command_memory[1][23:4]  = 20'd32768;         // 32768 * 2 B = 65536 B
+    command_memory[1][3:2]   = NPU_DTYPE_INT16;   // dst_dtype = INT16
+    launch(PROGRAM_BASE, 2);
+    wait (done);
+    if (!error || error_status != NPU_STATUS_ADDR_FAULT ||
+        submitted_count != 0 || completed_count != 0) begin
+      $fatal(1, "sub-16MiB ring wrap-around DMA overflow was not rejected error=%0d status=%0d submitted=%0d",
+        error, error_status, submitted_count);
+    end
+    $display("SEQ_KV_WRAP_BOUNDS_PASS exact_fit 32k_wrap_reject ring_wrap_reject");
+
     $display(
       "PASS: program sequencer window=%0d commands=%0d id_wraps=%0d",
       WINDOW, PROGRAM_COMMANDS, PROGRAM_COMMANDS / 1024

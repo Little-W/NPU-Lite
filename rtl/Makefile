@@ -112,8 +112,12 @@ PKG_SRCS := \
 	engines/complex/streams/npu_complex_rms_a8_pkg.sv \
 	engines/complex/arithmetic/npu_mixed_fma_helpers_pkg.sv \
 	engines/complex/arithmetic/npu_complex_fma_lane_pkg.sv \
+	engines/complex/arithmetic/npu_complex_quant_pair_pkg.sv \
+	engines/complex/arithmetic/npu_complex_scaled_i16_pkg.sv \
+	engines/complex/arithmetic/npu_complex_scaled_stream_pkg.sv \
 	engines/dma/datapath/npu_dma_address_pkg.sv \
 	engines/vector/npu_vector_controller_pkg.sv \
+	engines/matrix/array/npu_matrix_parallel_pkg.sv \
 	engines/matrix/direct/npu_matrix_direct_array_pkg.sv \
 	engines/matrix/scalar/npu_matrix_scalar_pkg.sv \
 	top/interconnect/npu_write_event_pkg.sv

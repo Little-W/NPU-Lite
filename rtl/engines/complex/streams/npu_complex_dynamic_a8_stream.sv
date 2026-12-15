@@ -19,68 +19,68 @@
  * A8_READY is published last by the 64-bit write at state+8.
  */
 module npu_complex_dynamic_a8_stream (
-  input  logic          clk_i,
-  input  logic          reset_n,
+  input  wire           clk_i,
+  input  wire           reset_n,
 
-  input  logic          task_valid_i,
-  output logic          task_ready_o,
-  input  logic          desc_valid_i,
-  input  logic          source_int8_i,
-  input  logic [20:0]   src_base_i,
-  input  logic [20:0]   state_base_i,
-  input  logic [20:0]   dst_base_i,
-  input  logic [12:0]   length_i,
+  input  wire           task_valid_i,
+  output wire           task_ready_o,
+  input  wire           desc_valid_i,
+  input  wire           source_int8_i,
+  input  wire  [20:0]   src_base_i,
+  input  wire  [20:0]   state_base_i,
+  input  wire  [20:0]   dst_base_i,
+  input  wire  [12:0]   length_i,
 
-  output logic          done_valid_o,
-  input  logic          done_ready_i,
-  output logic [7:0]    done_status_o,
-  output logic [47:0]   done_fault_addr_o,
-  output logic [63:0]   done_progress_o,
+  output wire           done_valid_o,
+  input  wire           done_ready_i,
+  output wire  [7:0]    done_status_o,
+  output wire  [47:0]   done_fault_addr_o,
+  output wire  [63:0]   done_progress_o,
 
-  output logic          write_intent_o,
-  output logic [20:0]   write_intent_addr_o,
+  output wire           write_intent_o,
+  output wire  [20:0]   write_intent_addr_o,
 
-  output logic          l1_req_valid_o,
-  input  logic          l1_req_ready_i,
-  output logic          l1_req_write_o,
-  output logic [20:0]   l1_req_addr_o,
-  output logic [63:0]   l1_req_wdata_o,
-  output logic [7:0]    l1_req_wstrb_o,
-  input  logic          l1_rsp_valid_i,
-  output logic          l1_rsp_ready_o,
-  input  logic [63:0]   l1_rsp_rdata_i,
-  input  logic [2:0]    l1_rsp_status_i,
+  output wire           l1_req_valid_o,
+  input  wire           l1_req_ready_i,
+  output wire           l1_req_write_o,
+  output wire  [20:0]   l1_req_addr_o,
+  output wire  [63:0]   l1_req_wdata_o,
+  output wire  [7:0]    l1_req_wstrb_o,
+  input  wire           l1_rsp_valid_i,
+  output wire           l1_rsp_ready_o,
+  input  wire  [63:0]   l1_rsp_rdata_i,
+  input  wire  [2:0]    l1_rsp_status_i,
 
-  output logic          fma0_req_valid_o,
-  input  logic           fma0_req_ready_i,
-  output logic [31:0]   fma0_req_a_o,
-  output logic [31:0]   fma0_req_b_o,
-  output logic [31:0]   fma0_req_c_o,
-  output logic [22:0]   fma0_req_tag_o,
-  input  logic          fma0_rsp_valid_i,
-  output logic          fma0_rsp_ready_o,
-  input  logic [31:0]   fma0_rsp_result_i,
-  input  logic [22:0]   fma0_rsp_tag_i,
+  output wire           fma0_req_valid_o,
+  input  wire            fma0_req_ready_i,
+  output wire  [31:0]   fma0_req_a_o,
+  output wire  [31:0]   fma0_req_b_o,
+  output wire  [31:0]   fma0_req_c_o,
+  output wire  [22:0]   fma0_req_tag_o,
+  input  wire           fma0_rsp_valid_i,
+  output wire           fma0_rsp_ready_o,
+  input  wire  [31:0]   fma0_rsp_result_i,
+  input  wire  [22:0]   fma0_rsp_tag_i,
 
-  output logic          fma1_req_valid_o,
-  input  logic          fma1_req_ready_i,
-  output logic [31:0]   fma1_req_a_o,
-  output logic [31:0]   fma1_req_b_o,
-  output logic [31:0]   fma1_req_c_o,
-  output logic [22:0]   fma1_req_tag_o,
-  input  logic          fma1_rsp_valid_i,
-  output logic          fma1_rsp_ready_o,
-  input  logic [31:0]   fma1_rsp_result_i,
-  input  logic [22:0]   fma1_rsp_tag_i,
+  output wire           fma1_req_valid_o,
+  input  wire           fma1_req_ready_i,
+  output wire  [31:0]   fma1_req_a_o,
+  output wire  [31:0]   fma1_req_b_o,
+  output wire  [31:0]   fma1_req_c_o,
+  output wire  [22:0]   fma1_req_tag_o,
+  input  wire           fma1_rsp_valid_i,
+  output wire           fma1_rsp_ready_o,
+  input  wire  [31:0]   fma1_rsp_result_i,
+  input  wire  [22:0]   fma1_rsp_tag_i,
 
-  output logic          math_req_valid_o,
-  input  logic          math_req_ready_i,
-  output logic [3:0]    math_operation_o,
-  output logic [31:0]   math_operand0_o,
-  output logic [31:0]   math_operand1_o,
-  input  logic          math_rsp_valid_i,
-  output logic          math_rsp_ready_o,
-  input  logic [31:0]   math_result_i
+  output wire           math_req_valid_o,
+  input  wire           math_req_ready_i,
+  output wire  [3:0]    math_operation_o,
+  output wire  [31:0]   math_operand0_o,
+  output wire  [31:0]   math_operand1_o,
+  input  wire           math_rsp_valid_i,
+  output wire           math_rsp_ready_o,
+  input  wire  [31:0]   math_result_i
 );
   import npu_engine_pkg::*;
 
@@ -370,17 +370,9 @@ module npu_complex_dynamic_a8_stream (
     end
   endfunction
 
-  task automatic q31_from_scale(
-    input logic [30:0] value,
-    output logic [31:0] multiplier,
-    output logic [7:0] exponent
-  );
-    begin
-      // scale is positive, normal and no smaller than 2^-24 here.
-      multiplier = {1'b0, 1'b1, value[22:0], 7'd0};
-      exponent = 8'(157 - integer'(value[30:23]));
-    end
-  endtask
+  // 将归一化正浮点 scale 拆解为 Q31 尾数与移位指数（纯组合逻辑，避免 always_ff 中 task 输出引发阻塞/非阻塞混用）。
+  wire [31:0] math_q31_multiplier = {1'b0, 1'b1, math_result[22:0], 7'd0};
+  wire [7:0]  math_q31_exponent   = 8'(157 - integer'(math_result[30:23]));
 
   assign task_ready_o = state_q == ST_IDLE;
   assign done_valid_o = state_q == ST_DONE;
@@ -509,84 +501,99 @@ module npu_complex_dynamic_a8_stream (
   wire choose_pass2_write = pass2_write_candidate &&
       (!pass2_read_candidate || prefer_write_q);
 
+  // L1 请求/响应控制由组合逻辑驱动内部信号，再经连续赋值输出至显式 wire 端口。
+  logic        l1_req_valid_comb;
+  logic        l1_req_write_comb;
+  logic [20:0] l1_req_addr_comb;
+  logic [63:0] l1_req_wdata_comb;
+  logic [7:0]  l1_req_wstrb_comb;
+  logic        l1_rsp_ready_comb;
+
   always_comb begin
-    l1_req_valid_o = 1'b0;
-    l1_req_write_o = 1'b0;
-    l1_req_addr_o = 20'd0;
-    l1_req_wdata_o = 64'd0;
-    l1_req_wstrb_o = 8'd0;
-    l1_rsp_ready_o = 1'b0;
+    l1_req_valid_comb = 1'b0;
+    l1_req_write_comb = 1'b0;
+    l1_req_addr_comb = 20'd0;
+    l1_req_wdata_comb = 64'd0;
+    l1_req_wstrb_comb = 8'd0;
+    l1_rsp_ready_comb = 1'b0;
     tag_s_valid = 1'b0;
     tag_s_data = 14'd0;
     tag_m_ready = 1'b0;
     out_m_ready = 1'b0;
     case (state_q)
       ST_STATE_REQ: begin
-        l1_req_valid_o = 1'b1;
-        l1_req_addr_o = state_base_q + {15'd0, state_index_q, 3'b000};
+        l1_req_valid_comb = 1'b1;
+        l1_req_addr_comb = state_base_q + {15'd0, state_index_q, 3'b000};
       end
-      ST_STATE_RSP: l1_rsp_ready_o = 1'b1;
+      ST_STATE_RSP: l1_rsp_ready_comb = 1'b1;
       ST_CLEAR_READY_REQ: begin
-        l1_req_valid_o = 1'b1;
-        l1_req_write_o = 1'b1;
-        l1_req_addr_o = state_base_q + 20'd8;
-        l1_req_wdata_o = {total_tiles_q, flags_q & ~32'd1};
-        l1_req_wstrb_o = 8'hff;
+        l1_req_valid_comb = 1'b1;
+        l1_req_write_comb = 1'b1;
+        l1_req_addr_comb = state_base_q + 20'd8;
+        l1_req_wdata_comb = {total_tiles_q, flags_q & ~32'd1};
+        l1_req_wstrb_comb = 8'hff;
       end
-      ST_CLEAR_READY_RSP: l1_rsp_ready_o = 1'b1;
+      ST_CLEAR_READY_RSP: l1_rsp_ready_comb = 1'b1;
       ST_PASS1: begin
         // Once a read has failed or contained a non-finite value, continue
         // issuing and draining the ordered row.  This avoids abandoning
         // already accepted requests before their responses have returned.
-        l1_req_valid_o = pass1_issue_q < source_beats_q;
-        l1_req_addr_o = src_base_q + {4'd0, pass1_issue_q, 3'b000};
-        l1_rsp_ready_o = 1'b1;
+        l1_req_valid_comb = pass1_issue_q < source_beats_q;
+        l1_req_addr_comb = src_base_q + {4'd0, pass1_issue_q, 3'b000};
+        l1_rsp_ready_comb = 1'b1;
       end
       ST_PASS2: begin
-        l1_req_valid_o = (pass2_read_candidate || pass2_write_candidate) &&
+        l1_req_valid_comb = (pass2_read_candidate || pass2_write_candidate) &&
             tag_s_ready;
-        l1_req_write_o = choose_pass2_write;
-        l1_req_addr_o = choose_pass2_write
+        l1_req_write_comb = choose_pass2_write;
+        l1_req_addr_comb = choose_pass2_write
             ? dst_base_q + {7'd0, out_index, 3'b000}
             : src_base_q + {4'd0, pass2_issue_q, 3'b000};
-        l1_req_wdata_o = choose_pass2_write ? out_data : 64'd0;
-        l1_req_wstrb_o = choose_pass2_write ? out_strb : 8'd0;
-        tag_s_valid = l1_req_valid_o && l1_req_ready_i;
+        l1_req_wdata_comb = choose_pass2_write ? out_data : 64'd0;
+        l1_req_wstrb_comb = choose_pass2_write ? out_strb : 8'd0;
+        tag_s_valid = l1_req_valid_comb && l1_req_ready_i;
         tag_s_data = {choose_pass2_write,
             choose_pass2_write ? {3'd0, out_index} : pass2_issue_q};
         out_m_ready = tag_s_valid && choose_pass2_write;
-        l1_rsp_ready_o = tag_m_valid &&
+        l1_rsp_ready_comb = tag_m_valid &&
             (tag_is_write || l1_rsp_status_i != 0 ||
              (source_int8_q ? int8_product_slot_ready : pass2_pair_ready));
-        tag_m_ready = l1_rsp_valid_i && l1_rsp_ready_o;
+        tag_m_ready = l1_rsp_valid_i && l1_rsp_ready_comb;
       end
       ST_META_REQ: begin
-        l1_req_valid_o = 1'b1;
-        l1_req_write_o = 1'b1;
-        l1_req_wstrb_o = 8'hff;
+        l1_req_valid_comb = 1'b1;
+        l1_req_write_comb = 1'b1;
+        l1_req_wstrb_comb = 8'hff;
         case (meta_index_q)
           3'd0: begin
-            l1_req_addr_o = state_base_q + 20'd16;
-            l1_req_wdata_o = {clipping_q, scale_q};
+            l1_req_addr_comb = state_base_q + 20'd16;
+            l1_req_wdata_comb = {clipping_q, scale_q};
           end
           3'd1: begin
-            l1_req_addr_o = state_base_q + 20'd24;
-            l1_req_wdata_o = {8'd0, 8'd0, 8'd0, exponent_q, multiplier_q};
+            l1_req_addr_comb = state_base_q + 20'd24;
+            l1_req_wdata_comb = {8'd0, 8'd0, 8'd0, exponent_q, multiplier_q};
           end
-          3'd2: l1_req_addr_o = state_base_q + 20'd32;
-          3'd3: l1_req_addr_o = state_base_q + 20'd40;
-          3'd4: l1_req_addr_o = state_base_q + 20'd48;
-          3'd5: l1_req_addr_o = state_base_q + 20'd56;
+          3'd2: l1_req_addr_comb = state_base_q + 20'd32;
+          3'd3: l1_req_addr_comb = state_base_q + 20'd40;
+          3'd4: l1_req_addr_comb = state_base_q + 20'd48;
+          3'd5: l1_req_addr_comb = state_base_q + 20'd56;
           default: begin
-            l1_req_addr_o = state_base_q + 20'd8;
-            l1_req_wdata_o = {total_tiles_q, flags_q | 32'd1};
+            l1_req_addr_comb = state_base_q + 20'd8;
+            l1_req_wdata_comb = {total_tiles_q, flags_q | 32'd1};
           end
         endcase
       end
-      ST_META_RSP: l1_rsp_ready_o = 1'b1;
+      ST_META_RSP: l1_rsp_ready_comb = 1'b1;
       default: begin end
     endcase
   end
+
+  assign l1_req_valid_o = l1_req_valid_comb;
+  assign l1_req_write_o = l1_req_write_comb;
+  assign l1_req_addr_o = l1_req_addr_comb;
+  assign l1_req_wdata_o = l1_req_wdata_comb;
+  assign l1_req_wstrb_o = l1_req_wstrb_comb;
+  assign l1_rsp_ready_o = l1_rsp_ready_comb;
 
   assign write_intent_o = l1_req_valid_o && l1_req_write_o;
   assign write_intent_addr_o = l1_req_addr_o;
@@ -894,8 +901,10 @@ module npu_complex_dynamic_a8_stream (
                 state_q <= ST_PASS2;
               end else begin
                 scale_q <= math_result;
-                if (!source_int8_q)
-                  q31_from_scale(math_result[30:0], multiplier_q, exponent_q);
+                if (!source_int8_q) begin
+                  multiplier_q <= math_q31_multiplier;
+                  exponent_q <= math_q31_exponent;
+                end
                 math_step_q <= 2'd2;
                 state_q <= ST_MATH_REQ;
               end
@@ -906,8 +915,8 @@ module npu_complex_dynamic_a8_stream (
                 status_q <= NPU_STATUS_NUMERIC_EXCEPTION;
                 state_q <= ST_DONE;
               end else if (source_int8_q) begin
-                q31_from_scale(
-                    math_result[30:0], code_multiplier_q, code_exponent_q);
+                code_multiplier_q <= math_q31_multiplier;
+                code_exponent_q <= math_q31_exponent;
                 math_step_q <= 2'd3;
                 state_q <= ST_MATH_REQ;
               end else begin
@@ -927,7 +936,8 @@ module npu_complex_dynamic_a8_stream (
                 state_q <= ST_PASS2;
               end else begin
                 scale_q <= math_result;
-                q31_from_scale(math_result[30:0], multiplier_q, exponent_q);
+                multiplier_q <= math_q31_multiplier;
+                exponent_q <= math_q31_exponent;
                 state_q <= ST_PASS2;
               end
             end
