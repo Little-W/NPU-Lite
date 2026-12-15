@@ -7,6 +7,9 @@ from unittest import mock
 from pathlib import Path
 
 import numpy as np
+import importlib.util
+if importlib.util.find_spec("torch") is None:
+    raise unittest.SkipTest("PyTorch is required")
 import torch
 
 

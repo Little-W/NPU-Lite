@@ -23,7 +23,13 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from safetensors import safe_open
+try:
+    from safetensors import safe_open
+except ModuleNotFoundError:  # pragma: no cover - optional checkpoint dependency
+    def safe_open(*_args: Any, **_kwargs: Any) -> Any:
+        raise ModuleNotFoundError(
+            "safetensors is required to load .safetensors checkpoints"
+        )
 
 from compiler.traditional import integer_requant, npu_assembler
 from compiler.traditional.npu_memory_contract import attach_static_activation_table

@@ -16,6 +16,9 @@ for candidate in (ROOT / "tvm_backend", EXAMPLES):
 import lfm2_cmodel_chat as chatml
 
 
+if importlib.util.find_spec("torch") is None:
+    raise unittest.SkipTest("PyTorch is required")
+
 FRONTEND = EXAMPLES / "lfm2_reference_chat.py"
 SPEC = importlib.util.spec_from_file_location("lfm2_reference_chat", FRONTEND)
 assert SPEC is not None and SPEC.loader is not None

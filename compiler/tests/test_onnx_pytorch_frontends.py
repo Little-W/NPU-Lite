@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import struct
 import tempfile
@@ -67,6 +68,7 @@ class OnnxFrontendTests(unittest.TestCase):
         )
         onnx.save(model, str(path))
 
+    @unittest.skipUnless(importlib.util.find_spec("onnx") is not None, "onnx is required")
     def test_real_onnx_compiles_to_cmd128(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "classifier.onnx"
@@ -101,6 +103,7 @@ class OnnxFrontendTests(unittest.TestCase):
             self.assertTrue((output / "classifier_model.c").is_file())
             self.assertTrue((output / "classifier.manifest.json").is_file())
 
+    @unittest.skipUnless(importlib.util.find_spec("onnx") is not None, "onnx is required")
     def test_real_onnx_int16_compiles_to_cmodel_layout(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "classifier.onnx"

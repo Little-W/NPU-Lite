@@ -296,6 +296,14 @@ class QwenHostKernelTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("c++"), "C++ compiler required")
     def test_native_integer_host_package(self):
+        probe = subprocess.run(
+            ["c++", "-x", "c++", "-fsyntax-only", "-"],
+            input="#include <pcre2.h>\n",
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode != 0:
+            self.skipTest("pcre2.h development header is required")
         from compiler.tests.test_qwen3_deployment import write_linear_fixture
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

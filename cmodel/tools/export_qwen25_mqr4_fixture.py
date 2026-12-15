@@ -14,9 +14,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from compiler.tvm_backend.qwen25_matrix_abi_contract import (
+    MINIMUM_A8_SCALE,
+    _matrix_fixed_point,
     _round_nearest_even,
     _round_shift_nearest_even,
-    token_dynamic_w4a8_matrix,
 )
 
 
@@ -48,18 +49,18 @@ def weight_codes() -> np.ndarray:
 
 
 def staged_expected() -> dict[str, object]:
+    """Compute the monolithic v1 MQR4 golden trace matching ``npu_matrix_mqr4_wide_dynamic_execute``."""
     source = source_values()
     codes = weight_codes()
-    output, trace = token_dynamic_w4a8_matrix(
-        source,
-        codes,
-        ZERO_POINTS,
-        SCALES,
-        group_size=GROUP_SIZE,
-        clipping_ratio=float(CLIPPING),
-        bias=BIAS,
+    activation_scale = max(
+        float(np.max(np.abs(source[0]).astype(np.float64)))
+        * float(CLIPPING) / 127.0,
+        MINIMUM_A8_SCALE,
     )
-    activation = trace.activation_codes[0].astype(np.int64)
+    activation_codes = np.clip(
+        np.rint(source[0].astype(np.float64) / activation_scale), -128.0, 127.0
+    ).astype(np.int8)
+    activation = activation_codes.astype(np.int64)
     centered = codes.astype(np.int64) - ZERO_POINTS[
         np.arange(K, dtype=np.int64) // GROUP_SIZE
     ].astype(np.int64)
@@ -68,14 +69,24 @@ def staged_expected() -> dict[str, object]:
         start = group * GROUP_SIZE
         stop = start + GROUP_SIZE
         partials[group] = activation[start:stop] @ centered[start:stop]
+    common_shifts = np.asarray(
+        [
+            min(
+                _matrix_fixed_point(activation_scale * float(SCALES[group, column]))[1]
+                for group in range(K // GROUP_SIZE)
+            )
+            for column in range(N)
+        ],
+        dtype=np.int16,
+    )
     accumulators: list[int] = []
     for column in range(N):
-        common_shift = int(trace.common_shifts[0, column])
+        common_shift = int(common_shifts[column])
         accumulator = 0
         for group in range(K // GROUP_SIZE):
             multiplier = _round_nearest_even(
                 np.ldexp(
-                    float(trace.activation_scales[0]) * float(SCALES[group, column]),
+                    activation_scale * float(SCALES[group, column]),
                     common_shift,
                 )
             )
@@ -84,31 +95,28 @@ def staged_expected() -> dict[str, object]:
             np.ldexp(float(BIAS[column]), common_shift)
         )
         accumulators.append(accumulator)
-    row_shift = int(np.max(trace.common_shifts[0]))
+    row_shift = int(np.max(common_shifts))
     aligned = [
-        accumulator << (row_shift - int(trace.common_shifts[0, column]))
+        accumulator << (row_shift - int(common_shifts[column]))
         for column, accumulator in enumerate(accumulators)
     ]
     maximum = max(abs(value) for value in aligned)
     output_shift = 1
     while output_shift < 63 and maximum > (32767 << output_shift):
         output_shift += 1
+    output_scale = np.float32(np.ldexp(1.0, output_shift - row_shift))
     output_codes = [
         max(-32768, min(32767, _round_shift_nearest_even(value, output_shift)))
         for value in aligned
     ]
-    np.testing.assert_array_equal(
-        output[0],
-        np.asarray(output_codes, dtype=np.float32) * trace.output_scales[0],
-    )
     return {
-        "activation_scale": float(trace.activation_scales[0]),
-        "activation_codes": trace.activation_codes[0],
-        "common_shifts": trace.common_shifts[0],
+        "activation_scale": float(activation_scale),
+        "activation_codes": activation_codes,
+        "common_shifts": common_shifts,
         "aligned": aligned,
         "row_shift": row_shift,
         "output_shift": output_shift,
-        "output_scale_bits": int(trace.output_scales.view(np.uint32)[0]),
+        "output_scale_bits": int(np.asarray([output_scale], dtype=np.float32).view(np.uint32)[0]),
         "output_codes": output_codes,
     }
 

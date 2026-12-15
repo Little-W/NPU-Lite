@@ -21,7 +21,13 @@ import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from safetensors import safe_open
+try:
+    from safetensors import safe_open
+except ModuleNotFoundError:  # pragma: no cover - optional checkpoint dependency
+    def safe_open(*_args: Any, **_kwargs: Any) -> Any:
+        raise ModuleNotFoundError(
+            "safetensors is required to load .safetensors checkpoints"
+        )
 
 from compiler.examples.qwen3_int8.run import chat_template_token_ids
 from compiler.traditional import npu_assembler

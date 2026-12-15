@@ -62,7 +62,25 @@ class WideningMulCModelTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
-            for dtype, input_bits in (("int4", 4), ("int8", 8), ("int16", 16)):
+            with self.subTest(dtype="int4"):
+                int4_dir = base / "int4"
+                int4_dir.mkdir()
+                int4_source = int4_dir / "mul.json"
+                int4_source.write_text(
+                    json.dumps(widening_mul_model("int4")),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(
+                    compiler.npu_assembler.CompileError,
+                    "shared Matrix PE multiplication supports INT8/INT16 operands",
+                ):
+                    compiler.output_artifacts(
+                        int4_source,
+                        compiler.TargetConfig(),
+                        False,
+                    )
+
+            for dtype, input_bits in (("int8", 8), ("int16", 16)):
                 with self.subTest(dtype=dtype):
                     case_directory = base / dtype
                     case_directory.mkdir()

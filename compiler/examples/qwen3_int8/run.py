@@ -306,20 +306,23 @@ def direct_int4_l1_working_set_bytes(
 
     if not 1 <= rows <= 64 or inner <= 0 or not 1 <= columns <= 4096:
         raise QwenInt8Error("Direct INT4 dimensions are outside the hardware range")
-    packed_b = npu_model_compiler.direct_panel_b_bytes(columns, inner, "int4")
+    packed_b = npu_model_compiler.direct_panel_b_bytes(
+        columns, inner, "int4", activation_dtype="int8"
+    )
     constant_bytes = (packed_b + 8 + 63) // 64 * 64
-    natural_a_bytes = (inner + 1) // 2
+    compact_a_bytes = npu_model_compiler.direct_compact_a_bytes(
+        rows, inner, "int8", weight_dtype="int4"
+    )
+    natural_a_bytes = inner
     compact_c_bytes = (
         npu_model_compiler.direct_compact_c_bytes(columns)
-        if rows == 1
-        and npu_model_compiler.direct_compact_a_bytes(rows, inner, "int4")
-        == natural_a_bytes
+        if rows == 1 and compact_a_bytes == natural_a_bytes
         else npu_model_compiler.direct_panel_c_bytes(rows, columns)
     )
     return (
         (l1_base + 255) // 256 * 256
         + constant_bytes
-        + npu_model_compiler.direct_compact_a_bytes(rows, inner, "int4")
+        + compact_a_bytes
         + compact_c_bytes
     )
 

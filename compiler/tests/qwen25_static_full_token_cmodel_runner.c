@@ -260,6 +260,36 @@ static int relocate_external_descriptor(uint8_t *command,
     return 0;
 }
 
+static int ensure_command_capacity(
+    uint8_t **buffer,
+    size_t *capacity,
+    uint32_t needed)
+{
+    size_t next_capacity;
+    uint8_t *resized;
+
+    if ((size_t)needed <= *capacity) {
+        return 0;
+    }
+    next_capacity = *capacity == 0u ? 1024u : *capacity;
+    while (next_capacity < (size_t)needed) {
+        if (next_capacity > SIZE_MAX / 2u) {
+            return -1;
+        }
+        next_capacity *= 2u;
+    }
+    if (next_capacity > SIZE_MAX / CMD_BYTES) {
+        return -1;
+    }
+    resized = (uint8_t *)realloc(*buffer, next_capacity * CMD_BYTES);
+    if (resized == NULL) {
+        return -1;
+    }
+    *buffer = resized;
+    *capacity = next_capacity;
+    return 0;
+}
+
 static int materialize_context_commands(
     const uint8_t *source,
     uint32_t source_count,
@@ -441,6 +471,13 @@ static int materialize_context_commands(
                  * patch may be placed immediately before it for stream
                  * alignment, but applying the position delta to its low beat
                  * turns the reserved-zero control payload into BAD_DESC. */
+                if (output_count == UINT32_MAX ||
+                    ensure_command_capacity(&output, &output_capacity,
+                                            output_count + 1u) != 0) {
+                    free(output);
+                    free(old_to_new);
+                    return -1;
+                }
                 store_u64(output + (size_t)output_count * CMD_BYTES, next_low);
                 store_u64(output + (size_t)output_count * CMD_BYTES + 8u,
                           next_high);
@@ -496,6 +533,13 @@ static int materialize_context_commands(
                     return -1;
                 }
             }
+            if (output_count == UINT32_MAX ||
+                ensure_command_capacity(&output, &output_capacity,
+                                        output_count + 1u) != 0) {
+                free(output);
+                free(old_to_new);
+                return -1;
+            }
             store_u64(output + (size_t)output_count * CMD_BYTES, patched_low);
             store_u64(output + (size_t)output_count * CMD_BYTES + 8u,
                       patched_high);
@@ -505,12 +549,19 @@ static int materialize_context_commands(
             input_index += 2u;
             continue;
         }
+        if (output_count == UINT32_MAX ||
+            ensure_command_capacity(&output, &output_capacity,
+                                    output_count + 1u) != 0) {
+            free(output);
+            free(old_to_new);
+            return -1;
+        }
         memcpy(output + (size_t)output_count * CMD_BYTES, command, CMD_BYTES);
         old_to_new[input_index] = output_count;
         ++output_count;
         ++input_index;
     }
-    if (loop_active != 0u) {
+    if (loop_active != 0u || output_count == 0u) {
         free(output);
         free(old_to_new);
         return -1;

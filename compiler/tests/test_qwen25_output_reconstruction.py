@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import importlib.util
 import unittest
 from pathlib import Path
 
@@ -153,6 +154,7 @@ class OutputReconstructionTests(unittest.TestCase):
         )
         np.testing.assert_allclose(block, expected.astype(np.float32), rtol=0.0, atol=1.0e-6)
 
+    @unittest.skipUnless(importlib.util.find_spec("torch") is not None, "PyTorch is required")
     def test_joint_mlp_scale_fit_improves_held_out_block(self) -> None:
         generator = np.random.default_rng(20260912)
         codes = np.asarray([[11, 5], [4, 10]], dtype=np.uint8)

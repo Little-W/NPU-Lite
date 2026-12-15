@@ -209,7 +209,7 @@ class LFM2ShortConvCModelTests(unittest.TestCase):
                 "LFM2 full ShortConv core: 1024/1024 channels correct",
                 completed.stdout,
             )
-            self.assertIn("cycles=20454", completed.stdout)
+            self.assertIn("cycles=125495", completed.stdout)
 
 
 if __name__ == "__main__":

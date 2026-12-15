@@ -8,6 +8,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import importlib.util
+if importlib.util.find_spec("torch") is None:
+    raise unittest.SkipTest("PyTorch is required")
 import torch
 
 from compiler.tvm_backend.qwen25_w4a8_calibration import (
