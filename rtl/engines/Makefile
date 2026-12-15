@@ -1273,3 +1273,50 @@ complex-exact-requant:
 		complex/arithmetic/npu_complex_exact_requant_pipeline.sv complex/streams/npu_complex_fp32_requant_stream.sv \
 		tb/npu_quant_fault_memory_model.sv tb/tb_npu_complex_exact_requant_stream.sv
 	$(OBJ_ROOT)/exact-stream/Vtb_npu_complex_exact_requant_stream +rows=$(OBJ_ROOT)/exact-vectors/exact_rows.txt
+
+# CModel-vs-RTL 0-LSB Matrix parity (Direct W4A8 zp=0..15 & MQR2/3/4).
+VERILATOR_BUILD_JOBS ?= 1
+MATRIX_PARITY_SRCS := \
+	../npu_rtl_pkg.sv $(PKG) \
+	../control/frontend/npu_inline_desc_decode_pkg.sv \
+	../control/frontend/npu_inline_complex_desc_decode.sv \
+	../control/frontend/npu_inline_desc_decode.sv \
+	$(MATRIX_SRCS) \
+	tb/npu_pipelined_memory_model.sv
+
+.PHONY: matrix-parity-vectors matrix-direct-w4a8-parity matrix-mqr-parity matrix-cmodel-rtl-parity
+matrix-parity-vectors:
+	mkdir -p $(OBJ_ROOT)/matrix-parity
+	$(MAKE) -C $(PROJECT_ROOT)/cmodel build/libnpu_cmodel.a
+	$(CC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
+		-I$(PROJECT_ROOT)/cmodel/include \
+		$(PROJECT_ROOT)/cmodel/tools/gen_cmodel_rtl_matrix_parity.c \
+		$(PROJECT_ROOT)/cmodel/build/libnpu_cmodel.a -lm \
+		-o $(OBJ_ROOT)/matrix-parity/gen_cmodel_rtl_matrix_parity
+	$(OBJ_ROOT)/matrix-parity/gen_cmodel_rtl_matrix_parity $(OBJ_ROOT)/matrix-parity/direct_w4a8_vectors.txt $(OBJ_ROOT)/matrix-parity/mqr_vectors.txt
+
+matrix-direct-w4a8-parity: matrix-parity-vectors
+	mkdir -p $(OBJ_ROOT)/matrix-direct-w4a8-parity
+	$(VERILATOR) $(VFLAGS) --assert -j $(VERILATOR_BUILD_JOBS) \
+		--top-module tb_npu_cmodel_rtl_direct_w4a8_parity \
+		-GPHYSICAL_PE_COUNT=$(MATRIX_PHYSICAL_PE_COUNT) \
+		--Mdir $(OBJ_ROOT)/matrix-direct-w4a8-parity \
+		$(MATRIX_PARITY_SRCS) tb/tb_npu_cmodel_rtl_direct_w4a8_parity.sv
+	$(OBJ_ROOT)/matrix-direct-w4a8-parity/Vtb_npu_cmodel_rtl_direct_w4a8_parity \
+		+vectors=$(OBJ_ROOT)/matrix-parity/direct_w4a8_vectors.txt
+	$(OBJ_ROOT)/matrix-direct-w4a8-parity/Vtb_npu_cmodel_rtl_direct_w4a8_parity \
+		+vectors=$(OBJ_ROOT)/matrix-parity/direct_w4a8_vectors.txt +l1_stalls
+
+matrix-mqr-parity: matrix-parity-vectors
+	mkdir -p $(OBJ_ROOT)/matrix-mqr-parity
+	$(VERILATOR) $(VFLAGS) --assert -j $(VERILATOR_BUILD_JOBS) \
+		--top-module tb_npu_cmodel_rtl_mqr_parity \
+		-GPHYSICAL_PE_COUNT=$(MATRIX_PHYSICAL_PE_COUNT) \
+		--Mdir $(OBJ_ROOT)/matrix-mqr-parity \
+		$(MATRIX_PARITY_SRCS) tb/tb_npu_cmodel_rtl_mqr_parity.sv
+	$(OBJ_ROOT)/matrix-mqr-parity/Vtb_npu_cmodel_rtl_mqr_parity \
+		+vectors=$(OBJ_ROOT)/matrix-parity/mqr_vectors.txt
+	$(OBJ_ROOT)/matrix-mqr-parity/Vtb_npu_cmodel_rtl_mqr_parity \
+		+vectors=$(OBJ_ROOT)/matrix-parity/mqr_vectors.txt +l1_stalls
+
+matrix-cmodel-rtl-parity: matrix-direct-w4a8-parity matrix-mqr-parity

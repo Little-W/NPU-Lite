@@ -78,7 +78,7 @@ module npu_matrix_group_requant_address (
     rsp_comb.accum_meta_req_data = accum_meta_req_is_shift
       ? (req_i.accum_meta_req == 0 ? req_i.shift_data0 : req_i.shift_data1)
       : accum_meta_req_index == 0
-        ? {26'd0, req_i.tile_columns, 12'd0, req_i.tile_base}
+        ? {27'd0, req_i.tile_columns, 11'd0, req_i.tile_base}
         : accum_meta_req_index == 1 ? {56'd0, req_i.tile_shift}
         : accum_meta_req_index == 2 ? req_i.tile_max
         : accum_meta_req_index == 3 ? 64'd0

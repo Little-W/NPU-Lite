@@ -900,6 +900,7 @@ module npu_matrix_direct_array_controller #(
         npu_matrix_direct_array_pkg::ST_QUANT_STORE: begin
           if (awq_group_intermediate) begin
             if (quant_chunk_q == quant_chunk_count_minus1) begin
+              progress_q <= progress_q + {54'd0, {5'd0, logical_m_q} * {5'd0, logical_n_q}};
               awq_group_index_q <= awq_group_index_q + 1'b1;
               awq_group_has_next_q <=
                   {1'b0,awq_group_index_q} + 7'd2 < {1'b0,awq_group_count_q};
@@ -957,7 +958,7 @@ module npu_matrix_direct_array_controller #(
                  {15'd0, quant_chunk_q, 3'd0})};
               state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else if (quant_chunk_q == quant_chunk_count_minus1) begin
-              progress_q <= logical_m_q * logical_n_q;
+              progress_q <= progress_q + {54'd0, {5'd0, logical_m_q} * {5'd0, logical_n_q}};
               state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else begin
               quant_chunk_q <= quant_chunk_q + 1'b1;

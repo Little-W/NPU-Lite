@@ -358,17 +358,32 @@ module npu_matrix_group_requant_controller #(
   assign output_scale_addr = output_scale_addr_base;
   assign state_addr = state_addr_base;
   assign summary_addr = summary_addr_base;
+  // PROF_ENTRY 与 ACC_PIPE 预取命中后都会进入 CACHE_SUM；后者推进到下一组，需在跳入前读取 group_q+1。
+  wire activation_sum_cache_read_from_prof =
+      (control_q.state_q == PROF_ENTRY) && profile_rsp_fire &&
+      (control_q.profile_rsp_q + 5'd1 >= control_q.profile_beat_count_q) &&
+      !(DIRECT_RESULT_BYPASS && direct_activation_sum_capable_i) &&
+      control_q.activation_sum_cache_hit_q && !control_q.profile_error_q &&
+      (l1_rsp_status_i == 3'd0) && !profile_entry_invalid;
+  wire activation_sum_cache_read_from_pipe =
+      (control_q.state_q == ACC_PIPE) && acc_done &&
+      !(acc_error || control_q.profile_error_q ||
+        (profile_rsp_fire && ((l1_rsp_status_i != 3'd0) || profile_entry_invalid))) &&
+      (control_q.group_q + 6'd1 < control_q.group_count_q) &&
+      control_q.profile_prefetch_q &&
+      (control_q.profile_complete_q ||
+       (profile_rsp_fire &&
+        (control_q.profile_rsp_q + 5'd1 >= control_q.profile_beat_count_q))) &&
+      !(DIRECT_RESULT_BYPASS && direct_activation_sum_capable_i) &&
+      control_q.activation_sum_cache_hit_q;
   npu_sync_sdp_ram #(.WIDTH(32), .DEPTH(64)) u_activation_sum_cache (
     .clk_i(clk_i),
     .write_valid_i((direct_activation_sum_valid_i && direct_done_valid_i && direct_done_ready_o) ||
       (activation_rsp_fire && control_q.activation_rsp_q==15 && l1_rsp_status_i==0 && !control_q.activation_error_q)),
     .write_addr_i(direct_activation_sum_valid_i ? direct_descriptor_group : control_q.group_q),
     .write_data_i(direct_activation_sum_valid_i ? direct_activation_sum_i : control_q.activation_sum_q+activation_beat_sum),
-    .read_valid_i(control_q.state_q == PROF_ENTRY && profile_rsp_fire &&
-                  control_q.profile_rsp_q+5'd1 >= control_q.profile_beat_count_q &&
-                  control_q.activation_sum_cache_hit_q && !control_q.profile_error_q &&
-                  l1_rsp_status_i == 0 && !profile_entry_invalid),
-    .read_addr_i(control_q.group_q),
+    .read_valid_i(activation_sum_cache_read_from_prof || activation_sum_cache_read_from_pipe),
+    .read_addr_i(activation_sum_cache_read_from_pipe ? (control_q.group_q + 6'd1) : control_q.group_q),
     .read_data_o(activation_sum_cache_rdata)
   );
   /* verilator lint_on PINCONNECTEMPTY */

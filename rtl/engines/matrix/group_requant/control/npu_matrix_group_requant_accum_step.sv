@@ -70,10 +70,14 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
             rsp_comb.status_q = NPU_STATUS_BAD_DESC;
             rsp_comb.state_q = DONE;
           end else begin
+            // activation_sum_cache 仅缓存单行 64 组和；多行批处理（desc_rows>1）时禁止跨行复用。
             rsp_comb.activation_sum_cache_hit_q =
               !req_i.desc_first && req_i.activation_sum_cache_valid_q &&
+              (req_i.batch_row_q == 2'd0) && req_i.batch_row_last &&
               req_i.activation_sum_cache_k_q == {19'd0,req_i.desc_k};
-            if (req_i.desc_first || req_i.activation_sum_cache_k_q != {19'd0,req_i.desc_k}) begin
+            if (req_i.desc_first ||
+                !(req_i.batch_row_q == 2'd0 && req_i.batch_row_last) ||
+                req_i.activation_sum_cache_k_q != {19'd0,req_i.desc_k}) begin
               rsp_comb.activation_sum_cache_valid_q = 1'b0;
               rsp_comb.activation_sum_cache_k_q = {19'd0,req_i.desc_k};
             end
@@ -293,7 +297,8 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
               end else rsp_comb.state_q = DONE;
             end else begin
               if (req_i.group_q+1'b1 >= req_i.group_count_q) begin
-                if (!req_i.activation_sum_cache_hit_q)
+                if (!req_i.activation_sum_cache_hit_q &&
+                    (req_i.batch_row_q == 2'd0) && req_i.batch_row_last)
                   rsp_comb.activation_sum_cache_valid_q = 1'b1;
                 rsp_comb.column_q = 0;
                 rsp_comb.tile_max_q = 0;
