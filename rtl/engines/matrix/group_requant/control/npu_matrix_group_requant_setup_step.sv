@@ -72,7 +72,16 @@ module npu_matrix_group_requant_setup_step (
           rsp_comb.profile_tile_cols_q = req_i.desc_tile_cols[4:0];
           rsp_comb.profile_addr_q = req_i.profile_addr;
           rsp_comb.batch_row_q = 0;
-          rsp_comb.state_q = VALIDATE;
+          // 将 VALIDATE 合并进 CHECK；profile 字节数推迟到 STATE0 首拍使用寄存后的参数计算，避免额外关键路径。
+          if (!req_i.desc_valid_q) begin
+            rsp_comb.status_q = NPU_STATUS_BAD_DESC;
+            rsp_comb.state_q = DONE;
+          end else begin
+            rsp_comb.state_req_q = 0;
+            rsp_comb.state_rsp_q = 0;
+            rsp_comb.state_error_q = 1'b0;
+            rsp_comb.state_q = STATE0;
+          end
         end
         VALIDATE: begin
           /* Profile length is checked several dozen cycles after descriptor
@@ -108,6 +117,14 @@ module npu_matrix_group_requant_setup_step (
           end
         end
         STATE0: begin
+          // STATE0 期间利用寄存后的 group_count_q/profile_tile_cols_q 计算所需 profile 字节数，供 PROF_HEAD 校验。
+          if (req_i.state_rsp_q == 3'd0) begin
+            rsp_comb.required_profile_bytes_compact_q = 14'd64 +
+              (({8'd0,req_i.group_count_q}*
+                {9'd0,((req_i.profile_tile_cols_q+5'd1)>>1)})<<3);
+            rsp_comb.required_profile_bytes_legacy_q =
+              14'd64 + {req_i.profile_entry_count_q,3'b000};
+          end
           if (req_i.state_req_fire)
             rsp_comb.state_req_q = req_i.state_req_q+1'b1;
           if (req_i.state_rsp_fire) begin

@@ -213,7 +213,21 @@ module npu_matrix_group_requant_final_step (
                 req_i.accum_meta_req_q + {3'd0, req_i.fin_store_req_fire})
               rsp_comb.state_q = DONE;
           end else if (req_i.accum_meta_rsp_q + 4'd1 >= req_i.fin_store_total_beats) begin
-            rsp_comb.state_q = FIN_FINISH;
+            // 末拍写响应到达即完成 tile 校验与 batch 行推进，省去 1 拍 FIN_FINISH 气泡。
+            if (req_i.desc_last != (req_i.tile_index + 32'd1 == {17'd0, req_i.desc_total_tiles})) begin
+              rsp_comb.status_q = NPU_STATUS_BAD_DESC;
+              rsp_comb.state_q = DONE;
+            end else begin
+              rsp_comb.progress_q = req_i.progress_q + {59'd0, req_i.desc_tile_cols};
+              if (!req_i.batch_row_last) begin
+                rsp_comb.batch_row_q = req_i.batch_row_q + 2'd1;
+                rsp_comb.activation_sum_cache_valid_q = 1'b0;
+                rsp_comb.state_req_q = 3'd0;
+                rsp_comb.state_rsp_q = 3'd0;
+                rsp_comb.state_error_q = 1'b0;
+                rsp_comb.state_q = STATE0;
+              end else rsp_comb.state_q = DONE;
+            end
           end
         end
       end

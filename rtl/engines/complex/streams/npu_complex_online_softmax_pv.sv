@@ -122,7 +122,10 @@ module npu_complex_online_softmax_pv #(
   logic [7:0] value_index_q;
   logic math_inflight_q;
   logic [1:0] value_stage_q;
-  wire response_fire = l1_rsp_valid_i && l1_rsp_ready_o;
+  wire scalar_l1_rsp_ready = (state_q == ST_READ_RSP) ||
+                             (wr_in_write_phase && wr_addr_m_valid) ||
+                             (value_prefetch_q && value_stage_q == VALUE_RSP);
+  wire response_fire = l1_rsp_valid_i && !value_stream_owner && scalar_l1_rsp_ready;
   wire value_response_event = !ENABLE_VALUE_STREAM && value_prefetch_q &&
       value_stage_q == VALUE_RSP && response_fire;
   wire value_commit_event = !ENABLE_VALUE_STREAM && value_prefetch_q && value_stage_q == VALUE_COMMIT;
@@ -190,6 +193,7 @@ module npu_complex_online_softmax_pv #(
   logic [4:0] vector_issue_count_q;
   // 已接受但尚未返回的四通道事务；状态前进后仍必须接收写回。
   logic [4:0] vector_pending_q;
+  logic       vector_pending_nonzero_q;
   logic next_value_prepared_q;
   logic [GROUPS-1:0] numerator_pending_q;
   logic vector_operands_valid_q;
@@ -207,7 +211,7 @@ module npu_complex_online_softmax_pv #(
   wire vector_launch=state_q==ST_VALUE_WAIT &&
       value_stage_q==VALUE_DONE &&
       (!sum_active || sum_ready) &&
-      (PIPELINE_SCORE_ROWS || vector_pending_q==0);
+      (PIPELINE_SCORE_ROWS || !vector_pending_nonzero_q);
   // 完整V行和sum就绪后预读下一行；旧分子未退休时由RAW旁路阻止实际发射。
   // 使用已有的行完成寄存状态，不把L1响应ready/转换提交的组合逻辑
   // 串入下一行分子BRAM地址。最多多等一个边界拍，行内FMA仍可逐拍发射。
@@ -223,7 +227,7 @@ module npu_complex_online_softmax_pv #(
     .weight_o(sum_weight),.req_valid_o(sum_req),.req_ready_i(math_req_ready_i),
     .req_sum_o(sum_operand),.req_weight_o(sum_rhs),.rsp_valid_i(math_rsp_valid_i),
     .rsp_ready_o(sum_rsp_ready),.rsp_sum_i(math_result_i),.sum_valid_o(sum_update),.sum_o(sum_result));
-  logic score_cache_valid_q, cache_response_q;
+  logic score_cache_valid_q;
   logic [63:0] score_cache_word_q;
   logic [7:0] score_cache_base_q;
   logic num_cache_valid_q;
@@ -233,18 +237,22 @@ module npu_complex_online_softmax_pv #(
   // element. Keeping its physical address registered removes two base/offset
   // adders from cache-hit -> request-valid -> L1 queue feedback.
   logic [20:0] num_read_addr_q;
-  logic [31:0] cache_response_value_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
-  logic [63:0] progress_q;
+  logic [15:0] progress_q;
   logic [31:0] write_value_q;
+  logic [31:0] write_value_hi_q;
+  logic        write_wide_q;
   logic [20:0] write_addr_q;
-  // 写回流水在途地址队列与首错锁存：支持 WR_MAX/WR_SUM/WR_MAGIC/WR_NUM 连续发射与精确故障地址记录。
+  // 写回流水在途地址队列与首错锁存：支持 64-bit 合并写回与精确故障地址/进度记录。
   logic        wr_fault_q;
   wire         wr_addr_s_ready;
   wire         wr_addr_m_valid;
-  wire [20:0]  wr_addr_m_data;
+  wire [21:0]  wr_addr_m_entry;
+  wire         wr_addr_m_wide = wr_addr_m_entry[21];
+  wire [20:0]  wr_addr_m_data = wr_addr_m_entry[20:0];
   wire         wr_addr_empty_after;
+  wire         dst_wide_aligned = !dst_base_q[2];
 
   logic [3:0] math_operation;
   logic [31:0] math_operand0, math_operand1;
@@ -261,7 +269,7 @@ module npu_complex_online_softmax_pv #(
       vector_issue_count_q < 5'(GROUPS) && vector_operands_valid_q;
   wire vec_fma_issue = vec_operands_eligible && numerator_operand_ready;
   wire vec_issue_fire = vec_fma_issue && vec_fma_all_ready;
-  wire vec_retire_fire = vec_fma_all_valid && vector_pending_q!=0;
+  wire vec_retire_fire = vec_fma_all_valid && vector_pending_nonzero_q;
   wire next_row_advance=vec_issue_fire && vector_issue_count_q==GROUPS-1 && next_row_eligible;
   wire [LANES-1:0][31:0] numerator_retire_data;
   for(genvar n=0;n<LANES;n++)assign numerator_retire_data[n]=vec_fma_m_result[n][31:0];
@@ -348,15 +356,17 @@ module npu_complex_online_softmax_pv #(
        read_kind_q == RD_SUM ? dst_base_q + 20'd12 : dst_base_q);
   wire [31:0] cached_num_value = read_addr[2]
       ? num_cache_word_q[63:32] : num_cache_word_q[31:0];
-  wire read_response_event = (state_q == ST_READ_RSP &&
-      (cache_response_q || response_fire)) || value_response_event;
   wire num_cache_hit = num_cache_valid_q && num_read_kind &&
       num_cache_beat_q == read_addr[20:3];
   wire request_cache_hit = !weight_read && (score_cache_hit || num_cache_hit);
+  // 命中 64-bit 行缓存时在 ST_READ_REQ 当拍直接退休，省去 ST_READ_RSP 往返气泡。
+  wire cache_hit_retire = (state_q == ST_READ_REQ) && request_cache_hit;
+  wire read_response_event = (state_q == ST_READ_RSP && response_fire) ||
+      cache_hit_retire || value_response_event;
   wire [31:0] response_raw_value = response_byte_offset_q[2] ? l1_rsp_rdata_i[63:32] :
                                                          l1_rsp_rdata_i[31:0];
-  wire [31:0] response_value = cache_response_q
-      ? cache_response_value_q : int16_mode_q &&
+  wire [31:0] response_value = cache_hit_retire
+      ? (score_cache_hit ? cached_score_value : cached_num_value) : int16_mode_q &&
       (read_kind_q == RD_SCORE || read_kind_q == RD_LANE_SCORE ||
        read_kind_q == RD_SUM_SCORE || read_kind_q == RD_VALUE)
       ? npu_complex_scaled_i16_pkg::scaled_i16_to_fp32(
@@ -364,7 +374,7 @@ module npu_complex_online_softmax_pv #(
           read_kind_q == RD_VALUE ? value_exponent_q :
             {{2{score_exponent_q[3]}}, score_exponent_q})
       : response_raw_value;
-  wire signed [15:0] response_score_i16 = cache_response_q
+  wire signed [15:0] response_score_i16 = cache_hit_retire
       ? response_int16(score_cache_word_q, cache_score_byte_offset)
       : response_int16(l1_rsp_rdata_i, response_byte_offset_q);
   wire [31:0] chunk_max_value = int16_mode_q
@@ -375,7 +385,7 @@ module npu_complex_online_softmax_pv #(
   if(ENABLE_WEIGHT_STREAM) begin:g_weight_buffer
     npu_sync_sdp_ram #(.WIDTH(32),.DEPTH(128),.BLOCK_RAM(1'b1)) u_score (
       .clk_i,.write_valid_i(read_response_event && read_kind_q==RD_SCORE &&
-          (cache_response_q || l1_rsp_status_i==0)),
+          (cache_hit_retire || l1_rsp_status_i==0)),
       .write_addr_i(index_q[6:0]),.write_data_i(response_value),
       .read_valid_i(state_q==ST_WEIGHT_PRIME ||
           (weight_issue && weight_issue_q+1'b1<valid_length_q)),
@@ -411,11 +421,13 @@ module npu_complex_online_softmax_pv #(
       for(integer bank=0;bank<LANES;bank++)pv_bank_read_addr[bank]=vector_base_q[5:BANK_BITS]+4'd1;
     end
 
-    if(row_handoff)begin
+    if(row_handoff || vector_launch)begin
       pv_bank_read_valid=1;
       pv_bank_read_addr='0;
     end
+  end
 
+  always_comb begin
     lane_num_bank_write_valid = '0;
     lane_num_bank_write_addr = '0;
     lane_num_bank_write_data = '0;
@@ -424,26 +436,31 @@ module npu_complex_online_softmax_pv #(
     lane_num_read_index = 6'd0;
 
     // V 与分子各自的 bank 同步预取，为融合乘加同时提供输入。
-    if (!old_rescale_q && (state_q == ST_VEC_MUL_PRIME || state_q == ST_VEC_MUL_ISSUE)) begin
+    if (!old_rescale_q && (state_q == ST_VEC_MUL_PRIME || state_q == ST_VEC_MUL_ISSUE || vector_launch)) begin
       lane_num_bank_read_valid = pv_bank_read_valid;
       lane_num_read_index = {pv_bank_read_addr[0],{BANK_BITS{1'b0}}};
     end else if (state_q == ST_NUM_OUT_PRIME) begin
       lane_num_bank_read_valid = 1'b1;
       lane_num_read_index = 6'd0;
     end else if (state_q == ST_NUM_OUT_START) begin
-      // 模式 2 首拍输出 lane0 时提前预读 lane1，保证进入写回流水后连续每拍发射。
+      // 模式 2 首拍输出 lane0(或 lane0..1) 时提前预读下一拍槽位，保证写回流水每拍连续发射。
       lane_num_bank_read_valid = 1'b1;
-      lane_num_read_index = 6'd1;
+      lane_num_read_index = dst_wide_aligned ? 6'd2 : 6'd1;
     end else if (state_q == ST_WRITE_REQ && request_fire) begin
-      if (write_kind_q == WR_SUM) begin
+      if ((write_kind_q == WR_MAX && write_wide_q) || write_kind_q == WR_SUM) begin
         lane_num_bank_read_valid = 1'b1;
         lane_num_read_index = 6'd0;
       end else if (write_kind_q == WR_MAGIC) begin
         lane_num_bank_read_valid = 1'b1;
-        lane_num_read_index = 6'd1;
-      end else if (write_kind_q == WR_NUM && lane_q < 6'd62) begin
-        lane_num_bank_read_valid = 1'b1;
-        lane_num_read_index = lane_q + 6'd2;
+        lane_num_read_index = dst_wide_aligned ? 6'd2 : 6'd1;
+      end else if (write_kind_q == WR_NUM) begin
+        if (write_wide_q && lane_q < 6'd60) begin
+          lane_num_bank_read_valid = 1'b1;
+          lane_num_read_index = lane_q + 6'd4;
+        end else if (!write_wide_q && lane_q < 6'd62) begin
+          lane_num_bank_read_valid = 1'b1;
+          lane_num_read_index = lane_q + 6'd2;
+        end
       end
     end
 
@@ -475,7 +492,7 @@ module npu_complex_online_softmax_pv #(
     .legacy_data_i(l1_rsp_rdata_i),.legacy_intake_i(read_response_event && read_kind_q==RD_VALUE && l1_rsp_status_i==0),
     .legacy_offset_i(value_byte_offset),.legacy_lane_i(lane_q),
     .overwrite_guard_i(early_value_q && state_q==ST_VEC_MUL_ISSUE),
-    // index在旧行最后一组发射时前进；等待新行期间不能沿用旧行的16项覆盖信用。
+    // index在旧行最后一组发射时前进，因此覆盖保护以当前行已从BRAM读出的V组数为准（纯寄存路径）。
     .consumed_quads_i(state_q==ST_VEC_MUL_PRIME || state_q==ST_VEC_MUL_ISSUE ?
         (CONTINUOUS_SCORE_ROWS ? value_read_quads_q : vector_issue_count_q) : 5'd0),
     .scalar_write_valid_i(read_response_event && (read_kind_q==RD_NUM || read_kind_q==RD_FINAL_NUM)),
@@ -500,7 +517,7 @@ module npu_complex_online_softmax_pv #(
   assign done_valid_o = state_q == ST_DONE;
   assign done_status_o = status_q;
   assign done_fault_addr_o = fault_addr_q;
-  assign done_progress_o = progress_q;
+  assign done_progress_o = {48'd0, progress_q};
   assign wide_req_valid_o=LANES==8 && value_stream_owner && value_stream_req_valid;
   assign wide_req_addr_o=value_stream_addr;
   assign wide_rsp_ready_o=LANES==8 && value_stream_owner && value_stream_rsp_ready;
@@ -510,7 +527,7 @@ module npu_complex_online_softmax_pv #(
   wire wr_rsp_fire = response_fire && !value_stream_owner && wr_in_write_phase && wr_addr_m_valid;
 
   npu_sync_fifo #(
-    .WIDTH(21),
+    .WIDTH(22),
     .DEPTH(8),
     .REGISTER_STORAGE(1'b1)
   ) u_wr_addr_fifo (
@@ -519,10 +536,10 @@ module npu_complex_online_softmax_pv #(
     .clear_i(task_start),
     .s_valid_i(wr_issue_fire),
     .s_ready_o(wr_addr_s_ready),
-    .s_data_i({write_addr_q[20:3], 3'b000}),
+    .s_data_i({write_wide_q, write_addr_q[20:3], 3'b000}),
     .m_valid_o(wr_addr_m_valid),
     .m_ready_i(wr_rsp_fire),
-    .m_data_o(wr_addr_m_data),
+    .m_data_o(wr_addr_m_entry),
     .empty_after_o(wr_addr_empty_after)
   );
 
@@ -534,14 +551,13 @@ module npu_complex_online_softmax_pv #(
   assign l1_req_addr_o = value_stream_owner ? value_stream_addr :
                          state_q == ST_WRITE_REQ ? {write_addr_q[20:3], 3'b000} :
                          {read_addr[20:3], 3'b000};
-  assign l1_req_wdata_o = write_addr_q[2] ? {write_value_q, 32'd0} :
-                                                   {32'd0, write_value_q};
+  assign l1_req_wdata_o = write_wide_q ? {write_value_hi_q, write_value_q} :
+                          (write_addr_q[2] ? {write_value_q, 32'd0} :
+                                             {32'd0, write_value_q});
   assign l1_req_wstrb_o = wr_can_issue
-      ? (write_addr_q[2] ? 8'hf0 : 8'h0f) : 8'd0;
+      ? (write_wide_q ? 8'hff : (write_addr_q[2] ? 8'hf0 : 8'h0f)) : 8'd0;
   assign l1_rsp_ready_o = value_stream_owner ? (LANES==8 ? 1'b0 : value_stream_rsp_ready) :
-                         (state_q == ST_READ_RSP && !cache_response_q) ||
-                          (wr_in_write_phase && wr_addr_m_valid) ||
-                          (value_prefetch_q && value_stage_q == VALUE_RSP);
+                          scalar_l1_rsp_ready;
   assign write_intent_o = wr_can_issue;
   assign write_intent_addr_o = write_addr_q;
 
@@ -633,12 +649,11 @@ module npu_complex_online_softmax_pv #(
       old_rescale_q <= 1'b0; final_scale_q <= 1'b0; recip_q <= 0;
       math_result_q <= 0; magic_response_q <= 0;
       magic_check_pending_q <= 1'b0;
-      write_value_q <= 0; write_addr_q <= 0; wr_fault_q <= 1'b0;
+      write_value_q <= 0; write_value_hi_q <= 0; write_wide_q <= 1'b0;
+      write_addr_q <= 0; wr_fault_q <= 1'b0;
       score_cache_valid_q <= 1'b0;
-      cache_response_q <= 1'b0;
       score_cache_word_q <= 64'd0;
       score_cache_base_q <= 8'd0;
-      cache_response_value_q <= 32'd0;
       num_cache_valid_q <= 1'b0; num_cache_word_q <= 64'd0;
       num_cache_beat_q <= 18'd0;
       response_byte_offset_q <= 3'd0;
@@ -647,7 +662,7 @@ module npu_complex_online_softmax_pv #(
       lane_num_bank_valid_q <= '0;
       lane_num_output_index_q <= 2'd0;
       vector_issue_count_q <= 0;
-      vector_pending_q<=0;next_value_prepared_q<=0;
+      vector_pending_q<=0;vector_pending_nonzero_q<=1'b0;next_value_prepared_q<=0;
       numerator_pending_q<=0;vector_operands_valid_q<=0;
       value_read_quads_q<=0;row_prepare_q<=0;
       vector_base_q <= 0;
@@ -672,14 +687,14 @@ module npu_complex_online_softmax_pv #(
         score_cache_valid_q <= 1'b0;
         num_cache_valid_q <= 1'b0;
         num_read_addr_q <= dst_base_i + 20'd16;
-        cache_response_q <= 1'b0;
+        write_wide_q <= 1'b0;
         index_q <= 0; lane_q <= 0; chunk_max_q <= 32'hff80_0000;
         chunk_max_i16_q <= -16'sd32768;
         score_max_valid_q <= 1'b0;
         magic_check_pending_q <= 1'b0;
         vector_base_q <= 0;
         vector_issue_count_q <= 0;
-        vector_pending_q<=0;next_value_prepared_q<=0;
+        vector_pending_q<=0;vector_pending_nonzero_q<=1'b0;next_value_prepared_q<=0;
       numerator_pending_q<=0;vector_operands_valid_q<=0;
       value_read_quads_q<=0;row_prepare_q<=0;
         running_max_q <= 32'hff80_0000; running_sum_q <= 0; old_scale_q <= 0;
@@ -704,11 +719,11 @@ module npu_complex_online_softmax_pv #(
         if(vec_issue_fire)vector_operands_valid_q<=pv_bank_read_valid && (vector_issue_count_q<GROUPS-1 || row_handoff);
         else if(pv_bank_read_valid)vector_operands_valid_q<=1;
         case({vec_issue_fire,vec_retire_fire})
-          2'b10:vector_pending_q<=vector_pending_q+1'b1;
-          2'b01:vector_pending_q<=vector_pending_q-1'b1;
+          2'b10: begin vector_pending_q<=vector_pending_q+1'b1; vector_pending_nonzero_q<=1'b1; end
+          2'b01: begin vector_pending_q<=vector_pending_q-1'b1; vector_pending_nonzero_q<=(vector_pending_q!=5'd1); end
           default:begin end
         endcase
-        if(state_q == ST_MATH_DRAIN && !math_inflight_q && vector_pending_q==0)
+        if(state_q == ST_MATH_DRAIN && !math_inflight_q && !vector_pending_nonzero_q)
           state_q <= ST_DONE;
         // Register each returned score before updating the running maximum.
         // READ_REQ provides the cycle needed to commit this candidate while
@@ -725,7 +740,7 @@ module npu_complex_online_softmax_pv #(
           end
         end
         if (read_response_event && read_kind_q == RD_SCORE &&
-            (cache_response_q ||
+            (cache_hit_retire ||
              (response_fire && l1_rsp_status_i == 0))) begin
           score_max_valid_q <= 1'b1;
           score_max_i16_q <= int16_mode_q;
@@ -739,12 +754,7 @@ module npu_complex_online_softmax_pv #(
                 lane_num_valid_q[{lane_num_read_index[5:BANK_BITS], BANK_BITS'(init_lane)}];
         end
         if (state_q == ST_DONE && done_ready_i) state_q <= ST_IDLE;
-        if (state_q == ST_READ_REQ && request_cache_hit) begin
-          cache_response_q <= 1'b1;
-          cache_response_value_q <= score_cache_hit
-              ? cached_score_value : cached_num_value;
-          state_q <= ST_READ_RSP;
-        end else if (state_q == ST_READ_REQ && request_fire) begin
+        if (state_q == ST_READ_REQ && request_fire) begin
           response_byte_offset_q <= read_addr[2:0];
           state_q <= ST_READ_RSP;
         end
@@ -764,23 +774,45 @@ module npu_complex_online_softmax_pv #(
           end else if (wr_issue_fire) begin
             case (write_kind_q)
               WR_MAX: begin
-                write_kind_q <= WR_SUM;
-                write_addr_q <= dst_base_q + 20'd12;
-                write_value_q <= running_sum_q;
+                if (write_wide_q) begin
+                  write_kind_q <= WR_MAGIC;
+                  write_addr_q <= dst_base_q;
+                  write_value_q <= STATE_MAGIC;
+                  write_wide_q <= 1'b0;
+                end else begin
+                  write_kind_q <= WR_SUM;
+                  write_addr_q <= dst_base_q + 20'd12;
+                  write_value_q <= running_sum_q;
+                  write_wide_q <= 1'b0;
+                end
               end
               WR_SUM: begin
                 write_kind_q <= WR_MAGIC;
                 write_addr_q <= dst_base_q;
                 write_value_q <= STATE_MAGIC;
+                write_wide_q <= 1'b0;
               end
               WR_MAGIC: begin
                 write_kind_q <= WR_NUM;
                 lane_q <= 6'd0;
                 write_addr_q <= dst_base_q + 20'd16;
                 write_value_q <= lane_num_bank_valid_q[0] ? lane_num_bank_rdata[0] : 32'd0;
+                write_value_hi_q <= lane_num_bank_valid_q[1] ? lane_num_bank_rdata[1] : 32'd0;
+                write_wide_q <= dst_wide_aligned;
               end
               WR_NUM: begin
-                if (lane_q == 6'd63) begin
+                if (write_wide_q) begin
+                  if (lane_q == 6'd62) begin
+                    state_q <= ST_WRITE_RSP;
+                  end else begin
+                    lane_q <= lane_q + 6'd2;
+                    write_addr_q <= dst_base_q + 20'd16 + {12'd0, lane_q + 6'd2, 2'b00};
+                    write_value_q <= lane_num_bank_valid_q[{lane_num_output_index_q[BANK_BITS-1:1], 1'b0}]
+                        ? lane_num_bank_rdata[{lane_num_output_index_q[BANK_BITS-1:1], 1'b0}] : 32'd0;
+                    write_value_hi_q <= lane_num_bank_valid_q[{lane_num_output_index_q[BANK_BITS-1:1], 1'b1}]
+                        ? lane_num_bank_rdata[{lane_num_output_index_q[BANK_BITS-1:1], 1'b1}] : 32'd0;
+                  end
+                end else if (lane_q == 6'd63) begin
                   state_q <= ST_WRITE_RSP;
                 end else begin
                   lane_q <= lane_q + 1'b1;
@@ -802,7 +834,7 @@ module npu_complex_online_softmax_pv #(
               fault_addr_q <= {27'd0, wr_addr_m_data};
             end
           end else if (!wr_fault_q && write_kind_q == WR_FINAL_NUM) begin
-            progress_q <= progress_q + 1'b1;
+            progress_q <= progress_q + 16'd1;
           end
         end
         if (state_q == ST_WRITE_RSP) begin
@@ -823,8 +855,8 @@ module npu_complex_online_softmax_pv #(
               status_q <= NPU_STATUS_SUCCESS;
               // 与 CModel 对齐：FINAL 上报 64 通道进度，INIT_UPDATE/UPDATE 上报 valid_length * (64 + 2)。
               progress_q <= (mode_q == 2'd2)
-                  ? 64'd64
-                  : ({50'd0, valid_length_q, 6'd0} + {55'd0, valid_length_q, 1'b0});
+                  ? 16'd64
+                  : ({2'd0, valid_length_q, 6'd0} + {7'd0, valid_length_q, 1'b0});
             end
             state_q <= ST_DONE;
           end
@@ -851,9 +883,7 @@ module npu_complex_online_softmax_pv #(
                       l1_rsp_status_i == 3'd3 ? NPU_STATUS_BUS_SLVERR : NPU_STATUS_ADDR_FAULT;
           fault_addr_q <= {27'd0, l1_req_addr_o}; state_q <= ST_DONE;
         end else if (read_response_event) begin
-          if (cache_response_q) begin
-            cache_response_q <= 1'b0;
-          end else if (response_fire) begin
+          if (!cache_hit_retire && response_fire) begin
             if (score_read_kind) begin
               score_cache_word_q <= l1_rsp_rdata_i;
               score_cache_base_q <= int16_mode_q
@@ -1017,8 +1047,9 @@ module npu_complex_online_softmax_pv #(
           value_prefetch_q <= 1'b0;early_value_q<=0;
           vector_base_q <= 6'd0;
           vector_issue_count_q <= 5'd0;
-          value_read_quads_q<=0;
-          state_q <= ST_VEC_MUL_PRIME;
+          value_read_quads_q<=5'd1;
+          row_prepare_q<=1'b1;
+          state_q <= ST_VEC_MUL_ISSUE;
         end
 
         if (state_q == ST_VALUE_COMMIT) begin
@@ -1048,6 +1079,8 @@ module npu_complex_online_softmax_pv #(
           write_kind_q <= WR_NUM;
           write_addr_q <= dst_base_q + 20'd16;
           write_value_q <= lane_num_bank_rdata[0];
+          write_value_hi_q <= lane_num_bank_rdata[1];
+          write_wide_q <= dst_wide_aligned;
           state_q <= ST_WRITE_REQ;
         end
 
@@ -1101,6 +1134,8 @@ module npu_complex_online_softmax_pv #(
               write_kind_q <= WR_MAX;
               write_addr_q <= dst_base_q + 20'd8;
               write_value_q <= merged_max_q;
+              write_value_hi_q <= running_sum_q;
+              write_wide_q <= dst_wide_aligned;
               state_q <= ST_WRITE_REQ;
             end
           end

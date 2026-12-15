@@ -28,7 +28,8 @@ module npu_matrix_group_requant_parallel_accum #(parameter int unsigned LANES=4)
     else $fatal(1,"group scale lanes must divide sixteen");
   logic running_q;
   logic [LANES-1:0] enabled_q, finished_q, lane_done, lane_error, lane_released;
-  wire start_fire = start_i && !running_q;
+  // 允许上一组 done_o 当拍无气泡连续启动下一组。
+  wire start_fire = start_i && (!running_q || done_o);
   wire [LANES-1:0] finished = finished_q | lane_done | ~enabled_q;
   assign done_o = running_q && (&finished);
   assign released_o = running_q && (&(lane_released | finished));

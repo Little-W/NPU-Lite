@@ -199,7 +199,18 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
                 rsp_comb.partial_q[lane] =
                   $signed(req_i.direct_result_i[lane*32 +: 32]);
               rsp_comb.column_q = 0;
-              rsp_comb.state_q = ACC_PREP;
+              // 直接进入 ACC_PIPE 并同步启动下一组 profile 预取，省去 1 拍 ACC_PREP 气泡。
+              rsp_comb.profile_prefetch_q = 1'b0;
+              rsp_comb.profile_complete_q = 1'b0;
+              if (req_i.group_q+1'b1 < req_i.group_count_q) begin
+                rsp_comb.profile_prefetch_q = 1'b1;
+                rsp_comb.profile_group_addr_q = req_i.profile_group_addr_q+
+                    ({16'd0,req_i.profile_beat_count_q}<<3);
+                rsp_comb.profile_req_q = 0;
+                rsp_comb.profile_rsp_q = 0;
+                rsp_comb.profile_error_q = 1'b0;
+              end
+              rsp_comb.state_q = ACC_PIPE;
             end else begin
               /* Compatibility path for integrations that exchange partials
                * through ordinary L1 scratch memory. */
@@ -242,7 +253,17 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
                 rsp_comb.direct_group_q = req_i.group_q+1'b1;
                 rsp_comb.pipe_direct_pending_q = 1'b1;
               end
-              rsp_comb.state_q = ACC_PREP;
+              rsp_comb.profile_prefetch_q = 1'b0;
+              rsp_comb.profile_complete_q = 1'b0;
+              if (req_i.group_q+1'b1 < req_i.group_count_q) begin
+                rsp_comb.profile_prefetch_q = 1'b1;
+                rsp_comb.profile_group_addr_q = req_i.profile_group_addr_q+
+                    ({16'd0,req_i.profile_beat_count_q}<<3);
+                rsp_comb.profile_req_q = 0;
+                rsp_comb.profile_rsp_q = 0;
+                rsp_comb.profile_error_q = 1'b0;
+              end
+              rsp_comb.state_q = ACC_PIPE;
             end
           end
         end
@@ -300,9 +321,14 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
                 if (!req_i.activation_sum_cache_hit_q &&
                     (req_i.batch_row_q == 2'd0) && req_i.batch_row_last)
                   rsp_comb.activation_sum_cache_valid_q = 1'b1;
+                // 末组 acc_done 当拍由主控制器同步拉起 tile_max 流水，直接进入 WIDE_LO 省去 TILE_MAX_SHIFT_PREP。
                 rsp_comb.column_q = 0;
                 rsp_comb.tile_max_q = 0;
-                rsp_comb.state_q = TILE_MAX_SHIFT_PREP;
+                rsp_comb.mem_write_q = 1;
+                rsp_comb.wide_req_q = 0;
+                rsp_comb.wide_rsp_q = 0;
+                rsp_comb.wide_error_q = 1'b0;
+                rsp_comb.state_q = WIDE_LO;
               end else begin
                 rsp_comb.group_q = req_i.group_q+1'b1;
                 rsp_comb.column_q = 0;
@@ -332,7 +358,18 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
                       for (integer lane=0; lane<16; lane=lane+1)
                         rsp_comb.partial_q[lane] =
                           $signed(req_i.pipe_direct_result_q[lane*32 +: 32]);
-                      rsp_comb.state_q = ACC_PREP;
+                      // 连续换组进入 ACC_PIPE，同时启动再下一组 profile 预取，省去 1 拍 ACC_PREP。
+                      rsp_comb.profile_prefetch_q = 1'b0;
+                      rsp_comb.profile_complete_q = 1'b0;
+                      if (req_i.group_q+6'd2 < req_i.group_count_q) begin
+                        rsp_comb.profile_prefetch_q = 1'b1;
+                        rsp_comb.profile_group_addr_q = req_i.profile_group_addr_q+
+                            ({16'd0,req_i.profile_beat_count_q}<<3);
+                        rsp_comb.profile_req_q = 0;
+                        rsp_comb.profile_rsp_q = 0;
+                        rsp_comb.profile_error_q = 1'b0;
+                      end
+                      rsp_comb.state_q = ACC_PIPE;
                     end else rsp_comb.state_q=PIPE_WAIT;
                   end else if (req_i.activation_sum_cache_hit_q) rsp_comb.state_q = CACHE_SUM;
                   else begin
@@ -369,7 +406,17 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
                   rsp_comb.partial_q[lane] =
                     $signed(req_i.pipe_direct_result_q[lane*32 +: 32]);
                 rsp_comb.column_q = 0;
-                rsp_comb.state_q = ACC_PREP;
+                rsp_comb.profile_prefetch_q = 1'b0;
+                rsp_comb.profile_complete_q = 1'b0;
+                if (req_i.group_q+1'b1 < req_i.group_count_q) begin
+                  rsp_comb.profile_prefetch_q = 1'b1;
+                  rsp_comb.profile_group_addr_q = req_i.profile_group_addr_q+
+                      ({16'd0,req_i.profile_beat_count_q}<<3);
+                  rsp_comb.profile_req_q = 0;
+                  rsp_comb.profile_rsp_q = 0;
+                  rsp_comb.profile_error_q = 1'b0;
+                end
+                rsp_comb.state_q = ACC_PIPE;
               end else begin
                 rsp_comb.scratch_req_q = 0;
                 rsp_comb.scratch_rsp_q = 0;
@@ -471,8 +518,23 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
                   rsp_comb.state_q = PIPE_ABORT;
                 end else rsp_comb.state_q = DONE;
               end
-            end else if (req_i.accum_meta_rsp_q+1'b1 >= req_i.accum_meta_beat_count)
-              rsp_comb.state_q = ACC_FINISH;
+            end else if (req_i.accum_meta_rsp_q+1'b1 >= req_i.accum_meta_beat_count) begin
+              // 末拍写响应到达即完成 tile 校验与 batch 行推进，省去 1 拍 ACC_FINISH 气泡。
+              if (req_i.desc_last != (req_i.tile_index+32'd1 == {17'd0,req_i.desc_total_tiles})) begin
+                rsp_comb.status_q = NPU_STATUS_BAD_DESC;
+                rsp_comb.state_q = DONE;
+              end else begin
+                rsp_comb.progress_q = req_i.progress_q+{59'd0,req_i.desc_tile_cols};
+                if (!req_i.batch_row_last) begin
+                  rsp_comb.batch_row_q = req_i.batch_row_q+1'b1;
+                  rsp_comb.activation_sum_cache_valid_q = 1'b0;
+                  rsp_comb.state_req_q = 0;
+                  rsp_comb.state_rsp_q = 0;
+                  rsp_comb.state_error_q = 1'b0;
+                  rsp_comb.state_q = STATE0;
+                end else rsp_comb.state_q = DONE;
+              end
+            end
           end
         end
         ACC_FINISH: begin

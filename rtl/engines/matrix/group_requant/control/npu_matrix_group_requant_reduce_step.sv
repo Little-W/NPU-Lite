@@ -253,7 +253,16 @@ module npu_matrix_group_requant_reduce_step (
                 req_i.accum_meta_req_q + {3'd0, req_i.red_wr_req_fire})
               rsp_comb.state_q = DONE;
           end else if (req_i.accum_meta_rsp_q + 4'd1 >= 4'd7) begin
-            rsp_comb.state_q = RED_FINISH;
+            // 末拍写响应到达即提交进度并推进 batch 行，省去 1 拍 RED_FINISH 气泡。
+            rsp_comb.progress_q = req_i.progress_q + {49'd0, req_i.desc_total_tiles};
+            if (!req_i.batch_row_last) begin
+              rsp_comb.batch_row_q = req_i.batch_row_q + 2'd1;
+              rsp_comb.activation_sum_cache_valid_q = 1'b0;
+              rsp_comb.state_req_q = 3'd0;
+              rsp_comb.state_rsp_q = 3'd0;
+              rsp_comb.state_error_q = 1'b0;
+              rsp_comb.state_q = STATE0;
+            end else rsp_comb.state_q = DONE;
           end
         end
       end

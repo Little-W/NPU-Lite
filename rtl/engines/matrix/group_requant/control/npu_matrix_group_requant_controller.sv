@@ -157,9 +157,19 @@ module npu_matrix_group_requant_controller #(
    * Strides are prepared in CHECK, removing row*stride and base+offset from
    * every request and fault-address path. The scratch-C pointer is shared
    * between rows in ACCUM; only FINAL advances the output pointer. */
+  wire shift_wr_last_clean = (control_q.state_q == SHIFT_WR) && accum_meta_rsp_fire &&
+      !control_q.accum_meta_error_q && (l1_rsp_status_i == 3'd0) &&
+      (control_q.accum_meta_rsp_q + 4'd1 >= accum_meta_beat_count);
+  wire red_wr_last_clean = (control_q.state_q == RED_MAX1) && red_wr_rsp_fire &&
+      !control_q.accum_meta_error_q && (l1_rsp_status_i == 3'd0) &&
+      (control_q.accum_meta_rsp_q == 4'd6);
+  wire fin_store_last_clean = (control_q.state_q == FIN_STORE) && fin_store_rsp_fire &&
+      !control_q.accum_meta_error_q && (l1_rsp_status_i == 3'd0) &&
+      (control_q.accum_meta_rsp_q + 4'd1 >= fin_store_total_beats);
   wire batch_advance = !batch_row_last &&
-    (control_q.state_q == RED_FINISH ||
-      ((control_q.state_q == ACC_FINISH || control_q.state_q == FIN_FINISH) &&
+    ((control_q.state_q == RED_FINISH || red_wr_last_clean) ||
+      ((control_q.state_q == ACC_FINISH || shift_wr_last_clean ||
+        control_q.state_q == FIN_FINISH || fin_store_last_clean) &&
         desc_last == (tile_index+32'd1 == {17'd0, desc_total_tiles})));
   // descriptor 字段、静态地址和 batch 行游标由独立上下文寄存器组维护。
   npu_matrix_group_requant_context u_task_context (
@@ -286,7 +296,7 @@ module npu_matrix_group_requant_controller #(
   // The wide table is consumed by mutually exclusive ACCUM, tile/output
   // normalization, writeback and incoming-high-word validation phases.
   // Select its address once instead of creating four independent read muxes.
-  wire [3:0] wide_read_column = fin_active_q ? fin_select : address_rsp.wide_read_column;
+  wire [3:0] wide_read_column = (fin_active_q || fin_start) ? fin_select : address_rsp.wide_read_column;
   wire signed [63:0] wide_read_data = wide_q[wide_read_column];
   wire [3:0] accum_meta_beat_count = address_rsp.accum_meta_beat_count;
   wire [20:0] accum_meta_req_addr = address_rsp.accum_meta_req_addr;
@@ -411,8 +421,11 @@ module npu_matrix_group_requant_controller #(
     end
   endgenerate
 
+  // 无 ACC_PREP 状态：每次进入 ACC_PIPE（含连续换组）当拍拉起并行累加流水。
+  wire acc_enter_pipe = (control_d.state_q == ACC_PIPE) &&
+      ((control_q.state_q != ACC_PIPE) || acc_done);
   npu_matrix_group_requant_parallel_accum #(.LANES(ACCUM_LANES)) u_accum_pipeline (
-    .clk_i(clk_i), .reset_n(reset_n), .start_i(control_q.state_q == ACC_PREP),
+    .clk_i(clk_i), .reset_n(reset_n), .start_i(acc_enter_pipe),
     .columns_i(desc_tile_cols), .first_group_i(control_q.group_q == 0),
     .partial_i(control_q.partial_q),
     .activation_sum_i(control_q.activation_sum_q),
@@ -433,8 +446,10 @@ module npu_matrix_group_requant_controller #(
   logic tile_scan_done,tile_scan_error;
   logic tile_scan_done_q,tile_scan_error_q;
   logic [63:0] tile_scan_maximum;
+  wire tile_max_start_pulse = (control_q.state_q == TILE_MAX_SHIFT_PREP) ||
+      ((control_q.state_q == ACC_PIPE) && (control_d.state_q == WIDE_LO));
   npu_matrix_group_requant_tile_max_pipeline u_tile_max_pipeline (
-    .clk_i,.reset_n,.start_i(control_q.state_q==TILE_MAX_SHIFT_PREP),
+    .clk_i,.reset_n,.start_i(tile_max_start_pulse),
     .columns_i(desc_tile_cols),.tile_shift_i(control_q.tile_shift_q),
     .common_shift_i(control_q.common_shift_q),.wide_i(wide_q),
     .done_o(tile_scan_done),.error_o(tile_scan_error),.maximum_o(tile_scan_maximum)
@@ -444,7 +459,7 @@ module npu_matrix_group_requant_controller #(
     if (!reset_n) begin
       tile_scan_done_q <= 1'b0;
       tile_scan_error_q <= 1'b0;
-    end else if (control_q.state_q == TILE_MAX_SHIFT_PREP) begin
+    end else if (tile_max_start_pulse) begin
       tile_scan_done_q <= 1'b0;
       tile_scan_error_q <= 1'b0;
     end else if (tile_scan_done) begin
@@ -698,8 +713,8 @@ module npu_matrix_group_requant_controller #(
   always_ff @(posedge clk_i or negedge reset_n)
     if(!reset_n)profile_write_bank_q<=0;
     else if(control_q.state_q==PROF_HEAD)profile_write_bank_q<=0;
-    else if(control_q.state_q==ACC_PREP && control_q.group_q+1'b1<control_q.group_count_q)
-      profile_write_bank_q<=~control_q.group_q[0];
+    else if(acc_enter_pipe && control_d.group_q+6'd1<control_q.group_count_q)
+      profile_write_bank_q<=~control_d.group_q[0];
   for(genvar entry=0;entry<2;entry++)begin:g_profile_payload
     assign profile_capture_data[entry]={profile_multiplier_data[entry],
         profile_shift_data[entry],profile_zero_data[entry]};
@@ -1011,7 +1026,7 @@ module npu_matrix_group_requant_controller #(
         capture_base.pipe_direct_activation_sum_q = direct_activation_sum_i;
       end
   end
-  npu_matrix_group_requant_profile_retire_step u_profile_retire(
+  npu_matrix_group_requant_profile_retire_step #(.DIRECT_RESULT_BYPASS(DIRECT_RESULT_BYPASS)) u_profile_retire(
     .state_i(control_q),.base_i(capture_base),.active_i(profile_active),
     .direct_sum_capable_i(DIRECT_RESULT_BYPASS && direct_activation_sum_capable_i),
     .request_fire_i(profile_req_fire),.response_fire_i(profile_rsp_fire),
@@ -1206,7 +1221,7 @@ module npu_matrix_group_requant_controller #(
   // It spans preparation through the last retired column, including errors.
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) acc_mode_q <= 1'b0;
-    else if (control_q.state_q == ACC_PREP) acc_mode_q <= 1'b1;
+    else if (acc_enter_pipe) acc_mode_q <= 1'b1;
     else if (acc_done) acc_mode_q <= 1'b0;
   end
 
