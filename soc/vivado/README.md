@@ -149,8 +149,10 @@ its directory name does not set the period. Historical
 100/150 MHz module OOC reports are comparison evidence, not current OOC timing
 acceptance. Override the clock and synthesis strategy explicitly when comparing
 experiments; each OOC records the actual values in `configuration.txt` and
-applies its clock XDC before synthesis. The default profiles keep the generic
-instruction set. Run these commands on the remote build machine:
+applies its clock XDC before synthesis. `generic` keeps the full feature set;
+`fpga_compact` matches the optional Complex feature switches in the current SoC
+top while retaining the reusable generic RTL and NORM fallback. Run these
+commands on the remote build machine:
 
 ```sh
 TARGET_CLK_MHZ=200 SYNTH_DIRECTIVE=AreaOptimized_high \
@@ -162,6 +164,16 @@ TARGET_CLK_MHZ=200 SYNTH_DIRECTIVE=Default \
   /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
   soc/vivado/run_complex_ooc_xc7a200t.tcl \
   -tclargs .work/complex_ooc_200mhz 2 generic
+
+TARGET_CLK_MHZ=200 SYNTH_DIRECTIVE=Default \
+  /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
+  soc/vivado/run_complex_ooc_xc7a200t.tcl \
+  -tclargs .work/complex_ooc_fpga_compact_200mhz 2 fpga_compact
+
+TARGET_CLK_MHZ=200 SYNTH_DIRECTIVE=AreaOptimized_high \
+  /opt/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source \
+  soc/vivado/run_matrix_vector_ooc_xc7a200t.tcl \
+  -tclargs .work/matrix_vector_ooc_fpga_compact_200mhz 2 0 0 1
 
 tclsh rtl/syn/vivado_100mhz/test_npu_ooc_config.tcl
 ```

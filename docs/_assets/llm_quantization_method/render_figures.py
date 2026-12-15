@@ -22,7 +22,7 @@ def save(fig, name):
     plt.close(fig)
 
 r = rows('accuracy.csv'); x = list(range(len(r)))
-fig, ax = plt.subplots(figsize=(9, 4.5))
+fig, ax = plt.subplots(figsize=(11, 4.5))
 a = [100 * float(i['top1_matches']) / float(i['positions']) for i in r]
 b = [100 * float(i['top32_overlap']) / float(i['topk']) for i in r]
 ax.bar([i - .19 for i in x], a, .38, label='Top-1 agreement', color='#286ca0')
@@ -32,7 +32,7 @@ ax.set(xticks=x, xticklabels=[i['condition'] for i in r], ylim=(0, 100),
 ax.legend(loc='lower left');ax.grid(axis='y', alpha=.18);ax.set_axisbelow(True)
 for i, v in enumerate(a): ax.text(i - .19, v + 1, f'{v:.1f}', ha='center', fontsize=9)
 for i, v in enumerate(b): ax.text(i + .19, v + 1, f'{v:.1f}', ha='center', fontsize=9)
-fig.text(.1, -.01, 'Historical algorithm conditions; this is not a long-dialogue quality score.', fontsize=9)
+fig.text(.1, -.01, 'Fixed-history numerical comparison; this is not a long-dialogue quality score.', fontsize=9)
 save(fig, 'accuracy')
 
 r = rows('block_error.csv');fig, axs = plt.subplots(1, 2, figsize=(9, 4.3))

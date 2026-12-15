@@ -27,4 +27,4 @@ ordered 图中 DMA、Matrix、Vector 和 Complex 的 active 时间没有任务�
    timing 和 100 MHz 实现。
 
 更多量化数据见 [LFM2.5-350M SoC首Token仿真性能分析](<LFM2.5-350M SoC首Token仿真性能分析.md>)
-与 [LFM2.5-350M T17 性能证据与2token收敛报告](LFM2.5-350M_T17性能证据与2token收敛报告.md)。
+与 [LFM2.5-350M T17 性能证据与2token收敛报告](<LFM2.5-350M_T17性能证据与2token收敛报告.md>)。

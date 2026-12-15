@@ -362,9 +362,9 @@ def module_diagram(name: str, title: str, inputs: list[tuple], modules: list[tup
     row_h = 118
     height = 150 + len(links) * row_h + 80
     d = Drawio(name, title, 1600, height)
-    d.text("接口关系", 48, 78, 190, 28, size=13, bold=True, color=COLORS["ink"])
-    d.text("发起方", 290, 78, 400, 28, size=13, bold=True, color=COLORS["ink"], align="center")
-    d.text("接收方", 1010, 78, 400, 28, size=13, bold=True, color=COLORS["ink"], align="center")
+    d.text("接口关系", 48, 78, 190, 40, size=13, bold=True, color=COLORS["ink"])
+    d.text("发起方", 290, 78, 400, 40, size=13, bold=True, color=COLORS["ink"], align="center")
+    d.text("接收方", 1010, 78, 400, 40, size=13, bold=True, color=COLORS["ink"], align="center")
     palette = {
         "control": (COLORS["blue_fill"], COLORS["blue"]),
         "memory": (COLORS["purple_fill"], COLORS["purple"]),
@@ -390,7 +390,7 @@ def module_diagram(name: str, title: str, inputs: list[tuple], modules: list[tup
         d.edge(src_id, dst_id, "", color=COLORS[color_name], both="both" in flags,
                dashed="dashed" in flags, exit_x=1, exit_y=0.5, entry_x=0, entry_y=0.5,
                width=2.2)
-    d.text("每行独立表示一项逻辑连接；同名方框表示同一模块的不同接口。", 45, height - 48, 1460, 24, size=12)
+    d.text("每行独立表示一项逻辑连接；同名方框表示同一模块的不同接口。", 45, height - 48, 1460, 40, size=12)
     d.write()
 
 
@@ -657,262 +657,223 @@ def generate_model_task_flows() -> None:
 
 
 def system_architecture_diagram() -> None:
-    """Draw a compact SoC-level view and leave core details to the next figure."""
-    d = Drawio("npu_system_architecture", "NPU 在 SoC 中的系统连接", 1400, 1050)
-    palette = {
-        "control": (COLORS["blue_fill"], COLORS["blue"]),
-        "memory": (COLORS["purple_fill"], COLORS["purple"]),
-        "system": (COLORS["teal_fill"], COLORS["teal"]),
-    }
-    ids: dict[str, str] = {}
+    d = Drawio('npu_system_architecture', 'NPU 与系统控制、DDR 和中断的连接', 1500, 1360)
+    ids = {}
+    def box(key,title,detail,x,y,w,h,kind='blue'):
+        ids[key]=d.vertex(_label(title,detail),x,y,w,h,fill=COLORS[kind+'_fill'],stroke=COLORS[kind],size=24)
+    d.container('SoC 外部系统',60,100,1380,440,size=22)
+    d.container('NPU 子系统',390,600,1050,610,fill='#F8FBFF',stroke=COLORS['blue'],size=24)
+    box('plic','PLIC / CPU 中断处理','读取 NPU 状态，软件清除保持位',85,170,270,130,'green')
+    box('cpu','主控 CPU','配置、启动、采样和终端',600,170,300,130,'teal')
+    box('ddr','系统存储 / DDR','静态程序、描述符、权重、KV',1050,170,320,130,'purple')
+    box('fabric','SoC AXI Fabric','CPU 访问 NPU Slave；NPU Master 访问系统存储',450,410,950,100,'teal')
+    box('slave','64-bit AXI Slave','CMD、CSR、控制和 Host L1 窗口',450,680,400,130)
+    box('master','64-bit AXI Master','DMA、程序取指、描述符装载',1000,680,400,130,'purple')
+    box('core','NPU Core','CFE、取指与描述符、调度和执行集群\n四物理 PE；共享 Complex FMA；1 MiB L1\n当前默认 4 bank；各配置能力分别检查',450,970,950,200)
+    box('eth','板级 Ethernet RX','解析头，提供 DMA 旁带命令',60,1080,260,110,'amber')
+    for source,target,x,sy,ty in [('cpu','fabric',750,300,410),('ddr','fabric',1210,300,410)]:
+        d.edge(ids[source],ids[target],both=True,color=COLORS['teal' if source=='cpu' else 'purple'],width=3,exit_x=.5,exit_y=1,entry_x=(x-450)/950,entry_y=0,straight=True)
+    for key,x in [('slave',650),('master',1200)]:
+        d.edge(ids['fabric'],ids[key],both=True,color=COLORS['blue' if key=='slave' else 'purple'],width=3,exit_x=(x-450)/950,exit_y=1,entry_x=.5,entry_y=0,straight=True)
+        d.edge(ids[key],ids['core'],both=True,color=COLORS['blue' if key=='slave' else 'purple'],width=3,exit_x=.5,exit_y=1,entry_x=(x-450)/950,entry_y=0,straight=True)
+    d.edge(ids['core'],ids['plic'],color=COLORS['green'],width=3,exit_x=0,exit_y=.25,entry_x=.5,entry_y=1,waypoints=[(220,1020)])
+    d.text('IRQ 电平\nSoC 合并\n送 PLIC',60,690,140,100,size=21,bold=True,color=COLORS['green'])
+    d.edge(ids['eth'],ids['core'],color=COLORS['amber'],width=3,exit_x=1,exit_y=.5,entry_x=0,entry_y=.825,straight=True)
+    d.text('蓝：命令与配置　紫：系统存储　绿：保持型中断　橙：RX 数据与旁带控制',70,1270,1360,45,size=23,bold=True,align='center')
+    d.write()
 
-    def block(
-        key: str,
-        title: str,
-        detail: str,
-        box: tuple[int, int, int, int],
-        kind: str,
-        *,
-        size: int = 20,
-    ) -> None:
-        fill, stroke = palette[kind]
-        ids[key] = d.vertex(
-            _label(title, detail),
-            *box,
-            fill=fill,
-            stroke=stroke,
-            size=size,
-            stroke_width=2.2,
-        )
 
-    d.container("SoC 系统（NPU 外部）", 55, 85, 1290, 340,
-                fill="#F8FAFC", stroke=COLORS["grid"], size=22)
-    d.container("NPU 子系统", 55, 465, 1290, 465,
-                fill="#F8FBFF", stroke=COLORS["blue"], size=24)
-
-    block("host", "主控 CPU 与运行软件", "配置、命令提交、查询与确认", (180, 140, 400, 95), "system", size=20)
-    block("memory", "系统存储", "模型参数、整数张量与结果", (820, 140, 400, 95), "memory", size=20)
-    block("fabric", "SoC AXI Fabric", "CPU 访问 NPU；MIF 访问系统存储", (180, 285, 1040, 75), "system", size=20)
-
-    block("axi", "64-bit AXI Slave Frontend", "命令、CSR 与 L1BUF 外部窗口", (180, 540, 400, 120), "control", size=20)
-    block("mif", "64-bit AXI Master（MIF）", "DMA 全局存储请求与返回", (820, 540, 400, 120), "memory", size=20)
-    block("core", "NPU Core", "命令调度、三类物理执行模块与 L1BUF\nDMA 通过 MIF 搬运全局数据", (230, 735, 940, 130), "control", size=23)
-
-    # Every endpoint pair is aligned, so all visible paths are vertical.
-    d.edge(ids["host"], ids["fabric"], "", color=COLORS["teal"], both=True,
-           width=2.6, exit_x=0.5, exit_y=1, entry_x=200 / 1040, entry_y=0, straight=True)
-    d.edge(ids["memory"], ids["fabric"], "", color=COLORS["purple"], both=True,
-           width=2.6, exit_x=0.5, exit_y=1, entry_x=840 / 1040, entry_y=0, straight=True)
-    d.edge(ids["fabric"], ids["axi"], "", color=COLORS["teal"], both=True,
-           width=2.6, exit_x=200 / 1040, exit_y=1, entry_x=0.5, entry_y=0, straight=True)
-    d.edge(ids["fabric"], ids["mif"], "", color=COLORS["purple"], both=True,
-           width=2.6, exit_x=840 / 1040, exit_y=1, entry_x=0.5, entry_y=0, straight=True)
-    d.edge(ids["axi"], ids["core"], "", color=COLORS["blue"], both=True,
-           width=2.7, exit_x=0.5, exit_y=1, entry_x=150 / 940, entry_y=0, straight=True)
-    d.edge(ids["mif"], ids["core"], "", color=COLORS["purple"], both=True,
-           width=2.7, exit_x=0.5, exit_y=1, entry_x=790 / 940, entry_y=0, straight=True)
-
-    d.text("青：主控访问    蓝：命令与控制    紫：全局存储与张量数据", 170, 975, 1060, 30,
-           size=19, bold=True, color=COLORS["muted"], align="center")
+def command_storage_architecture_diagram() -> None:
+    d=Drawio('npu_command_storage_architecture','命令入口、程序预取与描述符装载',1400,1370)
+    ids={}
+    def box(key,title,detail,x,y,kind='blue',h=150):
+        ids[key]=d.vertex(_label(title,detail),x,y,420,h,fill=COLORS[kind+'_fill'],stroke=COLORS[kind],size=24)
+    d.container('NPU 命令与系统控制',70,100,1260,1180,fill='#F8FBFF',stroke=COLORS['blue'],size=24)
+    box('axi','AXI Slave Frontend','主控命令 beat / CSR / 查询',120,180)
+    box('lsc','LSC','保持型状态、程序配置与启动',860,180,'green')
+    box('cfe','CFE 命令前端','AXI / Sequencer 共用入口\n两拍检查、ID 去重与 FIFO',120,500)
+    box('seq','Program Sequencer','八命令预取 / 两批缓冲 / 屏障',860,500)
+    box('desc','外部描述符装载器','缓存与续接模板；展开紧凑内联',120,820,'purple',170)
+    box('mif','共享 MIF / AXI Master','程序、描述符与 DMA 请求仲裁',860,820,'purple',170)
+    box('scheduler','TaskScheduler','接纳命令及记录，等待和派发',120,1130,h=120)
+    box('ddr','SoC 存储返回','DDR 静态程序和只读描述符',860,1130,'purple',120)
+    for a,b,color,both in [('axi','lsc','green',True),('seq','cfe','blue',False),('desc','mif','purple',True)]:
+        if a=='seq':d.edge(ids[a],ids[b],color=COLORS[color],width=3,exit_x=0,exit_y=.5,entry_x=1,entry_y=.5,straight=True)
+        else:d.edge(ids[a],ids[b],color=COLORS[color],both=both,width=3,exit_x=1,exit_y=.5,entry_x=0,entry_y=.5,straight=True)
+    for a,b,col,both in [('axi','cfe','blue',False),('lsc','seq','green',False),('cfe','desc','blue',False),('seq','mif','purple',True),('desc','scheduler','blue',False),('mif','ddr','purple',True)]:
+        d.edge(ids[a],ids[b],color=COLORS[col],both=both,width=3,exit_x=.5,exit_y=1,entry_x=.5,entry_y=0,straight=True)
+    d.text('图示为配置、取指和描述符数据方向；任务完成、ACK 与引擎连接另见执行图及端口表。',65,1300,1270,42,size=22,bold=True,align='center')
     d.write()
 
 
 def npu_core_architecture_diagram() -> None:
-    """Draw the current NPU core with functional units expanded inside modules."""
-    d = Drawio("npu_internal_architecture", "NPU Core 模块层次、内置单元与连接", 1600, 2150)
-    palette = {
-        "control": (COLORS["blue_fill"], COLORS["blue"], "#1D4ED8"),
-        "memory": (COLORS["purple_fill"], COLORS["purple"], "#6D28D9"),
-        "compute": (COLORS["amber_fill"], COLORS["amber"], "#92400E"),
-        "system": (COLORS["teal_fill"], COLORS["teal"], "#0F766E"),
-        "status": (COLORS["green_fill"], COLORS["green"], "#047857"),
-    }
-    ids: dict[str, str] = {}
+    d=Drawio('npu_internal_architecture','NPU 执行集群与片上访存结构',1760,1340)
+    ids={}
+    def box(key,title,detail,x,y,w,h,kind='amber'):
+        ids[key]=d.vertex(_label(title,detail),x,y,w,h,fill=COLORS[kind+'_fill'],stroke=COLORS[kind],size=24)
+    d.container('NPU Core',70,100,1620,1160,fill='#F8FBFF',stroke=COLORS['blue'],size=24)
+    box('sched','TaskScheduler','四类逻辑任务接口；事件依赖、任务 RAM、完成记录与 ACK',130,170,1480,140,'blue')
+    d.container('',100,420,1540,440,fill='#FFFBEB',stroke=COLORS['amber'],size=24)
+    d.text('执行引擎',1060,440,140,35,size=23,bold=True)
+    box('dma','DMA / Layout Engine','连续搬运与类型转换\nL1 本地复制独立写口\nEthernet 旁带 RX',130,490,380,320)
+    box('matrix','Matrix / Vector 包装','Direct / Scalar / Vector MUL-FMA\n共享四个物理 PE，每 PE 八个 4×8 乘法叶\nVector 轻量 ALU 独立，乘法需仲裁\n16 个逻辑 lane 按模式分 phase 执行',560,490,500,320)
+    box('complex','Complex Engine','可裁剪 stream / legacy 路径\n两个逻辑 FMA 请求入口经仲裁\n共享一个物理 mixed-FMA word 流水\n普通 L1 与独立写回端口',1110,490,500,320)
+    box('mif','MIF / AXI Master','DMA、程序和描述符共同使用\n默认八项读环，单写上下文\n读写可重叠，返回有归属',130,1010,380,210,'purple')
+    box('l1','L1BUF 与七客户端 fabric','1 MiB，默认四个 64-bit 1R1W bank，可选 4 / 8 / 16 bank\n普通端口：Host / DMA / MV×2 / Complex / 本地复制写 / Complex 写\nDirect 面板：读载荷 2048 bit，写载荷 1024 bit，分阶段收集',560,1010,1050,210,'purple')
+    for key,span,positions in [('dma',(130,380),(210,410)),('matrix',(560,500),(625,745,875,995)),('complex',(1110,500),(1210,1510))]:
+        for i,x in enumerate(positions):
+            reverse=i%2==1
+            d.edge(ids[key] if reverse else ids['sched'],ids['sched'] if reverse else ids[key],color=COLORS['green' if reverse else 'blue'],width=3,exit_x=(x-span[0])/span[1] if reverse else (x-130)/1480,exit_y=0 if reverse else 1,entry_x=(x-130)/1480 if reverse else (x-span[0])/span[1],entry_y=1 if reverse else 0,straight=True)
+    d.edge(ids['dma'],ids['mif'],both=True,color=COLORS['purple'],width=3,exit_x=.4,exit_y=1,entry_x=.4,entry_y=0,straight=True)
+    d.edge(ids['dma'],ids['l1'],both=True,color=COLORS['purple'],width=3,exit_x=330/380,exit_y=1,entry_x=50/1050,entry_y=0,waypoints=[(460,920),(610,920)])
+    for key,x,sx in [('matrix',750,560),('matrix',1000,560),('complex',1280,1110),('complex',1530,1110)]:
+        d.edge(ids[key],ids['l1'],both=True,color=COLORS['purple'],width=3,exit_x=(x-sx)/500,exit_y=1,entry_x=(x-560)/1050,entry_y=0,straight=True)
+    d.text('蓝：任务派发　绿：完成返回　紫：访存请求与响应；端口容量不等于单拍实际计算并行度。',100,1280,1540,42,size=23,bold=True,align='center')
+    d.write()
 
-    def module_panel(
-        key: str,
-        title: str,
-        box: tuple[int, int, int, int],
-        kind: str,
-        items: list[tuple[str, str]],
-        columns: int,
-    ) -> None:
-        x, y, w, h = box
-        fill, stroke, header_fill = palette[kind]
-        ids[key] = d.vertex(
-            "", x, y, w, h,
-            fill=fill, stroke=stroke, size=18, rounded=1,
-            stroke_width=2.2, extra="arcSize=6;spacing=0;",
-        )
-        d.vertex(
-            f"<b>{html.escape(title)}</b>", x + 10, y + 10, w - 20, 48,
-            fill=header_fill, stroke=header_fill, size=21, rounded=1,
-            font_color=COLORS["white"], stroke_width=1.6,
-            extra="arcSize=8;spacing=6;",
-        )
-        gap = 8
-        rows = (len(items) + columns - 1) // columns
-        content_x, content_y = x + 12, y + 68
-        content_w, content_h = w - 24, h - 80
-        cell_w = (content_w - gap * (columns - 1)) / columns
-        cell_h = (content_h - gap * (rows - 1)) / rows
-        for index, (item_title, detail) in enumerate(items):
-            row, col = divmod(index, columns)
-            d.vertex(
-                _label(item_title, detail),
-                content_x + col * (cell_w + gap),
-                content_y + row * (cell_h + gap),
-                cell_w,
-                cell_h,
-                fill=COLORS["white"],
-                stroke=stroke,
-                size=18,
-                rounded=1,
-                stroke_width=1.15,
-                extra="arcSize=7;spacing=6;",
-            )
 
-    d.container("", 40, 75, 1520, 2000,
-                fill="#F8FBFF", stroke=COLORS["blue"], size=25)
-    d.container("命令入口与系统控制", 75, 115, 1450, 520,
-                fill="#F5F9FF", stroke="#93C5FD", size=21)
-    d.container("任务接纳、依赖与分类发射", 75, 670, 1450, 350,
-                fill="#F8F7FF", stroke="#A78BFA", size=21)
-    d.container("三个物理执行模块", 75, 1055, 1450, 540,
-                fill="#FFFBEB", stroke="#F59E0B", size=21)
-    d.container("片上张量存储与系统存储接口", 75, 1630, 1450, 390,
-                fill="#F7F5FF", stroke="#A78BFA", size=21)
+def numeric_flow_diagram() -> None:
+    d=Drawio('npu_int_fp_int_flow','整数主干、显式浮点流与结果写回',1800,1070)
+    ids={}
+    def box(key,title,detail,x,y,w,h,kind='blue'):
+        ids[key]=d.vertex(_label(title,detail),x,y,w,h,fill=COLORS[kind+'_fill'],stroke=COLORS[kind],size=24)
+    box('i','整数编码与打包权重','A8 / W4；其他模式由配置决定',70,160,320,180,'purple')
+    box('matrix','Matrix 整数阵列与组缩放','整数部分和、零点校正、公共指数宽累加\n整行输出尺度、最终一次 RNE 和饱和',560,160,650,180,'amber')
+    box('o','整数主干输出','INT8 / INT16 / INT32\n附带明确的数值尺度',1450,160,280,180,'purple')
+    box('profile','静态参数与动态状态','权重尺度、zero point 与配置不随 token 重编\nA8 / 输出行统计通过状态区发布',560,410,650,150,'green')
+    box('f','显式浮点位型','binary32 使用 INT32 容器\npacked binary16 使用格式标志',70,720,320,190,'purple')
+    box('complex','Complex 流与共享 FMA','转换、乘加、归约、非线性与统计\n按指令控制 FP16 / FP32；私有行 RAM\n一个物理字流水，逻辑请求排队',560,720,650,190,'amber')
+    box('q','按指令格式写回','浮点位型或整数编码\n转换与量化次序明确',1450,720,280,190,'purple')
+    for a,b in [('i','matrix'),('matrix','o'),('f','complex'),('complex','q')]:d.edge(ids[a],ids[b],width=3,color=COLORS['purple'],exit_x=1,exit_y=.5,entry_x=0,entry_y=.5,straight=True)
+    d.edge(ids['profile'],ids['matrix'],width=3,color=COLORS['green'],exit_x=.5,exit_y=0,entry_x=.5,entry_y=1,straight=True)
+    d.text('原始浮点位型不等于 signed INT32 数值；RNE、缩放、bias 与饱和均按具体操作定义。',90,985,1620,42,size=23,bold=True,align='center')
+    d.write()
 
-    module_panel("axi", "AXI Slave Frontend · 64-bit", (130, 170, 700, 205), "system", [
-        ("写 / 读通道接收", "AW、W、B 与 AR、R 握手"),
-        ("地址与属性检查", "对齐、burst、长度与访问权限"),
-        ("请求译码与分流", "CMD、CSR 与 L1BUF Window"),
-        ("响应保持", "写响应与读数据保持至握手"),
-    ], 2)
-    module_panel("cfe", "Command Front End（CFE）", (130, 410, 700, 210), "control", [
-        ("64-bit 分拍组合", "低字、高字与等待超时"),
-        ("固定字段检查", "操作码、标志与 command ID"),
-        ("编号占用查询", "任务槽与接纳项冲突检查"),
-        ("完整命令队列", "深度 8；接收结果保持"),
-    ], 2)
-    module_panel("lsc", "LSC / CRG / WDT", (870, 170, 600, 450), "status", [
-        ("系统控制器", "启动、停止、软复位与查询"),
-        ("状态与首错", "空闲、错误地址与错误阶段"),
-        ("中断与性能计数", "完成、错误、超时与计数"),
-        ("时钟复位控制", "同步释放、时钟使能与复位"),
-        ("电源 / DVFS 握手", "空闲确认与外部控制请求"),
-        ("前进看门狗", "活动监测、超时与复位请求"),
-    ], 2)
 
-    module_panel("scheduler", "Task Scheduler · 四类逻辑任务接口", (115, 725, 1370, 245), "control", [
-        ("Command Admission", "基地址快照、静态检查与前序位图"),
-        ("Task Table", "任务状态、依赖、提交次序与终态"),
-        ("Event Table / Scoreboard", "wait0、wait1、signal 与代次"),
-        ("等待检查与就绪扫描", "事件条件、资源条件与公平选择"),
-        ("发射快照", "指令、基址、槽号与 command ID"),
-        ("Inline Decode", "形成 2048-bit 内部 Task Context"),
-        ("分类发射暂存", "DMA、Matrix、Vector 与 Complex"),
-        ("完成接收与发布", "更新终态、事件、通知与 ACK"),
-    ], 4)
+def l1_banked_storage_diagram() -> None:
+    d=Drawio('npu_l1_banked_storage_architecture','L1BUF：七路普通客户端、分段面板与 1R1W bank',1700,1370)
+    ids={}
+    def box(key,title,detail,x,y,w,h,kind='blue'):
+        ids[key]=d.vertex(_label(title,detail),x,y,w,h,fill=COLORS[kind+'_fill'],stroke=COLORS[kind],size=24)
+    d.container('执行集群访问接口',60,100,1580,290,size=24)
+    box('ordinary','七路普通客户端','Host、DMA、Matrix/Vector ×2、Complex\nDMA 复制写、Complex 独立写',100,175,700,170)
+    box('panel','Direct 面板接口','A/B 读，C 读写，B-only 与紧凑 A\n读结果 32×64 bit；写载荷 16×64 bit',900,175,700,170,'amber')
+    box('queues','各客户端独立顺序队列','2 项待执行请求；3 项响应信用\n同步返回级、短响应存储和写提交指示',100,510,700,170)
+    box('gather','面板分段与收集流水','先检查完整范围，再逐 bank 段访问\n四 bank：独立最终响应寄存器',900,510,700,170,'amber')
+    box('arb','逐 bank 读写仲裁与冲突处理','普通读写分别轮转；相同行读写串行\n默认四 bank：面板段保留参与 bank 的读写两方向',100,830,1500,170,'purple')
+    for key,x in [('ordinary',450),('panel',1250)]:
+        target='queues' if key=='ordinary' else 'gather'
+        d.edge(ids[key],ids[target],both=True,color=COLORS['blue' if key=='ordinary' else 'amber'],width=3,exit_x=.5,exit_y=1,entry_x=.5,entry_y=0,straight=True)
+        d.edge(ids[target],ids['arb'],both=True,color=COLORS['purple'],width=3,exit_x=.5,exit_y=1,entry_x=(x-100)/1500,entry_y=0,straight=True)
+    for i in range(4):
+        x=100+i*390;cx=x+165
+        box('bank'+str(i),'Bank '+str(i),'64-bit 1R1W\n32768 word；256 KiB',x,1130,330,160,'teal')
+        d.edge(ids['arb'],ids['bank'+str(i)],both=True,color=COLORS['purple'],width=3,exit_x=(cx-100)/1500,exit_y=1,entry_x=.5,entry_y=0,straight=True)
+    d.text('默认总容量 1 MiB；支持 4 / 8 / 16 bank。宽面板是分段结果，不增加物理 RAM 端口。',80,1310,1540,45,size=23,bold=True,align='center')
+    d.write()
 
-    module_panel("dma", "DMA / Layout Engine", (115, 1110, 360, 415), "compute", [
-        ("DMA 控制器", "任务接收、阶段推进、错误与完成"),
-        ("DMA 数据通路", "地址、形状游标与存储请求字段"),
-        ("形状与区域检查", "串行乘法、范围、对齐与边界"),
-        ("类型转换与排布", "扩展、饱和、Transpose、Pack / Split"),
-        ("整拍快速通路", "对齐复制与 1～16 拍系统读取"),
-    ], 1)
-    module_panel("mve", "Matrix-Vector Engine", (520, 1110, 560, 415), "compute", [
-        ("Matrix 路径选择", "Direct 与 Scalar 互斥运行"),
-        ("Direct Matrix Array", "控制器、数据通路与 16×16 PE"),
-        ("Scalar Matrix", "控制器、数据通路与局部部分和"),
-        ("Integer Vector", "控制器、数据通路与两级整数流水"),
-        ("Scalar Matrix MAC", "独立发射、精度组合、PE 与求和树"),
-        ("Vector Multiply Unit", "独立四路 MUL / FMA 计算"),
-        ("内部存储通路", "请求仲裁、深度 2 FIFO、旁路与响应"),
-    ], 2)
-    module_panel("cme", "Complex Math Engine", (1125, 1110, 360, 415), "compute", [
-        ("复杂数学控制器", "行列游标、统计阶段与完成"),
-        ("复杂数学数据通路", "整数解包、mask、请求与写回"),
-        ("数学函数序列", "Exp、Recip、RecipSqrt 与激活函数"),
-        ("顺序 FP32 算术", "I2F / F2I、加减乘与舍入裁剪"),
-    ], 1)
 
-    module_panel("mif", "MIF · 64-bit AXI Master", (115, 1685, 360, 280), "memory", [
-        ("请求地址检查", "对齐、范围、长度与 4 KiB 边界"),
-        ("AXI 通道控制", "AR / R / AW / W / B"),
-        ("读响应队列", "深度 2；隔离返回暂停"),
-        ("首错与内部响应", "地址、状态、阶段与写确认"),
-    ], 2)
-    module_panel("l1", "L1BUF 子系统 · 16-bank 片上张量存储", (540, 1685, 945, 280), "memory", [
-        ("普通请求仲裁", "Host、DMA、MVE 与 CME 轮询"),
-        ("请求寄存与地址译码", "bank、row、边界与 byte strobe"),
-        ("逐客户端响应槽", "读数据、写确认与状态保持"),
-        ("矩阵面板控制", "最多 24 个 64-bit lane"),
-        ("16 个双端口 bank", "每个端口 64-bit；同步读返回"),
-        ("普通端口与面板端口", "普通访问与 Direct 面板访问并存"),
-    ], 3)
-
-    # Command, control and host-window connections.
-    d.edge(ids["axi"], ids["cfe"], "", color=COLORS["blue"], width=2.7,
-           exit_x=0.5, exit_y=1, entry_x=0.5, entry_y=0, straight=True)
-    d.edge(ids["axi"], ids["lsc"], "", color=COLORS["teal"], both=True, width=2.5,
-           exit_x=1, exit_y=105 / 205, entry_x=0, entry_y=105 / 450, straight=True)
-    d.edge(ids["cfe"], ids["scheduler"], "", color=COLORS["blue"], width=2.8,
-           exit_x=0.5, exit_y=1, entry_x=365 / 1370, entry_y=0, straight=True)
-    d.edge(ids["lsc"], ids["scheduler"], "", color=COLORS["green"], both=True, width=2.5,
-           exit_x=0.45, exit_y=1, entry_x=1025 / 1370, entry_y=0, straight=True)
-    d.edge(ids["axi"], ids["l1"], "", color=COLORS["teal"], both=True, width=2.5,
-           exit_x=0, exit_y=0.78, entry_x=0, entry_y=215 / 280,
-           waypoints=[(60, 329.9), (60, 1995), (500, 1995), (500, 1900)])
-
-    # Four logical task interfaces and their independent completion returns.
-    for x, engine, engine_x, color, reverse in [
-        (210, "dma", 210, COLORS["blue"], False),
-        (390, "dma", 390, COLORS["green"], True),
-        (620, "mve", 620, COLORS["blue"], False),
-        (700, "mve", 700, COLORS["green"], True),
-        (900, "mve", 900, COLORS["blue"], False),
-        (980, "mve", 980, COLORS["green"], True),
-        (1210, "cme", 1210, COLORS["blue"], False),
-        (1390, "cme", 1390, COLORS["green"], True),
-    ]:
-        scheduler_anchor = (x - 115) / 1370
-        ex, ey, ew, _ = {"dma": (115, 1110, 360, 415), "mve": (520, 1110, 560, 415), "cme": (1125, 1110, 360, 415)}[engine]
-        engine_anchor = (engine_x - ex) / ew
-        if reverse:
-            d.edge(ids[engine], ids["scheduler"], "", color=color, width=2.4,
-                   exit_x=engine_anchor, exit_y=0, entry_x=scheduler_anchor, entry_y=1, straight=True)
-        else:
-            d.edge(ids["scheduler"], ids[engine], "", color=color, width=2.6,
-                   exit_x=scheduler_anchor, exit_y=1, entry_x=engine_anchor, entry_y=0, straight=True)
-
-    # Storage paths.  Direct vertical paths are aligned; the two necessary
-    # side routes use long, deliberate orthogonal segments only.
-    d.edge(ids["dma"], ids["mif"], "", color=COLORS["purple"], both=True, width=2.7,
-           exit_x=0.375, exit_y=1, entry_x=0.375, entry_y=0, straight=True)
-    d.edge(ids["dma"], ids["l1"], "", color=COLORS["purple"], both=True, width=2.7,
-           exit_x=285 / 360, exit_y=1, entry_x=80 / 945, entry_y=0,
-           waypoints=[(400, 1600), (620, 1600)])
-    d.edge(ids["mve"], ids["l1"], "", color=COLORS["purple"], both=True, width=2.7,
-           exit_x=200 / 560, exit_y=1, entry_x=180 / 945, entry_y=0, straight=True)
-    d.edge(ids["mve"], ids["l1"], "", color=COLORS["purple"], both=True, width=2.7,
-           exit_x=400 / 560, exit_y=1, entry_x=380 / 945, entry_y=0, straight=True)
-    d.edge(ids["cme"], ids["l1"], "", color=COLORS["purple"], both=True, width=2.7,
-           exit_x=175 / 360, exit_y=1, entry_x=760 / 945, entry_y=0, straight=True)
-
-    d.text("蓝：任务发射    绿：完成与系统状态    青：主控访问    紫：L1BUF 与全局存储数据", 170, 2090, 1260, 30,
-           size=19, bold=True, color=COLORS["muted"], align="center")
+def mif_burst_architecture_diagram() -> None:
+    d=Drawio('npu_mif_burst_architecture','MIF：三类请求、读事务环与独立写上下文',1700,1740)
+    ids={}
+    def box(key,title,detail,x,y,w,h,kind='blue'):
+        ids[key]=d.vertex(_label(title,detail),x,y,w,h,fill=COLORS[kind+'_fill'],stroke=COLORS[kind],size=24)
+    for key,x,title,detail in [('dma',80,'DMA','数据读写'),('prog',620,'Program Sequencer','静态程序 burst 预取'),('desc',1160,'描述符装载器','缓存未命中读取')]:
+        box(key,title,detail,x,130,440,140)
+    box('arb1','第一级窗口仲裁','DMA / 程序；等待程序时限制 DMA 读窗口',80,400,980,140)
+    box('arb2','第二级请求仲裁与返回归属','控制请求流 / 描述符；整段返回后再切换请求源',80,680,1520,150)
+    for key,cx in [('dma',300),('prog',840)]:
+        d.edge(ids[key],ids['arb1'],both=True,color=COLORS['blue'],width=3,exit_x=.5,exit_y=1,entry_x=(cx-80)/980,entry_y=0,straight=True)
+    d.edge(ids['arb1'],ids['arb2'],both=True,color=COLORS['blue'],width=3,exit_x=.5,exit_y=1,entry_x=490/1520,entry_y=0,straight=True)
+    d.edge(ids['desc'],ids['arb2'],both=True,color=COLORS['blue'],width=3,exit_x=.5,exit_y=1,entry_x=1300/1520,entry_y=0,straight=True)
+    box('fifo','两项请求 FIFO','129-bit 请求记录；隔离 ready 组合路径',80,950,1520,130)
+    d.edge(ids['arb2'],ids['fifo'],color=COLORS['blue'],width=3,exit_x=.5,exit_y=1,entry_x=.5,entry_y=0,straight=True)
+    ids['master']=d.container('',60,1170,1580,460,size=24)
+    d.text('AXI MIF Master',650,1190,400,50,size=24,bold=True,align='center')
+    d.edge(ids['master'],ids['arb2'],color=COLORS['green'],width=3,exit_x=0,exit_y=.6,entry_x=0,entry_y=.5,waypoints=[(20,1446),(20,755)])
+    box('read','默认八项有序读事务环','ARID=0，1～256 beat / burst\nR 检查、两项返回队列；读响应优先',100,1280,700,210,'purple')
+    box('write','一个独立写上下文','AWLEN=0；AW / W 分别握手\n等待 B 后返回；可与活动读流重叠',900,1280,700,210,'amber')
+    for key,cx,kind in [('read',450,'purple'),('write',1250,'amber')]:
+        d.edge(ids['fifo'],ids[key],color=COLORS[kind],width=3,exit_x=(cx-80)/1520,exit_y=1,entry_x=.5,entry_y=0,straight=True)
+    d.text('AXI AR / R',180,1530,540,50,size=24,bold=True,color=COLORS['purple'],align='center')
+    d.text('AXI AW / W / B',980,1530,540,50,size=24,bold=True,color=COLORS['amber'],align='center')
+    d.text('请求 FIFO 只用于发出方向；响应由 Master 直接回到仲裁器并按已保存的归属交付。',70,1670,1560,45,size=23,bold=True,align='center')
     d.write()
 
 
 def generate_architectures() -> None:
     system_architecture_diagram()
     npu_core_architecture_diagram()
-    lane_diagram("npu_int_fp_int_flow", "整数张量与内部浮点计算边界", [
-        ("数据转换与计算", [("输入整数张量", "INT8 / INT16 / INT32 与 scale", "memory"), ("整数到 FP32", "符号扩展并乘输入 scale", "control"), ("FP32 数学通路", "激活、Softmax 或归一化", "compute"), ("FP32 到整数", "除输出 scale、最近偶数舍入与饱和", "control"), ("输出整数张量", "按目标类型写回", "memory")], False),
-        ("内部临时计算", [("FP32 数学通路", "统计与函数计算", "compute"), ("内部临时状态", "行统计量和函数中间值", "status")], True),
-    ])
+    command_storage_architecture_diagram()
+    numeric_flow_diagram()
+    l1_banked_storage_diagram()
+    mif_burst_architecture_diagram()
+
+
+def matrix_vector_submodule_diagram() -> None:
+    d = Drawio("npu_matrix_vector_submodules", "矩阵与向量执行单元的共享计算结构", 1700, 1110)
+    ids = {}
+    d.container("Matrix / Vector 执行域", 45, 95, 1610, 930, fill="#F8FBFF", stroke=COLORS["blue"], size=24)
+
+    def box(key, title, detail, x, y, w, h, kind="compute"):
+        palette = {"system": "teal", "status": "green", "memory": "purple",
+                   "control": "blue", "compute": "amber"}[kind]
+        ids[key] = d.vertex(_label(title, detail), x, y, w, h,
+                            fill=COLORS[palette + "_fill"], stroke=COLORS[palette], size=21)
+
+    box("mtask", "Matrix 任务接口", "GEMM / BMM / Direct 等命令", 95, 150, 440, 120, "system")
+    box("vtask", "Vector 任务接口", "逐元素操作、MUL / FMA", 1165, 150, 440, 120, "system")
+    box("matrix", "Matrix Engine 路由", "Direct 为主；Scalar 为可选兼容路径", 95, 335, 440, 145, "control")
+    box("vector", "Vector Engine", "轻量 ALU 独立执行；MUL / FMA 请求共享阵列", 1165, 335, 440, 145, "control")
+    box("direct", "Direct Matrix Array", "面板控制、A/B 根操作数与输出管理", 95, 565, 440, 155)
+    box("scalar", "Scalar Matrix 路径", "可选 GEMM/BMM 控制与部分和状态", 630, 565, 440, 155)
+    box("valupath", "Vector 轻量 ALU", "ADD / SUB / MAX / MIN / CMP / SELECT / CLAMP / RELU", 1165, 565, 440, 155)
+    box("array", "共享可重构 PE 阵列", "4 个物理 PE；每 PE 8 个 4×8 乘法叶\n逻辑 step 分四相位；A/B 各有深度 2 FIFO", 540, 790, 620, 155)
+    box("memory", "Matrix / Vector L1 请求 fabric", "两路普通 L1 请求选择、旁路和响应归属\nDirect 面板另走分阶段面板接口", 95, 820, 390, 135, "memory")
+    box("l1", "L1BUF", "七个普通客户端与独立 Direct 面板通路", 1220, 820, 380, 135, "memory")
+
+    d.edge(ids["mtask"], ids["matrix"], color=COLORS["blue"], width=3, exit_x=.5, exit_y=1, entry_x=.5, entry_y=0, straight=True)
+    d.edge(ids["vtask"], ids["vector"], color=COLORS["blue"], width=3, exit_x=.5, exit_y=1, entry_x=.5, entry_y=0, straight=True)
+    d.edge(ids["matrix"], ids["direct"], color=COLORS["blue"], width=3, exit_x=.5, exit_y=1, entry_x=.5, entry_y=0, straight=True)
+    d.edge(ids["matrix"], ids["scalar"], color=COLORS["blue"], width=3, exit_x=1, exit_y=.75, entry_x=.5, entry_y=0, waypoints=[(560, 500), (850, 500)])
+    d.edge(ids["vector"], ids["valupath"], color=COLORS["blue"], width=3, exit_x=.5, exit_y=1, entry_x=.5, entry_y=0, straight=True)
+    d.edge(ids["direct"], ids["array"], color=COLORS["amber"], width=3, both=True, exit_x=1, exit_y=.85, entry_x=0, entry_y=.25, waypoints=[(555, 700), (555, 830)])
+    d.edge(ids["scalar"], ids["array"], color=COLORS["amber"], width=3, both=True, exit_x=.5, exit_y=1, entry_x=.5, entry_y=0, straight=True)
+    d.edge(ids["vector"], ids["array"], color=COLORS["amber"], width=3, both=True, exit_x=0, exit_y=.85, entry_x=1, entry_y=.25, waypoints=[(1140, 500), (1140, 830)])
+    d.edge(ids["direct"], ids["memory"], color=COLORS["purple"], width=3, both=True, exit_x=.25, exit_y=1, entry_x=.5, entry_y=0, waypoints=[(205, 760), (290, 760)])
+    d.edge(ids["scalar"], ids["memory"], color=COLORS["purple"], width=3, both=True, exit_x=0, exit_y=.85, entry_x=1, entry_y=.5, waypoints=[(590, 700), (540, 700), (540, 890)])
+    d.edge(ids["valupath"], ids["memory"], color=COLORS["purple"], width=3, both=True, exit_x=1, exit_y=.8, entry_x=1, entry_y=.8, waypoints=[(1630, 680), (1630, 960), (520, 960), (520, 910)])
+    d.edge(ids["memory"], ids["l1"], color=COLORS["purple"], width=3, both=True, exit_x=1, exit_y=1, entry_x=1, entry_y=.5, waypoints=[(600, 990), (1645, 990), (1645, 887)])
+    d.text("MUL / FMA 由 Direct、Scalar 与 Vector 竞争同一阵列；Vector 普通 ALU 不占用 PE。", 80, 1045, 1540, 35, size=22, bold=True, align="center")
+    d.write()
+
+
+def complex_submodule_diagram() -> None:
+    d = Drawio("npu_complex_submodules", "Complex 算子、共享算术与存储连接", 1700, 1040)
+    ids = {}
+    d.container("Complex Engine", 45, 95, 1610, 850, fill="#F8FBFF", stroke=COLORS["blue"], size=24)
+
+    def box(key, title, detail, x, y, w, h, kind="compute"):
+        palette = {"system": "teal", "status": "green", "memory": "purple",
+                   "control": "blue", "compute": "amber"}[kind]
+        ids[key] = d.vertex(_label(title, detail), x, y, w, h,
+                            fill=COLORS[palette + "_fill"], stroke=COLORS[palette], size=21)
+
+    box("task", "Complex Task Context", "opcode、地址、形状、dtype 与静态参数", 620, 145, 460, 120, "system")
+    box("router", "任务路由与单任务上下文", "按 opcode 选择 Legacy 控制器或连续流算子", 620, 320, 460, 140, "control")
+    box("legacy", "Legacy 数值控制路径", "ACT / Softmax / Norm 与兼容逐步控制", 105, 515, 470, 150, "control")
+    box("streams", "连续流算子", "RoPE、Dynamic A8、FP32 MAC/SUM、在线 Softmax/PV、MIXED_FMA", 1125, 515, 470, 150)
+    box("arith", "Arithmetic Fabric + 双逻辑请求 FIFO", "每个 owner 两项；按 tag 归属结果\n两个逻辑入口仲裁到单个算术流水", 600, 710, 500, 130)
+    box("fma", "单个物理 mixed-FMA word 流水", "FP32 处理单元素；FP16 每 word 四组顺序处理", 600, 850, 500, 90)
+
+    d.edge(ids["task"], ids["router"], color=COLORS["blue"], width=3, exit_x=.5, exit_y=1, entry_x=.5, entry_y=0, straight=True)
+    d.edge(ids["router"], ids["legacy"], color=COLORS["blue"], width=3, exit_x=0, exit_y=.85, entry_x=.5, entry_y=0, waypoints=[(590, 460), (340, 460)])
+    d.edge(ids["router"], ids["streams"], color=COLORS["blue"], width=3, exit_x=1, exit_y=.85, entry_x=.5, entry_y=0, waypoints=[(1110, 460), (1360, 460)])
+    d.edge(ids["legacy"], ids["arith"], color=COLORS["amber"], width=3, both=True, exit_x=1, exit_y=.65, entry_x=0, entry_y=.35, waypoints=[(590, 620), (590, 770)])
+    d.edge(ids["streams"], ids["arith"], color=COLORS["amber"], width=3, both=True, exit_x=0, exit_y=.65, entry_x=1, entry_y=.35, waypoints=[(1110, 620), (1110, 770)])
+    d.edge(ids["arith"], ids["fma"], color=COLORS["amber"], width=3, both=True, exit_x=.5, exit_y=1, entry_x=.5, entry_y=0, straight=True)
+    d.text("两路请求用于缓冲客户端并发；共享算术资源的数量为一个，FP16 word 的四个 half 依次处理。L1 与同步行 RAM 接口见正文端口表。", 70, 970, 1560, 35, size=22, bold=True, align="center")
+    d.write()
 
 
 def generate_modules() -> None:
@@ -941,10 +902,12 @@ def generate_modules() -> None:
         ("lookup", "编号占用查询", "任务表与接纳项", "status"),
         ("fifo", "完整指令队列", "深度 8；寄存队首", "memory"),
         ("resp", "接收结果保持", "状态、编号和剩余空间", "status")], [
-        ("ts", "任务调度器", "128-bit 完整指令", "control"),
+        ("desc", "外部描述符装载器", "普通/内联直通；外部记录查缓存或读 DDR", "memory"),
+        ("ts", "任务调度器", "命令、descriptor 状态与地址快照", "control"),
         ("out", "接收结果接口", "64-bit 结果", "status")], [
         ("in","asm","valid / ready","blue"),("asm","timer","低字有效","blue"),("timer","check","收到高字","blue"),
-        ("check","lookup","固定字段合法","blue"),("lookup","fifo","编号空闲","blue"),("fifo","ts","完整指令","blue"),
+        ("check","lookup","固定字段合法","blue"),("lookup","fifo","编号空闲","blue"),("fifo","desc","完整指令","blue"),
+        ("desc","ts","命令与展开上下文","blue"),
         ("check","resp","检查结果","green"),("lookup","resp","查询结果","green"),("resp","out","valid / ready","green")])
 
     module_diagram("npu_task_scheduler_submodules", "任务调度器子模块连接", [
@@ -985,62 +948,33 @@ def generate_modules() -> None:
 
     module_diagram("npu_l1buf_submodules", "L1BUF 子系统子模块连接", [
         ("clients", "普通客户端", "外部窗口 / DMA / 矩阵向量 / 复杂数学", "system"),
-        ("panel", "矩阵面板端口", "最多 24 个 64-bit lane", "compute")], [
+        ("panel", "Direct 面板端口", "32 路读 / 16 路写是逻辑载荷；按 bank 分段收集", "compute")], [
         ("arb", "普通请求仲裁", "轮询；每周期最多接收一项", "control"),
         ("req", "请求寄存与地址译码", "bank、row 和越界检查", "control"),
         ("rsp", "逐客户端响应保持", "读数据、写确认与状态", "status"),
         ("pctrl", "面板访问控制", "优先于新的普通请求", "control"),
-        ("banks", "多 bank 存储体", "16 bank；每 bank 双 64-bit 端口", "memory")], [
+        ("banks", "多 bank 存储体", "默认 4 bank；可设 4 / 8 / 16；每 bank 64-bit 1R1W", "memory")], [
         ("clients_o", "普通响应", "按请求次序返回客户端", "status"),
         ("panel_o", "面板响应", "各 lane 数据与状态", "status")], [
         ("clients","arb","64-bit 请求","purple"),("arb","req","获选请求","blue"),("req","banks","端口 0","purple"),
         ("banks","rsp","同步读数据","purple"),("rsp","clients_o","响应","green"),("panel","pctrl","面板请求","amber"),
         ("pctrl","banks","端口 0 / 1","purple"),("banks","pctrl","面板读返回","purple"),("pctrl","panel_o","面板响应","green")])
 
-    module_diagram("npu_matrix_vector_submodules", "矩阵向量执行单元子模块连接", [
-        ("mtask", "矩阵任务", "公开矩阵操作或直接矩阵操作", "system"),
-        ("vtask", "向量任务", "逐元素整数操作", "system")], [
-        ("path", "矩阵路径选择", "直接阵列或标量矩阵", "control"),
-        ("direct", "直接矩阵阵列", "控制器、数据通路与 16×16 PE", "compute"),
-        ("scalar", "标量矩阵通路", "控制器、数据通路与部分和存储", "compute"),
-        ("vector", "整数向量通路", "控制器、数据通路与整数流水", "compute"),
-        ("smac", "Scalar Matrix MAC", "独立标量矩阵乘法发射", "compute"),
-        ("vmul", "Vector Multiply Unit", "独立向量 MUL / FMA 发射", "compute"),
-        ("mem", "内部存储通路", "请求选择、两项旁路与响应分发", "memory"),
-        ("fifo", "L1 请求队列", "深度 2；非直通", "memory")], [
-        ("l1", "L1BUF 子系统", "普通端口与面板端口", "memory"),
-        ("done", "两类完成接口", "矩阵完成 / 向量完成", "status")], [
-        ("mtask","path","矩阵任务","blue"),("path","direct","直接路径","blue"),("path","scalar","标量路径","blue"),
-        ("vtask","vector","向量任务","blue"),("scalar","smac","乘法请求 / 返回","amber","both"),("vector","vmul","MUL / FMA","amber","both"),
-        ("scalar","mem","普通 L1","purple","both"),("vector","mem","普通 L1","purple","both"),("mem","fifo","排队请求","purple"),
-        ("fifo","l1","普通请求","purple"),("l1","mem","普通响应","purple"),("direct","l1","面板访问","purple","both"),
-        ("direct","done","矩阵完成","green"),("scalar","done","矩阵完成","green"),("vector","done","向量完成","green")])
-
+    matrix_vector_submodule_diagram()
     module_diagram("npu_vector_submodules", "整数向量通路子模块连接", [
         ("task", "向量任务", "操作、地址、形状与数据格式", "system")], [
         ("ctrl", "向量控制器", "字段检查、游标与读算写状态", "control"),
         ("dp", "向量数据通路", "操作数、掩码、结果与写回", "compute"),
         ("pipe", "整数执行流水", "加减、比较、选择、裁剪与 ReLU", "compute"),
-        ("mul", "连续乘法整理", "INT8 四项 / INT16 一项", "compute")], [
+        ("mul", "连续乘法整理", "INT8 八对 / INT16 四对打包", "compute")], [
         ("mem", "内部存储通路", "L1 请求与响应", "memory"),
-        ("mac", "Vector Multiply Unit", "独立 MUL / FMA 请求与返回", "compute"),
+        ("mac", "Matrix 共享 PE 接口", "MUL / FMA ready-valid 请求与返回", "compute"),
         ("done", "向量完成", "状态、地址与进度", "status")], [
         ("task","ctrl","任务握手","blue"),("ctrl","dp","阶段控制","blue"),("dp","ctrl","访存与计算状态","green"),
         ("dp","pipe","整数操作","amber","both"),("dp","mul","连续乘法数据","amber","both"),("dp","mem","64-bit L1","purple","both"),
         ("mul","mac","MUL","amber","both"),("dp","mac","FMA","amber","both"),("ctrl","done","完成消息","green")])
 
-    module_diagram("npu_complex_submodules", "复杂数学执行单元子模块连接", [
-        ("task", "复杂数学任务", "函数、地址、形状与 scale", "system")], [
-        ("ctrl", "复杂数学控制器", "行列、阶段与统计控制", "control"),
-        ("dp", "复杂数学数据通路", "整数解包、FP32 转换与写回", "compute"),
-        ("seq", "数学函数序列", "Exp / Recip / RecipSqrt / 激活函数", "compute"),
-        ("alu", "共享 FP32 算术", "加、减和乘的顺序执行", "compute")], [
-        ("l1", "L1BUF 子系统", "64-bit 请求与响应", "memory"),
-        ("done", "复杂数学完成", "状态、地址与进度", "status")], [
-        ("task","ctrl","任务握手","blue"),("ctrl","dp","阶段控制","blue"),("dp","ctrl","访存 / 数学状态","green"),
-        ("dp","seq","标量数学请求","amber","both"),("seq","alu","FP32 运算","amber","both"),("dp","l1","整数张量","purple","both"),
-        ("ctrl","done","完成消息","green")])
-
+    complex_submodule_diagram()
     module_diagram("npu_mif_submodules", "系统存储接口子模块连接", [
         ("dma", "DMA 全局存储请求", "物理地址、读写和多拍长度", "system")], [
         ("check", "请求地址检查", "对齐、范围、长度与 4 KiB 边界", "control"),

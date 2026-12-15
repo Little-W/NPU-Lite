@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <mxfile host="Electron" agent="NPU design specification" version="31.3.2" compressed="false">
-  <diagram id="26ebe1490d86" name="Page-1">
+  <diagram id="b3cd3656792c" name="Page-1">
     <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1800" pageHeight="930" background="#FFFFFF" math="1" shadow="0">
       <root>
         <mxCell id="0" />
@@ -26,7 +26,7 @@
         <mxCell id="v8" value="&lt;b&gt;READ&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;读取掩码与源操作数&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
           <mxGeometry x="950" y="100" width="190" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="v9" value="&lt;b&gt;EXECUTE&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;整数流水或 Vector Multiply Unit&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
+        <mxCell id="v9" value="&lt;b&gt;EXECUTE&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;轻量整数流水或共享 PE 请求&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
           <mxGeometry x="1200" y="100" width="200" height="100" as="geometry" />
         </mxCell>
         <mxCell id="v10" value="&lt;b&gt;WRITE&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;写回结果并等待响应&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
@@ -41,7 +41,7 @@
         <mxCell id="v13" value="&lt;b&gt;FAST_READ&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;整拍读取两个输入&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
           <mxGeometry x="700" y="560" width="190" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="v14" value="&lt;b&gt;FAST_MUL&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;分组请求 Vector Multiply Unit&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
+        <mxCell id="v14" value="&lt;b&gt;FAST_MUL&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;整拍请求 Matrix 共享 PE&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
           <mxGeometry x="950" y="560" width="190" height="100" as="geometry" />
         </mxCell>
         <mxCell id="v15" value="&lt;b&gt;FAST_WRITE&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;成对写回 INT32 结果&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">

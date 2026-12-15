@@ -1,101 +1,132 @@
 <?xml version='1.0' encoding='utf-8'?>
-<mxfile host="Electron" compressed="false">
-  <diagram name="Page-1" id="npu_l1buf_submodules">
-    <mxGraphModel page="1" pageWidth="1200" pageHeight="980" background="#FFFFFF">
+<mxfile host="Electron" agent="NPU design specification" version="31.3.2" compressed="false">
+  <diagram id="2ec1f489601d" name="Page-1">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1292" background="#FFFFFF" math="1" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="title" value="L1BUF：16 Bank 伪双端 RAM（1R1W）" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#EFF6FF;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=30;fontStyle=1;spacing=12;strokeColor=none;fillColor=none;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="70" y="20" width="1060" height="55" />
+        <mxCell id="v2" value="&lt;b&gt;L1BUF 子系统子模块连接&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=30;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="14" width="1520" height="52" as="geometry" />
         </mxCell>
-        <mxCell id="clients" value="五路普通客户端&lt;br&gt;Host / DMA / Complex&lt;br&gt;Scalar Matrix / Vector" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#EFF6FF;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=22;fontStyle=1;spacing=12;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="100" y="110" width="440" height="100" />
+        <mxCell id="v3" value="&lt;b&gt;接口关系&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="48" y="78" width="190" height="40" as="geometry" />
         </mxCell>
-        <mxCell id="direct" value="Direct Matrix Array&lt;br&gt;24-lane 完整面板请求与响应" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#FEF3C7;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=24;fontStyle=1;spacing=12;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="660" y="110" width="440" height="100" />
+        <mxCell id="v4" value="&lt;b&gt;发起方&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="290" y="78" width="400" height="40" as="geometry" />
         </mxCell>
-        <mxCell id="req" value="逐客户端请求寄存&lt;br&gt;每路 1 项，独立接受请求" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#EFF6FF;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=24;fontStyle=1;spacing=12;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="100" y="285" width="440" height="85" />
+        <mxCell id="v5" value="&lt;b&gt;接收方&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="78" width="400" height="40" as="geometry" />
         </mxCell>
-        <mxCell id="panel" value="面板请求寄存&lt;br&gt;A → B 分阶段；C 读写独立" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#FEF3C7;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=24;fontStyle=1;spacing=12;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="660" y="285" width="440" height="85" />
+        <mxCell id="v6" value="&lt;b&gt;64-bit 请求&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="45" y="118" width="205" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="arb" value="逐 Bank 的读仲裁 + 写仲裁&lt;br&gt;同方向轮转；同地址读写串行；面板优先使用所需端口" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#EFF6FF;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=25;fontStyle=1;spacing=12;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="100" y="445" width="1000" height="100" />
+        <mxCell id="v7" value="&lt;b&gt;普通客户端&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;外部窗口 / DMA / 矩阵向量 / 复杂数学&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#CCFBF1;strokeColor=#0F766E;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="118" width="400" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="ram" value="16 × 8192 × 64-bit SRAM&lt;br&gt;每 Bank 一份阵列；一个同步读口 + 一个逐字节写口" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#E0F2FE;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=26;fontStyle=1;spacing=12;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="100" y="620" width="1000" height="100" />
+        <mxCell id="v8" value="&lt;b&gt;普通请求仲裁&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;轮询；每周期最多接收一项&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="118" width="400" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="rsp" value="逐客户端响应 FIFO&lt;br&gt;每路 2 项；提前预留返回空间" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#EFF6FF;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=24;fontStyle=1;spacing=12;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="100" y="795" width="440" height="100" />
+        <mxCell id="e9" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#7C3AED;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v7" target="v8">
+          <mxGeometry relative="1" x="0" y="0" as="geometry" />
         </mxCell>
-        <mxCell id="gather" value="面板合并与响应保持&lt;br&gt;A/B 合并，暂停不占用 RAM 输出" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#FEF3C7;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=22;fontStyle=1;spacing=12;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="660" y="795" width="440" height="100" />
+        <mxCell id="v10" value="&lt;b&gt;获选请求&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="45" y="236" width="205" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="e0" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;endArrow=block;endSize=14;endFill=1;" edge="1" parent="1">
-          <mxGeometry as="geometry" relative="1">
-            <mxPoint as="sourcePoint" x="320" y="210" />
-            <mxPoint as="targetPoint" x="320" y="285" />
-          </mxGeometry>
+        <mxCell id="v11" value="&lt;b&gt;普通请求仲裁&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;轮询；每周期最多接收一项&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="236" width="400" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="e1" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;endArrow=block;endSize=14;endFill=1;" edge="1" parent="1">
-          <mxGeometry as="geometry" relative="1">
-            <mxPoint as="sourcePoint" x="880" y="210" />
-            <mxPoint as="targetPoint" x="880" y="285" />
-          </mxGeometry>
+        <mxCell id="v12" value="&lt;b&gt;请求寄存与地址译码&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;bank、row 和越界检查&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="236" width="400" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="e2" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;endArrow=block;endSize=14;endFill=1;" edge="1" parent="1">
-          <mxGeometry as="geometry" relative="1">
-            <mxPoint as="sourcePoint" x="320" y="370" />
-            <mxPoint as="targetPoint" x="320" y="445" />
-          </mxGeometry>
+        <mxCell id="e13" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#2563EB;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v11" target="v12">
+          <mxGeometry relative="1" x="0" y="0" as="geometry" />
         </mxCell>
-        <mxCell id="e3" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;endArrow=block;endSize=14;endFill=1;" edge="1" parent="1">
-          <mxGeometry as="geometry" relative="1">
-            <mxPoint as="sourcePoint" x="880" y="370" />
-            <mxPoint as="targetPoint" x="880" y="445" />
-          </mxGeometry>
+        <mxCell id="v14" value="&lt;b&gt;端口 0&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="45" y="354" width="205" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="e4" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;endArrow=block;endSize=14;endFill=1;" edge="1" parent="1">
-          <mxGeometry as="geometry" relative="1">
-            <mxPoint as="sourcePoint" x="600" y="545" />
-            <mxPoint as="targetPoint" x="600" y="620" />
-          </mxGeometry>
+        <mxCell id="v15" value="&lt;b&gt;请求寄存与地址译码&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;bank、row 和越界检查&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="354" width="400" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="e5" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;endArrow=block;endSize=14;endFill=1;" edge="1" parent="1">
-          <mxGeometry as="geometry" relative="1">
-            <mxPoint as="sourcePoint" x="320" y="720" />
-            <mxPoint as="targetPoint" x="320" y="795" />
-          </mxGeometry>
+        <mxCell id="v16" value="&lt;b&gt;多 bank 存储体&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;默认 4 bank；可设 4 / 8 / 16；每 bank 64-bit 1R1W&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="354" width="400" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="e6" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;endArrow=block;endSize=14;endFill=1;" edge="1" parent="1">
-          <mxGeometry as="geometry" relative="1">
-            <mxPoint as="sourcePoint" x="880" y="720" />
-            <mxPoint as="targetPoint" x="880" y="795" />
-          </mxGeometry>
+        <mxCell id="e17" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#7C3AED;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v15" target="v16">
+          <mxGeometry relative="1" x="0" y="0" as="geometry" />
         </mxCell>
-        <mxCell id="ret0" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;endArrow=block;endSize=14;endFill=1;" edge="1" parent="1">
-          <mxGeometry as="geometry" relative="1">
-            <mxPoint as="sourcePoint" x="100" y="845" />
-            <mxPoint as="targetPoint" x="100" y="160" />
-            <Array as="points">
-              <mxPoint x="40" y="845" />
-              <mxPoint x="40" y="160" />
-            </Array>
-          </mxGeometry>
+        <mxCell id="v18" value="&lt;b&gt;同步读数据&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="45" y="472" width="205" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="ret1" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;endArrow=block;endSize=14;endFill=1;" edge="1" parent="1">
-          <mxGeometry as="geometry" relative="1">
-            <mxPoint as="sourcePoint" x="1100" y="845" />
-            <mxPoint as="targetPoint" x="1100" y="160" />
-            <Array as="points">
-              <mxPoint x="1160" y="845" />
-              <mxPoint x="1160" y="160" />
-            </Array>
-          </mxGeometry>
+        <mxCell id="v19" value="&lt;b&gt;多 bank 存储体&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;默认 4 bank；可设 4 / 8 / 16；每 bank 64-bit 1R1W&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="472" width="400" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="label_bottom" value="Bank = (字节地址 ÷ 8) mod 16；不同 Bank 并行，同 Bank 不同 row 可一读一写" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;strokeWidth=2;strokeColor=#64748B;fillColor=#EFF6FF;fontColor=#17324D;fontFamily=Noto Sans CJK SC;fontSize=20;fontStyle=1;spacing=12;strokeColor=none;fillColor=none;" vertex="1" parent="1">
-          <mxGeometry as="geometry" x="100" y="920" width="1000" height="45" />
+        <mxCell id="v20" value="&lt;b&gt;逐客户端响应保持&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;读数据、写确认与状态&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D1FAE5;strokeColor=#059669;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="472" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="e21" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#7C3AED;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v19" target="v20">
+          <mxGeometry relative="1" x="0" y="0" as="geometry" />
+        </mxCell>
+        <mxCell id="v22" value="&lt;b&gt;响应&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="45" y="590" width="205" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v23" value="&lt;b&gt;逐客户端响应保持&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;读数据、写确认与状态&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D1FAE5;strokeColor=#059669;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="590" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v24" value="&lt;b&gt;普通响应&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;按请求次序返回客户端&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D1FAE5;strokeColor=#059669;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="590" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="e25" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#059669;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v23" target="v24">
+          <mxGeometry relative="1" x="0" y="0" as="geometry" />
+        </mxCell>
+        <mxCell id="v26" value="&lt;b&gt;面板请求&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="45" y="708" width="205" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v27" value="&lt;b&gt;Direct 面板端口&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;32 路读 / 16 路写是逻辑载荷；按 bank 分段收集&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="708" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v28" value="&lt;b&gt;面板访问控制&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;优先于新的普通请求&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="708" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="e29" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#D97706;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v27" target="v28">
+          <mxGeometry relative="1" x="0" y="0" as="geometry" />
+        </mxCell>
+        <mxCell id="v30" value="&lt;b&gt;端口 0 / 1&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="45" y="826" width="205" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v31" value="&lt;b&gt;面板访问控制&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;优先于新的普通请求&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="826" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v32" value="&lt;b&gt;多 bank 存储体&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;默认 4 bank；可设 4 / 8 / 16；每 bank 64-bit 1R1W&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="826" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="e33" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#7C3AED;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v31" target="v32">
+          <mxGeometry relative="1" x="0" y="0" as="geometry" />
+        </mxCell>
+        <mxCell id="v34" value="&lt;b&gt;面板读返回&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="45" y="944" width="205" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v35" value="&lt;b&gt;多 bank 存储体&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;默认 4 bank；可设 4 / 8 / 16；每 bank 64-bit 1R1W&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="944" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v36" value="&lt;b&gt;面板访问控制&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;优先于新的普通请求&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="944" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="e37" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#7C3AED;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v35" target="v36">
+          <mxGeometry relative="1" x="0" y="0" as="geometry" />
+        </mxCell>
+        <mxCell id="v38" value="&lt;b&gt;面板响应&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="45" y="1062" width="205" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v39" value="&lt;b&gt;面板访问控制&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;优先于新的普通请求&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="290" y="1062" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="v40" value="&lt;b&gt;面板响应&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;各 lane 数据与状态&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D1FAE5;strokeColor=#059669;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="1062" width="400" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="e41" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#059669;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v39" target="v40">
+          <mxGeometry relative="1" x="0" y="0" as="geometry" />
+        </mxCell>
+        <mxCell id="v42" value="每行独立表示一项逻辑连接；同名方框表示同一模块的不同接口。" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#475569;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="45" y="1244" width="1460" height="40" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>

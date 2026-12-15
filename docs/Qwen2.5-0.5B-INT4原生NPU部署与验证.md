@@ -4,6 +4,14 @@
 
 模型来源为 `Qwen/Qwen2.5-0.5B-Instruct-AWQ`，Decoder 保持 group-128 affine W4，激活采用逐 token 动态 A8。高精度 embedding 派生的 tied LM Head 单独进行逐输出通道 W4 量化。量化参数、公共指数宽累加、输出舍入和 bias 顺序见 [LLM量化推理精度优化方法](LLM量化推理精度优化方法.md)。
 
+原生 compositor 新导出的 LM Head 默认保留 INT16 logits，使用与 CPU INT16 profile 相同的
+`s16=float32(s8×127/32767)`；每输出列的权重尺度继续独立编码。ARGMAX 直接读取 Matrix
+compact-C 的 INT16 有效列，跳过 padding，不增加 CPU 张量处理。兼容导出可设置
+`QWEN25_LM_HEAD_OUTPUT_DTYPE=int8`，或给 compositor 传 `--lm-head-output-dtype int8`。
+旧包按其 manifest 的输出 dtype 执行，不会因软件升级自动变成 INT16；完整包需重新导出。
+该调整只提高出口分辨率，不能代替长对话语义验收，也不消除旧 Direct 分组路径内部的独立舍入。
+设计与兼容边界见 [LM Head 高精度输出](LMHead逐列尺度与高精度输出设计.md)。
+
 CPU 量化参考与 CModel/RTL 必须使用相同数值参数。Python AWQ 浮点算子参考用于确认模型能力及追加整数运算误差；它不等于未经 AWQ 量化的原始模型。模型不使用 Qwen3 的 thinking 模板。
 
 ## 2. CPU 与 Python 对话

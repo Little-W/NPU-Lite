@@ -1,2 +1,185 @@
 <?xml version='1.0' encoding='utf-8'?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="980" viewBox="0 0 1200 980"><rect width="100%" height="100%" fill="#fff" /><defs><marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="18" markerHeight="14" refX="18" refY="7" orient="auto"><path d="M0,0 L18,7 L0,14 Z" fill="#2563EB" /></marker><marker id="start" markerUnits="userSpaceOnUse" markerWidth="18" markerHeight="14" refX="18" refY="7" orient="auto-start-reverse"><path d="M0,0 L18,7 L0,14 Z" fill="#2563EB" /></marker></defs><text font-family="Noto Sans CJK SC, sans-serif" font-size="30.0" font-weight="700" text-anchor="middle" x="600.0" y="58.0" fill="#17324D">L1BUF：16 Bank 伪双端 RAM（1R1W）</text><rect stroke-width="2" x="100.0" y="110.0" width="440.0" height="100.0" rx="10" fill="#EFF6FF" stroke="#64748B" /><text font-family="Noto Sans CJK SC, sans-serif" font-size="22.0" font-weight="700" text-anchor="middle" x="320.0" y="135.79999999999998" fill="#17324D">五路普通客户端</text><text font-family="Noto Sans CJK SC, sans-serif" font-size="22.0" font-weight="700" text-anchor="middle" x="320.0" y="167.7" fill="#17324D">Host / DMA / Complex</text><text font-family="Noto Sans CJK SC, sans-serif" font-size="22.0" font-weight="700" text-anchor="middle" x="320.0" y="199.6" fill="#17324D">Scalar Matrix / Vector</text><rect stroke-width="2" x="660.0" y="110.0" width="440.0" height="100.0" rx="10" fill="#FEF3C7" stroke="#64748B" /><text font-family="Noto Sans CJK SC, sans-serif" font-size="24.0" font-weight="700" text-anchor="middle" x="880.0" y="151.0" fill="#17324D">Direct Matrix Array</text><text font-family="Noto Sans CJK SC, sans-serif" font-size="24.0" font-weight="700" text-anchor="middle" x="880.0" y="185.8" fill="#17324D">24-lane 完整面板请求与响应</text><rect stroke-width="2" x="100.0" y="285.0" width="440.0" height="85.0" rx="10" fill="#EFF6FF" stroke="#64748B" /><text font-family="Noto Sans CJK SC, sans-serif" font-size="24.0" font-weight="700" text-anchor="middle" x="320.0" y="318.5" fill="#17324D">逐客户端请求寄存</text><text font-family="Noto Sans CJK SC, sans-serif" font-size="24.0" font-weight="700" text-anchor="middle" x="320.0" y="353.29999999999995" fill="#17324D">每路 1 项，独立接受请求</text><rect stroke-width="2" x="660.0" y="285.0" width="440.0" height="85.0" rx="10" fill="#FEF3C7" stroke="#64748B" /><text font-family="Noto Sans CJK SC, sans-serif" font-size="24.0" font-weight="700" text-anchor="middle" x="880.0" y="318.5" fill="#17324D">面板请求寄存</text><text font-family="Noto Sans CJK SC, sans-serif" font-size="24.0" font-weight="700" text-anchor="middle" x="880.0" y="353.29999999999995" fill="#17324D">A → B 分阶段；C 读写独立</text><rect stroke-width="2" x="100.0" y="445.0" width="1000.0" height="100.0" rx="10" fill="#EFF6FF" stroke="#64748B" /><text font-family="Noto Sans CJK SC, sans-serif" font-size="25.0" font-weight="700" text-anchor="middle" x="600.0" y="485.625" fill="#17324D">逐 Bank 的读仲裁 + 写仲裁</text><text font-family="Noto Sans CJK SC, sans-serif" font-size="25.0" font-weight="700" text-anchor="middle" x="600.0" y="521.875" fill="#17324D">同方向轮转；同地址读写串行；面板优先使用所需端口</text><rect stroke-width="2" x="100.0" y="620.0" width="1000.0" height="100.0" rx="10" fill="#E0F2FE" stroke="#64748B" /><text font-family="Noto Sans CJK SC, sans-serif" font-size="26.0" font-weight="700" text-anchor="middle" x="600.0" y="660.25" fill="#17324D">16 × 8192 × 64-bit SRAM</text><text font-family="Noto Sans CJK SC, sans-serif" font-size="26.0" font-weight="700" text-anchor="middle" x="600.0" y="697.95" fill="#17324D">每 Bank 一份阵列；一个同步读口 + 一个逐字节写口</text><rect stroke-width="2" x="100.0" y="795.0" width="440.0" height="100.0" rx="10" fill="#EFF6FF" stroke="#64748B" /><text font-family="Noto Sans CJK SC, sans-serif" font-size="24.0" font-weight="700" text-anchor="middle" x="320.0" y="836.0" fill="#17324D">逐客户端响应 FIFO</text><text font-family="Noto Sans CJK SC, sans-serif" font-size="24.0" font-weight="700" text-anchor="middle" x="320.0" y="870.8" fill="#17324D">每路 2 项；提前预留返回空间</text><rect stroke-width="2" x="660.0" y="795.0" width="440.0" height="100.0" rx="10" fill="#FEF3C7" stroke="#64748B" /><text font-family="Noto Sans CJK SC, sans-serif" font-size="22.0" font-weight="700" text-anchor="middle" x="880.0" y="836.75" fill="#17324D">面板合并与响应保持</text><text font-family="Noto Sans CJK SC, sans-serif" font-size="22.0" font-weight="700" text-anchor="middle" x="880.0" y="868.6500000000001" fill="#17324D">A/B 合并，暂停不占用 RAM 输出</text><path stroke-width="3" marker-end="url(#arrow)" d="M 320,210 L 320,285" fill="none" stroke="#2563EB" /><path stroke-width="3" marker-end="url(#arrow)" d="M 880,210 L 880,285" fill="none" stroke="#2563EB" /><path stroke-width="3" marker-end="url(#arrow)" d="M 320,370 L 320,445" fill="none" stroke="#2563EB" /><path stroke-width="3" marker-end="url(#arrow)" d="M 880,370 L 880,445" fill="none" stroke="#2563EB" /><path stroke-width="3" marker-end="url(#arrow)" d="M 600,545 L 600,620" fill="none" stroke="#2563EB" /><path stroke-width="3" marker-end="url(#arrow)" d="M 320,720 L 320,795" fill="none" stroke="#2563EB" /><path stroke-width="3" marker-end="url(#arrow)" d="M 880,720 L 880,795" fill="none" stroke="#2563EB" /><path stroke-width="3" marker-end="url(#arrow)" d="M 100,845 L 40,845 L 40,160 L 100,160" fill="none" stroke="#2563EB" /><path stroke-width="3" marker-end="url(#arrow)" d="M 1100,845 L 1160,845 L 1160,160 L 1100,160" fill="none" stroke="#2563EB" /><text font-family="Noto Sans CJK SC, sans-serif" font-size="20.0" font-weight="700" text-anchor="middle" x="600.0" y="949.5" fill="#17324D">Bank = (字节地址 ÷ 8) mod 16；不同 Bank 并行，同 Bank 不同 row 可一读一写</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1292" width="1600" height="1292">
+  <rect x="0" y="0" width="1600.0" height="1292.0" fill="white" />
+  <defs>
+    <marker id="arrow2563EB" markerWidth="20" markerHeight="14" refX="20" refY="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L20,7 L0,14 Z" fill="#2563EB" />
+    </marker>
+    <marker id="arrow7C3AED" markerWidth="20" markerHeight="14" refX="20" refY="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L20,7 L0,14 Z" fill="#7C3AED" />
+    </marker>
+    <marker id="arrow059669" markerWidth="20" markerHeight="14" refX="20" refY="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L20,7 L0,14 Z" fill="#059669" />
+    </marker>
+    <marker id="arrowD97706" markerWidth="20" markerHeight="14" refX="20" refY="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L20,7 L0,14 Z" fill="#D97706" />
+    </marker>
+    <marker id="arrow0F766E" markerWidth="20" markerHeight="14" refX="20" refY="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M0,0 L20,7 L0,14 Z" fill="#0F766E" />
+    </marker>
+  </defs>
+  <path d="M690,165 L1010,165" fill="none" stroke="#7C3AED" stroke-width="2.2" marker-end="url(#arrow7C3AED)" />
+  <path d="M690,283 L1010,283" fill="none" stroke="#2563EB" stroke-width="2.2" marker-end="url(#arrow2563EB)" />
+  <path d="M690,401 L1010,401" fill="none" stroke="#7C3AED" stroke-width="2.2" marker-end="url(#arrow7C3AED)" />
+  <path d="M690,519 L1010,519" fill="none" stroke="#7C3AED" stroke-width="2.2" marker-end="url(#arrow7C3AED)" />
+  <path d="M690,637 L1010,637" fill="none" stroke="#059669" stroke-width="2.2" marker-end="url(#arrow059669)" />
+  <path d="M690,755 L1010,755" fill="none" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrowD97706)" />
+  <path d="M690,873 L1010,873" fill="none" stroke="#7C3AED" stroke-width="2.2" marker-end="url(#arrow7C3AED)" />
+  <path d="M690,991 L1010,991" fill="none" stroke="#7C3AED" stroke-width="2.2" marker-end="url(#arrow7C3AED)" />
+  <path d="M690,1109 L1010,1109" fill="none" stroke="#059669" stroke-width="2.2" marker-end="url(#arrow059669)" />
+  <text x="52.0" y="55.0" fill="#17324D" font-family="Noto Sans CJK SC" font-size="30.0" font-weight="600" text-anchor="start">
+    <tspan x="52.0" y="55.0">L1BUF 子系统子模块连接</tspan>
+  </text>
+  <text x="60.0" y="107.0" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="start">
+    <tspan x="60.0" y="107.0">接口关系</tspan>
+  </text>
+  <text x="490.0" y="107.0" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="107.0">发起方</tspan>
+  </text>
+  <text x="1210.0" y="107.0" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="107.0">接收方</tspan>
+  </text>
+  <rect x="45.0" y="118.0" width="205.0" height="94.0" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="147.5" y="160.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="147.5" y="160.95">64-bit 请求</tspan>
+    <tspan x="147.5" y="187.04999999999998">单向传递</tspan>
+  </text>
+  <rect x="290.0" y="118.0" width="400.0" height="94.0" rx="14" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.5" />
+  <text x="490.0" y="160.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="160.95">普通客户端</tspan>
+    <tspan x="490.0" y="187.04999999999998">外部窗口 / DMA / 矩阵向量 / 复杂数学</tspan>
+  </text>
+  <rect x="1010.0" y="118.0" width="400.0" height="94.0" rx="14" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.5" />
+  <text x="1210.0" y="160.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="160.95">普通请求仲裁</tspan>
+    <tspan x="1210.0" y="187.04999999999998">轮询；每周期最多接收一项</tspan>
+  </text>
+  <rect x="45.0" y="236.0" width="205.0" height="94.0" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="147.5" y="278.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="147.5" y="278.95">获选请求</tspan>
+    <tspan x="147.5" y="305.05">单向传递</tspan>
+  </text>
+  <rect x="290.0" y="236.0" width="400.0" height="94.0" rx="14" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.5" />
+  <text x="490.0" y="278.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="278.95">普通请求仲裁</tspan>
+    <tspan x="490.0" y="305.05">轮询；每周期最多接收一项</tspan>
+  </text>
+  <rect x="1010.0" y="236.0" width="400.0" height="94.0" rx="14" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.5" />
+  <text x="1210.0" y="278.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="278.95">请求寄存与地址译码</tspan>
+    <tspan x="1210.0" y="305.05">bank、row 和越界检查</tspan>
+  </text>
+  <rect x="45.0" y="354.0" width="205.0" height="94.0" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="147.5" y="396.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="147.5" y="396.95">端口 0</tspan>
+    <tspan x="147.5" y="423.05">单向传递</tspan>
+  </text>
+  <rect x="290.0" y="354.0" width="400.0" height="94.0" rx="14" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.5" />
+  <text x="490.0" y="396.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="396.95">请求寄存与地址译码</tspan>
+    <tspan x="490.0" y="423.05">bank、row 和越界检查</tspan>
+  </text>
+  <rect x="1010.0" y="354.0" width="400.0" height="94.0" rx="14" fill="#F3E8FF" stroke="#7C3AED" stroke-width="1.5" />
+  <text x="1210.0" y="383.9" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="383.9">多 bank 存储体</tspan>
+    <tspan x="1210.0" y="410.0">默认 4 bank；可设 4 / 8 / 16；每 bank 64-bit 1</tspan>
+    <tspan x="1210.0" y="436.09999999999997">R1W</tspan>
+  </text>
+  <rect x="45.0" y="472.0" width="205.0" height="94.0" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="147.5" y="514.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="147.5" y="514.95">同步读数据</tspan>
+    <tspan x="147.5" y="541.0500000000001">单向传递</tspan>
+  </text>
+  <rect x="290.0" y="472.0" width="400.0" height="94.0" rx="14" fill="#F3E8FF" stroke="#7C3AED" stroke-width="1.5" />
+  <text x="490.0" y="501.9" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="501.9">多 bank 存储体</tspan>
+    <tspan x="490.0" y="528.0">默认 4 bank；可设 4 / 8 / 16；每 bank 64-bit 1</tspan>
+    <tspan x="490.0" y="554.1">R1W</tspan>
+  </text>
+  <rect x="1010.0" y="472.0" width="400.0" height="94.0" rx="14" fill="#D1FAE5" stroke="#059669" stroke-width="1.5" />
+  <text x="1210.0" y="514.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="514.95">逐客户端响应保持</tspan>
+    <tspan x="1210.0" y="541.0500000000001">读数据、写确认与状态</tspan>
+  </text>
+  <rect x="45.0" y="590.0" width="205.0" height="94.0" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="147.5" y="632.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="147.5" y="632.95">响应</tspan>
+    <tspan x="147.5" y="659.0500000000001">单向传递</tspan>
+  </text>
+  <rect x="290.0" y="590.0" width="400.0" height="94.0" rx="14" fill="#D1FAE5" stroke="#059669" stroke-width="1.5" />
+  <text x="490.0" y="632.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="632.95">逐客户端响应保持</tspan>
+    <tspan x="490.0" y="659.0500000000001">读数据、写确认与状态</tspan>
+  </text>
+  <rect x="1010.0" y="590.0" width="400.0" height="94.0" rx="14" fill="#D1FAE5" stroke="#059669" stroke-width="1.5" />
+  <text x="1210.0" y="632.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="632.95">普通响应</tspan>
+    <tspan x="1210.0" y="659.0500000000001">按请求次序返回客户端</tspan>
+  </text>
+  <rect x="45.0" y="708.0" width="205.0" height="94.0" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="147.5" y="750.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="147.5" y="750.95">面板请求</tspan>
+    <tspan x="147.5" y="777.0500000000001">单向传递</tspan>
+  </text>
+  <rect x="290.0" y="708.0" width="400.0" height="94.0" rx="14" fill="#FEF3C7" stroke="#D97706" stroke-width="1.5" />
+  <text x="490.0" y="737.9" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="737.9">Direct 面板端口</tspan>
+    <tspan x="490.0" y="764.0">32 路读 / 16 路写是逻辑载荷；按 bank 分段收</tspan>
+    <tspan x="490.0" y="790.1">集</tspan>
+  </text>
+  <rect x="1010.0" y="708.0" width="400.0" height="94.0" rx="14" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.5" />
+  <text x="1210.0" y="750.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="750.95">面板访问控制</tspan>
+    <tspan x="1210.0" y="777.0500000000001">优先于新的普通请求</tspan>
+  </text>
+  <rect x="45.0" y="826.0" width="205.0" height="94.0" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="147.5" y="868.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="147.5" y="868.95">端口 0 / 1</tspan>
+    <tspan x="147.5" y="895.0500000000001">单向传递</tspan>
+  </text>
+  <rect x="290.0" y="826.0" width="400.0" height="94.0" rx="14" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.5" />
+  <text x="490.0" y="868.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="868.95">面板访问控制</tspan>
+    <tspan x="490.0" y="895.0500000000001">优先于新的普通请求</tspan>
+  </text>
+  <rect x="1010.0" y="826.0" width="400.0" height="94.0" rx="14" fill="#F3E8FF" stroke="#7C3AED" stroke-width="1.5" />
+  <text x="1210.0" y="855.9" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="855.9">多 bank 存储体</tspan>
+    <tspan x="1210.0" y="882.0">默认 4 bank；可设 4 / 8 / 16；每 bank 64-bit 1</tspan>
+    <tspan x="1210.0" y="908.1">R1W</tspan>
+  </text>
+  <rect x="45.0" y="944.0" width="205.0" height="94.0" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="147.5" y="986.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="147.5" y="986.95">面板读返回</tspan>
+    <tspan x="147.5" y="1013.0500000000001">单向传递</tspan>
+  </text>
+  <rect x="290.0" y="944.0" width="400.0" height="94.0" rx="14" fill="#F3E8FF" stroke="#7C3AED" stroke-width="1.5" />
+  <text x="490.0" y="973.9" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="973.9">多 bank 存储体</tspan>
+    <tspan x="490.0" y="1000.0">默认 4 bank；可设 4 / 8 / 16；每 bank 64-bit 1</tspan>
+    <tspan x="490.0" y="1026.1">R1W</tspan>
+  </text>
+  <rect x="1010.0" y="944.0" width="400.0" height="94.0" rx="14" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.5" />
+  <text x="1210.0" y="986.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="986.95">面板访问控制</tspan>
+    <tspan x="1210.0" y="1013.0500000000001">优先于新的普通请求</tspan>
+  </text>
+  <rect x="45.0" y="1062.0" width="205.0" height="94.0" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="147.5" y="1104.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="147.5" y="1104.95">面板响应</tspan>
+    <tspan x="147.5" y="1131.05">单向传递</tspan>
+  </text>
+  <rect x="290.0" y="1062.0" width="400.0" height="94.0" rx="14" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.5" />
+  <text x="490.0" y="1104.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="490.0" y="1104.95">面板访问控制</tspan>
+    <tspan x="490.0" y="1131.05">优先于新的普通请求</tspan>
+  </text>
+  <rect x="1010.0" y="1062.0" width="400.0" height="94.0" rx="14" fill="#D1FAE5" stroke="#059669" stroke-width="1.5" />
+  <text x="1210.0" y="1104.95" fill="#17324D" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="middle">
+    <tspan x="1210.0" y="1104.95">面板响应</tspan>
+    <tspan x="1210.0" y="1131.05">各 lane 数据与状态</tspan>
+  </text>
+  <text x="57.0" y="1273.0" fill="#475569" font-family="Noto Sans CJK SC" font-size="18.0" font-weight="600" text-anchor="start">
+    <tspan x="57.0" y="1273.0">每行独立表示一项逻辑连接；同名方框表示同一模块的不同接口。</tspan>
+  </text>
+</svg>

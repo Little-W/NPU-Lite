@@ -1,6 +1,5 @@
 # DMA 流式搬运流水与 MIF 窗口设计审查
 
-**日期：** 2026-09-09
 **范围：** DDR→L1BUF 快速 DMA、MIF、L1BUF 普通客户端接口及编译器 L1 排布。本文是设计审查和后续实施门禁，不包含 RTL、编译器或 SoC 的实现修改。
 
 ## 1. 结论与证据边界
@@ -111,7 +110,7 @@ T_i = A_i + F_i + B_i + G_i + P_i + D_i + H_i
 T_i = F_i + B_i + O(L1 pipeline tail + controller transition)
 ```
 
-这说明一个 64 beat burst 的 R→FIFO→L1 write 可以一拍一 beat；它不说明真实 DDR 一拍一 beat。本文初版审查曾以 `DDR_T_CCD=2` 和关闭 LFM static DDR timing 的旧配置估算，该条件的连续上限只有 4 byte/cycle，不能作为 2 token/s 性能证据。2026-09-10 起所有模型 SoC 性能测试统一强制 `ENABLE_DDR_SIM=1`、`DDR_SIM_ENABLE_TIMING=1` 和 `DDR_T_CCD=1`，启动日志必须打印 `SOC_DDR_MODEL enabled=1 timing=1 ... t_ccd=1`。该行为模型的连续数据拍上限为 8 byte/cycle，但仍须用完整 token telemetry 计入首拍、换行、仲裁和回压；它不等同于板级 DDR 实测。
+这说明一个 64 beat burst 的 R→FIFO→L1 write 可以一拍一 beat；它不说明真实 DDR 一拍一 beat。性能仿真必须启用 DDR 时序模型并明确报告其参数；连续数据拍的模型上限仍需由完整 token telemetry 扣除首拍、换行、仲裁和回压。该行为模型不等同于板级 DDR 实测。历史配置更正与测试切换记录见[DMA专项优化日志](logs/DMA访存专项优化记录.md)。
 
 真双 read window 在外部目标确实支持多 AR、顺序连续回包、且 L1 每拍接收一项时，可将多数 `F_i` 隐藏在前一 64 beat burst 的传输内。仅按 CModel 的 `26N=13,397,540` cycle 首拍/transaction 参考项，理论上有足够头寸；这不是 SoC 加速承诺，物理 DDR/互连和 L1 的实际 telemetry 才决定收益。
 

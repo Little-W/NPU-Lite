@@ -5,10 +5,14 @@ one NPU core. Software-visible buses and internal storage transfers use 64-bit
 beats. Every local active-low reset input is named `reset_n`.
 
 Most 128-bit instructions carry an 80-bit inline operation payload containing
-task addresses, sizes, data types, and function options. Descriptor-only
-opcode fields 48 through 50 instead carry one 64-byte-aligned physical pointer
-in `cmd[39:0]`; `cmd[79:40]` is zero. The frontend fetches the complete
-256-byte descriptor through MIF before scheduler admission.
+task addresses, sizes, data types, and function options. Compressed opcode
+fields 48 and 50 are the descriptor-only commands: they carry one 64-byte-aligned
+absolute physical pointer in `cmd[39:0]`; `cmd[79:40]` is zero. Field 49
+(`ONLINE_SOFTMAX_PV`) is inline. Fields 54 through 56 are also inline
+continuation/compact forms and are expanded from the cached template or their
+own 80-bit payload; they do not trigger a descriptor fetch. On a descriptor
+cache miss, the loader reads the complete 256-byte external record through
+MIF before scheduler admission.
 
 ## Source files
 
@@ -19,7 +23,7 @@ in `cmd[39:0]`; `cmd[79:40]` is zero. The frontend fetches the complete
 | `frontend/npu_cmd_frontend.sv` | Reassembles two 64-bit beats into one instruction, checks the header and duplicate command IDs, and manages the command FIFO |
 | `frontend/npu_inline_desc_decode.sv` | Checks the inline payload and expands it into the internal engine request structure |
 | `frontend/npu_inline_complex_desc_decode.sv` | Expands Complex-family inline commands into their engine descriptor and validates Complex-specific fields |
-| `frontend/npu_external_desc_loader.sv` | Fetches descriptor-only 256-byte records through MIF, splitting bursts at 4 KiB boundaries |
+| `frontend/npu_external_desc_loader.sv` | Fetches opcode 48/50 descriptor-only 256-byte records through MIF, splitting bursts at 4 KiB boundaries; expands inline fields 54/55/56 without a new DDR descriptor read |
 | `scheduler/storage/npu_event_table_sync.sv` | Implements the five-read-port Event Table as replicated synchronous memories with one common write |
 | `scheduler/storage/npu_task_cmd_sync_mem.sv` | Stores accepted 128-bit command payloads for the task table |
 | `scheduler/storage/npu_task_desc_sync_mem.sv` | Stores the complete 2048-bit record for each accepted external-descriptor task |
@@ -75,7 +79,7 @@ internal interface; bits 11 and 10 are always zero for an inline instruction.
 
 | Instruction bits | Field | Meaning |
 | ---: | --- | --- |
-| `[127:122]` | `opcode` | Six-bit operation selector; values 0 through 34 are assigned |
+| `[127:122]` | `opcode` | Six-bit command selector; accepted values are 0–52 and 54–56, subject to engine feature enables |
 | `[121:112]` | `command_id` | Ten-bit in-flight task ID, 0 through 1023 |
 | `[111:104]` | `wait_event0` | First Event ID; `8'hff` means unused |
 | `[103:96]` | `wait_event1` | Second Event ID; `8'hff` means unused |
@@ -88,8 +92,11 @@ internal interface; bits 11 and 10 are always zero for an inline instruction.
 | `[81:80]` | `dtype` | `0=packed INT4`, `1=INT8`, `2=INT32`, `3=INT16` |
 | `[79:0]` | `payload` | Operation-specific inline parameters |
 
-The six-bit opcode has the following decode. Field 53 is consumed only by the
-program sequencer; values 57 through 63 are illegal.
+The six-bit command field is expanded to an internal eight-bit engine opcode.
+The assigned command fields are sparse: field 53 is consumed only by the
+program sequencer and never enters the task scheduler; fields 54 through 56
+are inline expansions; values 57 through 63 are illegal. This table describes
+the command encoding, not the internal eight-bit `npu_engine_pkg` opcode.
 
 | Values | Engine | Operations |
 | --- | --- | --- |
@@ -105,8 +112,8 @@ program sequencer; values 57 through 63 are illegal.
 | 45 | DMA | SCATTER_ND |
 | 46 | Control | SET_KV_WINDOW |
 | 47 | Complex | MIXED_FMA |
-| 48 | Matrix | GROUP_REQUANT_GEMM v2, external 256-byte descriptor |
-| 49 | Complex | ONLINE_SOFTMAX_PV, external 256-byte descriptor |
+| 48 | Matrix | GROUP_REQUANT_GEMM v2/v3, external 256-byte descriptor |
+| 49 | Complex | ONLINE_SOFTMAX_PV, inline 80-bit payload and 19-bit metadata |
 | 50 | Complex | DYNAMIC_A8, external 256-byte descriptor |
 | 51 | Complex | FP32_MUL_SCALE |
 | 52 | Control | EVENT_REARM_RANGE |
@@ -128,7 +135,7 @@ Complex descriptor. MIXED_FMA copies its 19-bit fixed-input/fixed-output metadat
 implementation interface. It is not an external array and does not create MIF
 traffic.
 
-For opcode fields 48 through 50, `npu_external_desc_loader` interprets only
+For descriptor-only opcode fields 48 and 50, `npu_external_desc_loader` interprets only
 `cmd[39:0]` as a physical 40-bit byte address. It rejects nonzero
 `cmd[79:40]` or non-64-byte-aligned addresses, fetches exactly 32 64-bit beats,
 and never issues a burst across a 4 KiB boundary. A failed MIF beat invalidates
@@ -325,8 +332,8 @@ make clean
 The regression includes:
 
 - atomic command-pair assembly and partial-command timeout;
-- command ID `10'h3ff`, disabled opcode value 31, and illegal opcode values
-  48 through 63;
+- command ID `10'h3ff`, disabled opcode value 31, reserved opcode values
+  57 through 63, and sequencer-only field 53 at the ordinary command port;
 - 128-bit instruction decode for all engine classes;
 - zero Descriptor Fetch Unit requests during inline task submission;
 - positive and negative payload checks;

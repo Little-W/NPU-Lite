@@ -113,27 +113,8 @@ zero point，并把参数流降为 11,748,352 byte。
 6. 生成整 token 静态图。CPU 只写入 token ID、position 和 valid context，启动程序、
    等待中断并读取下一 token。
 
-## 6 当前制品与进度
+## 6 实现与验收证据
 
-已新增 `compiler/tvm_backend/qwen35_native_npu_planner.py`。它从官方配置生成完整静态
-operator inventory，显式列出 18 个 Gated DeltaNet 递推、6 个 Full Attention、MLP、
-LM Head 与所需新硬件，并对 context=1 和 context=4096 输出可机读周期预算。
-两个已生成的本地规划文件位于：
-
-```text
-.work/qwen3_5_0_8b_int4/decode_plan_ctx1.json
-.work/qwen3_5_0_8b_int4/decode_plan_ctx4096.json
-```
-
-规划器单测检查官方层型分布、752,393,024 参数、262,144 元素/层的 GDN
-状态、4K KV 流量和每层递推算子数量。当前状态是“静态计划与周期下界已建立”；
-真实权重量化、状态精度实验、CModel token 和 SoC token 尚未完成，不属于已通过项。
-
-复现静态规划：
-
-```sh
-python compiler/tvm_backend/qwen35_native_npu_planner.py \
-  --model .work/models/qwen3_5_0_8b \
-  --context-tokens 4096 \
-  --output .work/qwen3_5_0_8b_int4/decode_plan_ctx4096.json
-```
+规划器源码、当前生成制品、单元测试状态和未完成事项属于随开发变化的记录，统一维护在
+[Qwen3.5 部署状态日志](logs/Qwen3.5-0.8B部署状态_20261019.md)。本设计文件只定义模型结构、
+数学递推、硬件/编译器要求和验收条件；日志中的阶段状态不替代本文件列出的逐 token 正确性与性能验收。

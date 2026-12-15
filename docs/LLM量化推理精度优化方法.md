@@ -4,9 +4,11 @@
 
 面向 Qwen2.5-0.5B-Instruct AWQ 模型，计算主干采用 W4A8：Decoder 保留原生 group-128 affine W4 编码和零点，激活使用逐 token 动态对称 INT8，组部分和采用整数乘数、公共指数宽累加与最终一次最近偶数舍入。线性输出使用动态二次幂 INT16 尺度。LM Head 与 Decoder 的来源不同：tied LM Head 来自高精度 embedding，必须单独离线量化，不能把全部权重都表述为“原生 W4”。
 
-精度优化包含三个相互独立的任务：确定数值执行规则，保证离线重构与真实运行一致，以及检验完整模型的中文回答和事实记忆。实验表明，逐 Linear 重构、裁剪搜索和局部 MLP 改善均不足以保证多轮回答正确；逐输出通道 LM Head 尺度是已找到的关键修复。已核验的 CPU 三轮记录正常停止并消除了若干量化路径新增的伪造术语，但源模型本身仍会混淆训练与推理。CModel 完整 ChatML 前缀已得到与同包 CPU 一致的“你好！”两个输出 token；所列 SoC 实测只覆盖一个孤立输入位置，不能代表完整中文长对话或实际 32K 历史验收。
+精度优化包含三个相互独立的任务：确定数值执行规则，保证离线重构与真实运行一致，以及检验完整模型的中文回答和事实记忆。实验表明，逐 Linear 重构、裁剪搜索和局部 MLP 改善均不足以保证多轮回答正确；逐输出通道 LM Head 尺度是已找到的关键修复。另一组 168 投影实验虽使平均 NMSE 降低 8.24%，但整模 KL 和事实完整性检查没有同时改善，候选未获接受。已核验的 CPU 三轮记录正常停止并消除了若干量化路径新增的伪造术语，但源模型本身仍会混淆训练与推理。CModel 完整 ChatML 前缀已得到与同包 CPU 一致的“你好！”两个输出 token；所列 SoC 实测只覆盖一个孤立输入位置，不能代表完整中文长对话或实际 32K 历史验收。
 
-本报告按方法、推导、比较与证据组织。逐次提交、启动命令、失败过程和运行进度保存在 [量化实验日志](logs/LLM量化推理优化.md)，原始证据见 [证据索引](logs/LLM量化报告证据索引.md)。这里的版本号仅用于辨认实验条件，不表示所有后端都已使用同一发布参数。
+逐次修改、执行命令、失败候选与运行输出保存在[量化实验日志](logs/LLM量化推理优化.md)，原始文件与校验值见[证据索引](logs/LLM量化报告证据索引.md)。本报告只汇总可复核的方法与结果，不把不同模型包和后端的记录合并成同一发布配置。
+
+另有一组独立同输入校准研究，覆盖 168 个投影、两组文本 PPL、完整词表 KL 和事实复述检查。其权重包、输入样本和执行配置与固定历史、CModel 及 SoC 测试不同，以下结果分别统计，不跨组排序。语料划分与完整机器结果见[独立精度对照报告](reports/量化推理精度仿真对比与改进算法报告_20261013.md)。
 
 ## 1. 研究范围与参照关系
 
@@ -259,6 +261,22 @@ $$
 
 训练和保留样本按会话前缀分离。历史兼容性检查的 relative-L2 ≤0.25 只是拦截明显特征失配的安全条件，不是精度合格线；一个如此大的误差也可能导致对话失败。
 
+另一项固定码本候选同时拟合尺度比 $a_j$ 与输出补偿 $\beta_j$。令 $F_j$ 为按基础 group scale 归一化后的实际 A8 特征，$y_j^*$ 为高精度目标，正则项约束尺度比靠近 1：
+
+$$
+\min_{a_j,\beta_j}\|F_ja_j+\beta_j\mathbf1-y_j^*\|_2^2+\lambda_j\|a_j-\mathbf1\|_2^2.
+$$
+
+对 $F_j$ 和 $y_j^*$ 做样本均值中心化，记为 $F_{c,j}$、$y_{c,j}$，可先求：
+
+$$
+a_j=(F_{c,j}^{T}F_{c,j}+\lambda_jI)^{-1}
+(F_{c,j}^{T}y_{c,j}+\lambda_j\mathbf1),\qquad
+\beta_j=\bar y_j-\bar F_j a_j.
+$$
+
+$a_j$ 随后投影到允许的尺度比区间，$\beta_j$ 必须在投影后重新计算。这个顺序给出带尺度范围约束的可用候选，不等同于完整求解 box-constrained ridge。$\beta_j$ 还增加每个输出通道的补偿数据与加法；若目标指令集没有对应整数偏置参数，这项软件候选不能直接视为无额外硬件成本的加速方法。
+
 ### 4.3 裁剪搜索与严格运行一致性
 
 每投影在 $\{1,0.995,0.99,0.98,0.97,0.95\}$ 中选择裁剪参数。每个候选重新生成 A8、组部分和、整数系数和最终输出；保留集选择不能复用训练误差。
@@ -304,11 +322,13 @@ $\mathcal K$ 为预先确定的候选集合。只保存 top-k 时，不能计算
 | --- | --- | --- |
 | [AWQ](https://arxiv.org/html/2306.00978v4) | 激活感知的低位宽权重量化，通过通道缩放保护重要权重；主要属于 weight-only 方法 | 原生 AWQ W4 是 Decoder 起点；其精度不能直接证明追加动态 A8 与 INT16 输出后的精度 |
 | [SmoothQuant](https://proceedings.mlr.press/v202/xiao23c/xiao23c.pdf) | 数学等价的通道缩放，重点解决 W8A8 激活异常值 | 借鉴离线平滑和动态范围处理；固定 W4 码本时不能任意折入逐通道变换 |
-| [QQQ](https://arxiv.org/html/2406.09904v2) | per-token A8，per-channel/per-group 权重，自适应平滑与 Hessian 补偿 | 激活粒度相同，但 QQQ 使用对称权重；其 GPU group kernel 包含 W4→FP16→INT8 转换，不能称为本项目 affine W4 部分和直接宽累加的相同实现 |
+| [QQQ](https://arxiv.org/abs/2406.09904) | per-token A8，per-channel/per-group 权重，自适应平滑与 Hessian 补偿 | 激活粒度相同，但 QQQ 使用对称权重；其 GPU group kernel 包含 W4→FP16→INT8 转换，不能称为本项目 affine W4 部分和直接宽累加的相同实现 |
 | [QServe / QoQ](https://arxiv.org/html/2405.04532v2) | 两级 progressive group quantization、INT8 中间权重、SmoothAttention 和低比特 KV | 支持量化与内核共同设计；需要专门生成分层整数系数，不能直接把任意既有 AWQ profile 当成同格式 |
 | [OmniQuant](https://arxiv.org/html/2308.13137v3) | block-wise 误差目标，联合学习 weight clipping 与 equivalent transformation | 支撑从 Linear MSE 转向 block 目标；其参数空间更大，本项目固定码本限制使可优化能力更小 |
 | [I-LLM](https://arxiv.org/html/2405.17849v2) | 面向整数执行的细粒度平滑、动态整数归一化与整数非线性 | 支撑低比特整数 LLM 的可行性；不是本项目整模型已通过纯整数或长上下文验证的证据 |
 | 本项目 | 原生 affine W4、token A8、公共指数宽和、动态 INT16；尺度重构与逐输出 LM Head | 不在常规组循环逐次调用 FP32_MAC；但 CPU 某些 block/bias 仍保留浮点，逐后端部署一致性需单独验收 |
+
+另一组独立整数研究还在相同 Qwen 模型上实现并比较了五种近期方法。APTQ+ 以 attention/FFN 目标和 Hessian 二阶信息进行权重校准；GoQuant 用正交双基表示权重；TR-PTQ 以共享整数 exp/log 原语处理非线性；KVarN 对历史 KV 作旋转和方差归一化后压缩；Flash 组合 W8A8、整数非线性与稀疏字典 KV。[7–11] 这些方法分别优化权重、非线性或缓存，不能只按 W4A8 的权重位数归为同一档。对应数值结果和位宽/存储代价见第 6.6 节；完整算法还原与 bit 精确测试细节见[整数方法对照报告](reports/NPU整数定点量化五篇近期文献Bit精确仿真报告_优化版_20261014.md)。
 
 QQQ 的 GPU INT8 Tensor Core 与 FPGA/ASIC 的直接 4×8 乘法叶有不同成本结构；QServe 的 KV4 也不代表当前 KV 格式。论文中的模型、硬件、batch 与数据集不同，报告不把其 GPU 加速倍数换算成本 SoC 的 token/s。现有文献证明方案类型可行，具体精度仍须由本模型本配置验证。
 
@@ -316,16 +336,16 @@ QQQ 的 GPU INT8 Tensor Core 与 FPGA/ASIC 的直接 4×8 乘法叶有不同成�
 
 ### 6.1 固定历史的数值对照
 
-相同“你好”30 个输出位置固定历史的统计如下。版本条件来自保留的实验记录；缺失原始统计文件的行只作为历史报告数据，不当成新增复跑结果。
+相同“你好”前缀、固定 30 个生成位置的 teacher-forcing 统计如下。该诊断固定每一步写入 KV 的 token，使后续位置保持同一历史；缺少独立原始统计文件的项目按归档报告引用，没有作为本轮新测量。
 
 | 条件 | Top-1 一致/30 | Top-32 平均重合/32 | 公共候选 gap MAE | 结论 |
 | --- | ---: | ---: | ---: | --- |
-| v7：FP32 group scale 基线 | 26 | 24.2000 | 1.27309 | 目标 token 在 top-32 为 30/30；只证明局部数值接近 |
-| v11：token A8、宽和、动态 INT16 | 25 | 23.6000 | 未记录于汇总 | 短事实通过，开放回答失败 |
-| v13：扩展持久会话校准 | 25 | 23.9333 | 未记录于汇总 | 局部改善不解决第三轮模板重复 |
-| v15：实际启用 clip=0.98 | 25 | 24.0000 | 未记录于汇总 | 改善有限，开放三轮失败 |
-| v20：严格合同、无输出重构 | 25 | 23.9667 | 1.37540 | 开放三轮失败 |
-| v21：严格合同、joint MLP 候选 | 24 | 24.1333 | 1.31738 | 候选集合与 gap 改善，但 top-1 和开放回答未改善 |
+| FP32 组缩放参照 | 26 | 24.2000 | 1.27309 | 目标 token 位于 top-32 的位置数为 30/30；只表明局部数值接近 |
+| 逐 token A8、宽整数和、动态 INT16 | 25 | 23.6000 | 未记录于汇总 | 短事实测试通过，开放回答未通过 |
+| 扩展会话校准 | 25 | 23.9333 | 未记录于汇总 | top-k 有小幅变化，第三轮仍出现模板重复 |
+| 实际启用 $α=0.98$ 裁剪 | 25 | 24.0000 | 未记录于汇总 | 局部改善有限，开放三轮未通过 |
+| 严格运行合同、无输出重构 | 25 | 23.9667 | 1.37540 | 开放三轮未通过 |
+| 联合 MLP 候选 | 24 | 24.1333 | 1.31738 | 候选重合与 gap 指标有改善，开放回答未改善 |
 
 ![图1 固定历史的 Top-1 和 Top-32 对照](_assets/llm_quantization_method/accuracy.svg)
 
@@ -358,7 +378,7 @@ QQQ 的 GPU INT8 Tensor Core 与 FPGA/ASIC 的直接 4×8 乘法叶有不同成�
 
 原生 AWQ+逐输出列 LM Head 的事实测试输出“已记住。”、`314159`、`Qwen 314159`，三轮全部自然结束。开放测试的三轮也结束，第三轮给出五条建议；旧错误中的“神经人算”“NPU桌面”等未再出现。其第二轮仍把训练与推理混淆，Python AWQ 参照也有类似问题，所以可支持“修复特定新增错误”，不能支持“全部回答事实准确”。
 
-v25 与该数值数据相同，包身份字段不同。相同采样下，“你好”的 v25 首词为 `Hello`，LM Head scale-only correction 的 v26 为 `你好`，独立确认记录重复得到 `你好`。v26 首词改善不能替代其完整长会话评价，也不能假定其 correction 已写入所有静态 SoC 参数包。
+在后续同采样检查中，逐输出列 LM Head correction 将“你好”的首个生成片段由 `Hello` 改为 `你好`，独立确认重复得到同一结果。该变化只证明特定 CPU 参数包的首 token 排序得到修正，不能替代完整长会话评价，也不能据此认定该 correction 已进入所有静态 SoC 参数包；具体包和采样条件列于量化实验日志。
 
 逐列参数镜像由34048 B增至4254208 B，额外4220160 B，约为236 MiB权重镜像的1.71%。在800 MB/s理想带宽下，新增搬运至少5.28 ms/token；参数预取和无损压缩可以减轻它，跨词表共享尺度会重新引入已观测的排序问题。
 
@@ -370,7 +390,7 @@ v25 与该数值数据相同，包身份字段不同。相同采样下，“你�
 | SoC单位置DDR时序测试 | 输入151644，输出21467，与同包expected相等 | 一孤立位置，81405条命令；不是“你好”对话 |
 | CPU配置32K的事实三轮 | 保持314159及Qwen，正常结束 | 上限32768；实际历史远短于32768 |
 
-CModel记录的完整31个程序总周期1167962417，其中 prefill 1129932966，最后反馈位置38029451。SoC原始记录给出 `program_cycles=51333024`，完整turn计数区间51365366；历史人工摘要曾写51337681，报告统一采用原始字段并保留其统计区间区别。
+CModel 的 31 项完整程序共 1,167,962,417 周期，其中 prefill 为 1,129,932,966 周期，最后反馈位置为 38,029,451 周期。SoC 孤立位置程序为 51,333,024 周期，完整 turn 计数区间为 51,365,366 周期；两者分别报告，不能混作同一计时范围。
 
 ![图3 历史数值程序的100MHz周期等效速度](_assets/llm_quantization_method/performance.svg)
 
@@ -384,6 +404,87 @@ CModel记录的完整31个程序总周期1167962417，其中 prefill 1129932966�
 这些值按 $f/C$ 计算，是仿真周期折算的硬件速度，不是宿主机运行速度。SoC日志宿主墙钟约1425.21 s，不能与1.95 token/s混写。各条程序的指令、历史与周期模型不同，图3不表示同输入下的硬件加速倍数，也不能证明最新RTL达到2 token/s。
 
 同一SoC数值测试读取265521040 B，按51333024周期计算有效读带宽约517.25 MB/s，为64-bit/100MHz理想带宽的64.66%。PE计算窗口有效槽为26834944/27157504=98.81%，DMA与Matrix重叠35010552周期。高计算窗口利用率与较低整token带宽效率可以同时存在，不能据此认定增减PE一定改善完整推理。
+
+### 6.5 独立同输入精度对照
+
+固定码本校准实验使用独立锁定的权重、tokenizer、输入样本和逐项参照，单独评价固定 affine W4 码本下的校准改进。其高精度权重与 AWQ checkpoint 分别校验，校准集、保留集、测试文本和评分程序也独立确定。因此下表仅在本组内比较，不与前述固定历史会话或周期数据排序。
+
+168 个 Decoder Linear 投影使用 12 条中英文校准文本、6 条保留文本和另 12 条局部测试文本；每个投影最多抽取 16 行。权重 group 大小为 128，逐投影拟合与保留测试的定义见独立报告。改进候选固定原 W4 code/zero point，拟合 group scale、裁剪比例和输出补偿项；不重新编码权重。该组结果以 AWQ 高精度算子输出为参照：
+
+| 方法 | 平均 NMSE | 中位 NMSE | 平均相对 L2 |
+| --- | ---: | ---: | ---: |
+| 项目基础 W4A8 | 0.00042734 | 0.00026141 | 0.017665 |
+| 固定码本尺度重构 | 0.00043741 | 0.00022831 | 0.017315 |
+| 尺度、裁剪与均值补偿 | 0.00039210 | 0.00022250 | 0.016578 |
+
+末项相对基础方案的平均 NMSE 降低 8.24%；普通尺度重构的平均 NMSE 则增加 2.36%。后者说明仅报告中位数会掩盖少数投影退化。独立测试不是拟合用的保留集，且局部 168 个投影的平均值不给出整模精度结论。
+
+![168 个投影的局部误差分布与三种固定码本方案](reports/_assets/quant_accuracy_20261013/fig03_project_layers.png)
+
+图4 固定码本校准在 168 个投影上的测试结果
+
+整模评分覆盖 12 条自编文本的 464 个 next-token 位置，以及 WikiText2 raw-v1 首批 2048 个输入 token 中 2032 个评分位置。两组文本分别使用自己的高精度参照，不能跨文本集合比较绝对 PPL。
+
+| 方法 | 自编文本 PPL | WikiText2 子集 PPL | 相对原始模型的 KL | Top-1 一致率 |
+| --- | ---: | ---: | ---: | ---: |
+| 原始高精度 | 70.2308 | 32.2085 | — | 100.00% |
+| AWQ 权重、高精度算子 | 79.2002 | 39.0323 | 0.18674 | 73.71% |
+| 项目基础 W4A8 | 93.3738 | 45.4547 | 0.39700 | 62.07% |
+| 固定码本尺度重构 | 92.7528 | 44.4010 | 0.40617 | 61.21% |
+| 尺度、裁剪与均值补偿 | 92.2819 | 44.6879 | 0.41539 | 63.58% |
+
+![两组固定文本上的完整模型困惑度对照](reports/_assets/quant_accuracy_20261013/fig06_full_ppl.png)
+
+图5 两组文本使用各自高精度参照计算的 PPL
+
+改进候选相对于项目基础方案，自编文本 PPL 降低 1.17%，WikiText2 子集 PPL 降低 1.69%，Top-1 一致率增加 1.51 个百分点；但 KL 由 0.39700 升至 0.41539。候选在另一组 AWQ teacher 相对评分中 NLL 有所下降，而 KL 也由 0.214076 升至 0.220582，未满足预先设置的“保留集 NLL 不增且 KL 下降”双条件。事实复述测试还出现候选只回答姓名、漏掉颜色的情况；另一个编号与颜色提示则回答正确。两种提示的差别说明单一成功例不足以证明信息保持稳定。
+
+困惑度由同一输入序列上的平均负对数概率计算。若目标序列含 $T$ 个评分位置，模型给真实下一个词元 $y_t$ 的概率为 $p(y_t\mid y_{<t})$，则
+
+$$
+\mathrm{NLL}=-\sum_{t=1}^{T}\log p(y_t\mid y_{<t}),\qquad
+\mathrm{PPL}=\exp(\mathrm{NLL}/T).
+$$
+
+比较完整词表分布时，teacher 分布 $p_t^*$ 与候选 $p_t$ 的平均 KL 为
+
+$$
+\mathrm{KL}=\frac{1}{T}\sum_{t=1}^{T}\sum_{v\in\mathcal V}
+p_t^*(v)\log\frac{p_t^*(v)}{p_t(v)}.
+$$
+
+PPL 只评价真实目标词元的平均概率，KL 则比较整个词表分布；二者可能朝不同方向变化。Top-1 一致率还只记录最大 logit 的类别是否相同，不能代表回答事实完整或自然停止。
+
+因此 168 投影的局部改善没有通过整模接受检查，改进候选不作为已接受的发布算法。这个结果与前述 LM Head 逐输出通道 scale 修复并不冲突：两组研究的权重包、输入和评价参照不同，后一修复针对的是另一次真实对话中发现的输出候选排序问题。完整实验条件、配对区间、三个生成样例和原始结果目录保存在独立对照报告中；逐次试验仍归入日志目录。
+
+### 6.6 独立 bit 精确整数算法比较
+
+独立整数算法研究将 APTQ+、GoQuant GEO、TR-PTQ、KVarN KV2 和 Flash 整数 W8A8+KV 应用于 Qwen2.5-0.5B 与 Qwen3-0.6B，并加入项目数值组织的迁移实现。该迁移使用 signed32 Q16.16 状态、整数激活与 bias；配置不同于本报告第 2 节的 CPU 数值合同，不能视为同一 package 的回归。每个模型计分 425 个位置，历史最长 256；不同方法的权重和 KV 位宽也不相同。完整适配方法和逐项结果见[独立 bit 精确仿真报告](reports/NPU整数定点量化五篇近期文献Bit精确仿真报告_优化版_20261014.md)。
+
+| 方法 | Qwen2.5 PPL / KL | Qwen3 PPL / KL | 主要差异 |
+| --- | ---: | ---: | --- |
+| 高精度参照 | 30.666 / 0 | 46.566 / 0 | 各模型自己的参照，不跨模型比较绝对 PPL |
+| 项目整数迁移 | 44.778 / 0.4092 | 73.849 / 0.5087 | 项目 W4 组织的独立 Q16.16 整数配置 |
+| RTN W4A8 | 52.242 / 0.5747 | 73.849 / 0.5087 | 新量化 W4 起点；Qwen3 同时是项目迁移的起点 |
+| APTQ+ | 1,821,703.603 / 11.1792 | 5,112,233.544 / 12.2530 | 本地定点适配严重退化，不能据此否定论文原配置 |
+| GoQuant GEO | 56.952 / 0.7850 | 92.521 / 0.8256 | 双基权重表示，执行需两组基点积 |
+| TR-PTQ 适配 | 54.069 / 0.6466 | 97.896 / 0.7253 | 误差还包括整数非线性和归一化参数适配 |
+| KVarN KV2 | 71.863 / 0.9512 | 123.546 / 1.0721 | 该短测试触发历史压缩，增加 KV 量化误差 |
+| Flash W8A8+KV | 34.401 / 0.0885 | 51.399 / 0.1172 | 权重升至 W8，使用稀疏字典压缩历史 KV |
+| down 双遍残差 | 43.164 / 0.3946 | 73.345 / 0.4866 | 只对 down projection 增加第二次 A8 编码和矩阵计算 |
+| down 分组 A8 | 43.495 / 0.3895 | 72.938 / 0.5025 | 以 128 通道为组动态统计 A8 |
+
+![Qwen2.5 与 Qwen3 的近期整数方法 PPL 对照](reports/_assets/quant_accuracy_bitexact_20261013/fig03_ppl.png)
+
+图6  第一组 425 评分位置的完整模型 PPL；纵轴采用对数刻度，详细方法条件见独立报告
+
+在此测试上，Flash W8A8+KV 的 PPL 最低，但其精度与 W4 方案并非相同存储或运算成本下的直接胜负。APTQ+ 在本地复现的 per-tensor INT4 与校准条件下严重退化，说明当前适配没有复现论文配置；不应把这一失败外推为该方法本身无效。双遍残差和分组 A8 在两个模型均有小幅 PPL 改善，但前者增加矩阵运算，后者增加动态分组统计及参数流量。逐项方法原理、内存估算、bit 精确范围与实测停止输出均见[独立整数方法报告](reports/NPU整数定点量化五篇近期文献Bit精确仿真报告_优化版_20261014.md)。
+
+该研究第二阶段冻结一套整数非均匀 KV 编码，在另一份新测试上重新评价 12 篇文本、每模型 3360 个评分位置。Qwen2.5 的 PPL/KL 从完整 Flash 的 32.4978/0.51509 降至 20.8758/0.06828；Qwen3 从 36.0686/0.23927 降至 29.6361/0.06279。双轴 min-max 编码的 Qwen2.5、Qwen3 PPL 分别为 20.9460、29.5672。该结果表明 KV 表示可显著影响长序列误差，但其主干使用 Flash 的 W8A8 与整数非线性，不能直接替代本项目 AWQ W4A8 decoder 的验收，也没有证明新 codec 已在 RTL 中实现。
+
+![冻结后的整数 KV 编码在独立新文本上的 PPL 对照](reports/_assets/quant_optimization_20261014/fig13_new_test.png)
+
+图7  12 篇独立文本上的整数 KV 编码结果；与第一组 425 位置图分开统计
 
 ## 7. 软硬件执行与验收约束
 
@@ -413,5 +514,10 @@ Matrix 的组部分和、零点校正、宽和、行统计和最终重量化应�
 4. Lin Y, Tang H, Yang S, et al. QServe: W4A8KV4 Quantization and System Co-design for Efficient LLM Serving. 2024. [论文](https://arxiv.org/html/2405.04532v2)，[官方实现](https://github.com/mit-han-lab/omniserve)。
 5. Shao W, Chen M, Zhang Z, et al. OmniQuant: Omnidirectionally Calibrated Quantization for Large Language Models. ICLR, 2024. [论文](https://arxiv.org/html/2308.13137v3)，[官方实现](https://github.com/OpenGVLab/OmniQuant)。
 6. Hu X, Cheng Y, Yang D, et al. I-LLM: Efficient Integer-Only Inference for Fully-Quantized Low-Bit Large Language Models. 2024. [论文](https://arxiv.org/html/2405.17849v2)。
+7. Levy E, Teman A, Pugachov Y. TR-PTQ: High-Accuracy Integer-Only Transformer Post Training Quantization via Taylor Region Reformulation. 2026, arXiv preprint v1. [论文](https://arxiv.org/abs/2610.09969)。
+8. Zhao S, Kim M, Hooper C, et al. LLM Inference in a Flash! 2026, arXiv preprint v1. [论文](https://arxiv.org/abs/2609.16161)。
+9. Guan Z, Chen Z, Wu D, Shen A, Guo Y, Su Y, Chesi G, Huang M, Wong N, Yu H. APTQ+: Attention-FFN-aware Post-Training Quantization for a Layer-wise LLM Accelerator on FPGA. IEEE TCAD, Early Access, 2026. [论文](https://doi.org/10.1109/TCAD.2026.3697679)。
+10. Xiang M, Luo T, Wang B. GoQuant: Geometric Orthogonal Residual Projection for Multiplier-Free Power-of-Two Transformer Quantization. 2026. [论文](https://arxiv.org/abs/2605.26092v5)。
+11. Muller L K, Bich P, Boretti C, et al. KVarN: Variance-Normalized KV-Cache Quantization Mitigates Error Accumulation in Reasoning Tasks. 2026, arXiv preprint v1. [论文](https://arxiv.org/abs/2606.03458)。
 
-文献方法对照按以上原始论文核验。完整逐次实验和机器结果索引独立保存在日志目录，图表数据与绘图脚本位于 [_assets/llm_quantization_method](_assets/llm_quantization_method/README.md)。
+文献方法对照按原始论文核验。QQQ 强调逐 token 激活及权重侧通道/分组量化；QServe 联合设计 QoQ 格式、GPU 解包与 KV4 注意力；OmniQuant 以可训练裁剪和等价变换优化 block 输出；I-LLM 把动态归一化和非线性纳入整数执行。五种补充方法中，APTQ+ 是 IEEE TCAD Early Access 论文；TR-PTQ、LLM Inference in a Flash!、GoQuant 与 KVarN 在本报告撰写时为 arXiv 预印本。它们的对象分别涉及层级/子层二阶量化、Flash 存算一体、乘法器减少的双基表示、KV cache，而非同一 W4A8 算法的直接竞赛。实验适配结果只评价本地实现，不代表对原论文完整复现。文献所报精度或加速数字不能直接当作本项目指标。逐次实验和原始数据索引独立保存在日志目录；本报告汇总图表的 CSV 与绘图脚本位于 [_assets/llm_quantization_method](_assets/llm_quantization_method/README.md)。

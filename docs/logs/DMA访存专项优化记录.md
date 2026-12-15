@@ -1418,3 +1418,7 @@ engine-test` 通过真实 banked L1，64B 为 61 周期、1KiB 为 241 周期（
 DMA active 也下降约29%，但 active 周期不是 AXI 有效 beat。DDR 载荷按实际 COPY/SPLIT 端点统计，未包含 burst padding、descriptor、延迟和方向切换；总周期来自当前指令级 CModel 调度模型。该结果证明通用编译路径的流量消除、正确性和跨引擎重叠，不是 DDR-timing SoC 性能。减少搬运后 DMA/compute overlap 的绝对计数可以降低，不据此判退。
 
 远端 `ua437-tcp-relay` 108 项回归通过；证据 `.work/core_row_reductions_20261008/{comparison.json,final_comparison.log,final_regression.log}`。测试覆盖正常发布、feature/mask/alias/partial 拒绝、DMA块范围及逻辑/物理部分区间的依赖保留。Q25FUL2 独立静态 LLM linker 尚未迁移；没有新增 RTL、PE 或硬件 RAM，也没有宣称完整 token 的 DDR90%、PE95% 或 token/s 目标已达成。
+
+### DDR 时序模型参数与审查边界记录
+
+2026-09-09 的 MIF 窗口审查曾用 `DDR_T_CCD=2` 且关闭 LFM static DDR timing 的参数估算连续传输上限，该估算为 4 byte/cycle，不能用于 2 token/s 性能证明。后续模型 SoC 性能测试要求启用 `ENABLE_DDR_SIM=1`、`DDR_SIM_ENABLE_TIMING=1`、`DDR_T_CCD=1`，启动日志应打印 `SOC_DDR_MODEL enabled=1 timing=1 ... t_ccd=1`。该配置下仿真模型的连续数据拍上限为 8 byte/cycle；完整 token 周期仍须计入首拍、换行、仲裁和回压。此记录说明模型参数与估算边界，不表示板级 DDR 的实测带宽。

@@ -1,108 +1,74 @@
 <?xml version='1.0' encoding='utf-8'?>
 <mxfile host="Electron" agent="NPU design specification" version="31.3.2" compressed="false">
-  <diagram id="44933a0d2289" name="Page-1">
-    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1056" math="1" shadow="0">
+  <diagram id="7d95a0558181" name="Page-1">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1700" pageHeight="1040" background="#FFFFFF" math="1" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="v2" value="&lt;b&gt;复杂数学执行单元子模块连接&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=30;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="40" y="14" width="1520" height="52" as="geometry" />
+        <mxCell id="v2" value="&lt;b&gt;Complex 算子、共享算术与存储连接&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=30;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="14" width="1620" height="52" as="geometry" />
         </mxCell>
-        <mxCell id="v3" value="&lt;b&gt;接口关系&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="48" y="78" width="190" height="28" as="geometry" />
+        <mxCell id="v3" value="&lt;b&gt;Complex Engine&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FBFF;strokeColor=#2563EB;strokeWidth=1.6;fontFamily=Noto Sans CJK SC;fontSize=24;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=top;spacing=8;arcSize=12;arcSize=4;spacingTop=12;spacingLeft=24;container=1;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="45" y="95" width="1610" height="850" as="geometry" />
         </mxCell>
-        <mxCell id="v4" value="&lt;b&gt;发起方&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="290" y="78" width="400" height="28" as="geometry" />
+        <mxCell id="v4" value="&lt;b&gt;Complex Task Context&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;opcode、地址、形状、dtype 与静态参数&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#CCFBF1;strokeColor=#0F766E;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=21;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="620" y="145" width="460" height="120" as="geometry" />
         </mxCell>
-        <mxCell id="v5" value="&lt;b&gt;接收方&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="1010" y="78" width="400" height="28" as="geometry" />
+        <mxCell id="v5" value="&lt;b&gt;任务路由与单任务上下文&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;按 opcode 选择 Legacy 控制器或连续流算子&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=21;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="620" y="320" width="460" height="140" as="geometry" />
         </mxCell>
-        <mxCell id="v6" value="&lt;b&gt;任务握手&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="45" y="118" width="205" height="94" as="geometry" />
+        <mxCell id="v6" value="&lt;b&gt;Legacy 数值控制路径&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;ACT / Softmax / Norm 与兼容逐步控制&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=21;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="105" y="515" width="470" height="150" as="geometry" />
         </mxCell>
-        <mxCell id="v7" value="&lt;b&gt;复杂数学任务&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;函数、地址、形状与 scale&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#CCFBF1;strokeColor=#0F766E;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="290" y="118" width="400" height="94" as="geometry" />
+        <mxCell id="v7" value="&lt;b&gt;连续流算子&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;RoPE、Dynamic A8、FP32 MAC/SUM、在线 Softmax/PV、MIXED_FMA&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=21;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1125" y="515" width="470" height="150" as="geometry" />
         </mxCell>
-        <mxCell id="v8" value="&lt;b&gt;复杂数学控制器&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;行列、阶段与统计控制&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1010" y="118" width="400" height="94" as="geometry" />
+        <mxCell id="v8" value="&lt;b&gt;Arithmetic Fabric + 双逻辑请求 FIFO&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;每个 owner 两项；按 tag 归属结果&lt;br&gt;两个逻辑入口仲裁到单个算术流水&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=21;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="600" y="710" width="500" height="130" as="geometry" />
         </mxCell>
-        <mxCell id="e9" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#2563EB;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v7" target="v8">
+        <mxCell id="v9" value="&lt;b&gt;单个物理 mixed-FMA word 流水&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;FP32 处理单元素；FP16 每 word 四组顺序处理&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=21;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+          <mxGeometry x="600" y="850" width="500" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="e10" value="" style="edgeStyle=none;rounded=0;html=1;strokeColor=#2563EB;strokeWidth=3;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="v4" target="v5">
           <mxGeometry relative="1" x="0" y="0" as="geometry" />
         </mxCell>
-        <mxCell id="v10" value="&lt;b&gt;阶段控制&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="45" y="236" width="205" height="94" as="geometry" />
+        <mxCell id="e11" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#2563EB;strokeWidth=3;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=0;exitY=0.85;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="v5" target="v6">
+          <mxGeometry relative="1" x="0" y="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="590" y="460" />
+              <mxPoint x="340" y="460" />
+            </Array>
+          </mxGeometry>
         </mxCell>
-        <mxCell id="v11" value="&lt;b&gt;复杂数学控制器&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;行列、阶段与统计控制&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="290" y="236" width="400" height="94" as="geometry" />
+        <mxCell id="e12" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#2563EB;strokeWidth=3;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.85;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="v5" target="v7">
+          <mxGeometry relative="1" x="0" y="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="1110" y="460" />
+              <mxPoint x="1360" y="460" />
+            </Array>
+          </mxGeometry>
         </mxCell>
-        <mxCell id="v12" value="&lt;b&gt;复杂数学数据通路&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;整数解包、FP32 转换与写回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1010" y="236" width="400" height="94" as="geometry" />
+        <mxCell id="e13" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#D97706;strokeWidth=3;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;startArrow=block;startFill=1;exitX=1;exitY=0.65;exitDx=0;exitDy=0;entryX=0;entryY=0.35;entryDx=0;entryDy=0;" edge="1" parent="1" source="v6" target="v8">
+          <mxGeometry relative="1" x="0" y="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="590" y="620" />
+              <mxPoint x="590" y="770" />
+            </Array>
+          </mxGeometry>
         </mxCell>
-        <mxCell id="e13" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#2563EB;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v11" target="v12">
+        <mxCell id="e14" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#D97706;strokeWidth=3;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;startArrow=block;startFill=1;exitX=0;exitY=0.65;exitDx=0;exitDy=0;entryX=1;entryY=0.35;entryDx=0;entryDy=0;" edge="1" parent="1" source="v7" target="v8">
+          <mxGeometry relative="1" x="0" y="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="1110" y="620" />
+              <mxPoint x="1110" y="770" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e15" value="" style="edgeStyle=none;rounded=0;html=1;strokeColor=#D97706;strokeWidth=3;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;startArrow=block;startFill=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="v8" target="v9">
           <mxGeometry relative="1" x="0" y="0" as="geometry" />
         </mxCell>
-        <mxCell id="v14" value="&lt;b&gt;访存 / 数学状态&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="45" y="354" width="205" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v15" value="&lt;b&gt;复杂数学数据通路&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;整数解包、FP32 转换与写回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="290" y="354" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v16" value="&lt;b&gt;复杂数学控制器&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;行列、阶段与统计控制&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1010" y="354" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="e17" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#059669;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v15" target="v16">
-          <mxGeometry relative="1" x="0" y="0" as="geometry" />
-        </mxCell>
-        <mxCell id="v18" value="&lt;b&gt;标量数学请求&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;双向请求与返回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="45" y="472" width="205" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v19" value="&lt;b&gt;复杂数学数据通路&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;整数解包、FP32 转换与写回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="290" y="472" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v20" value="&lt;b&gt;数学函数序列&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;Exp / Recip / RecipSqrt / 激活函数&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1010" y="472" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="e21" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#D97706;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;startArrow=block;startFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v19" target="v20">
-          <mxGeometry relative="1" x="0" y="0" as="geometry" />
-        </mxCell>
-        <mxCell id="v22" value="&lt;b&gt;FP32 运算&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;双向请求与返回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="45" y="590" width="205" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v23" value="&lt;b&gt;数学函数序列&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;Exp / Recip / RecipSqrt / 激活函数&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="290" y="590" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v24" value="&lt;b&gt;共享 FP32 算术&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;加、减和乘的顺序执行&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1010" y="590" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="e25" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#D97706;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;startArrow=block;startFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v23" target="v24">
-          <mxGeometry relative="1" x="0" y="0" as="geometry" />
-        </mxCell>
-        <mxCell id="v26" value="&lt;b&gt;整数张量&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;双向请求与返回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="45" y="708" width="205" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v27" value="&lt;b&gt;复杂数学数据通路&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;整数解包、FP32 转换与写回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="290" y="708" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v28" value="&lt;b&gt;L1BUF 子系统&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;64-bit 请求与响应&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1010" y="708" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="e29" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#7C3AED;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;startArrow=block;startFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v27" target="v28">
-          <mxGeometry relative="1" x="0" y="0" as="geometry" />
-        </mxCell>
-        <mxCell id="v30" value="&lt;b&gt;完成消息&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;单向传递&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="45" y="826" width="205" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v31" value="&lt;b&gt;复杂数学控制器&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;行列、阶段与统计控制&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="290" y="826" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="v32" value="&lt;b&gt;复杂数学完成&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;状态、地址与进度&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D1FAE5;strokeColor=#059669;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
-          <mxGeometry x="1010" y="826" width="400" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="e33" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#059669;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v31" target="v32">
-          <mxGeometry relative="1" x="0" y="0" as="geometry" />
-        </mxCell>
-        <mxCell id="v34" value="每行独立表示一项逻辑连接；同名方框表示同一模块的不同接口。" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#475569;spacing=0;" vertex="1" parent="1">
-          <mxGeometry x="45" y="1008" width="1460" height="24" as="geometry" />
+        <mxCell id="v16" value="&lt;b&gt;两路请求用于缓冲客户端并发；共享算术资源的数量为一个，FP16 word 的四个 half 依次处理。L1 与同步行 RAM 接口见正文端口表。&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#475569;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="70" y="970" width="1560" height="35" as="geometry" />
         </mxCell>
       </root>
     </mxGraphModel>

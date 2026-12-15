@@ -4,7 +4,7 @@
 
 稳态 decode 的目标是 100 MHz 下每个新 token 不超过 50,000,000 cycle，即至少 2 token/s。prefill 单独计量。
 
-当前代码还不能证明已经达到目标。2026-09-09 对已能生成的真实静态片段逐段执行参考 CModel：4K context 的独立片段串行合计为 **129,471,829 cycle/token**，即 **0.772 token/s**；2K 为 **114,389,077 cycle/token**，即 0.874 token/s。它比 50,000,000-cycle 目标多 79,471,829 cycle。这个结果使用 CModel 的理想 8 byte/cycle DMA 估算和固定事务延迟，不接入 SoC DDR 控制器时序、仲裁或命令取指；它反映当前 cmd128 顺序、L1/engine 模型和任务依赖，已足以证明“把现有片段按当前 ordered 方式拼接”不能实现 2 token/s。
+现有 CModel 组件串行基线高于目标：4K context 为 129,471,829 cycle/token（0.772 token/s），2K 为 114,389,077 cycle/token（0.874 token/s）。它们基于理想 8 byte/cycle DMA 和固定事务延迟，不包含 SoC DDR 控制器时序、仲裁或命令取指，因此只能证明当前 ordered 片段串接方式不足以达到目标，不能作为 SoC 性能实测。逐项运行和归因见[串行与T17验证日志](logs/LFM2.5性能预算串行与T17验证记录.md)。
 
 真实 GGUF 权重按旧 Q4/Q6 planner 全量展开后，Matrix 在无停顿的两周期 L1 测试模型中需要 18,207,872 cycle，Complex 归约需要 38,747,392 cycle。二者串行时已经达到 56,955,264 cycle；即使实现指令级 A 保留，仍为 53,643,354 cycle，尚未包括 Attention、ShortConv 非线性部分、DDR 等待和 CPU 工作。现在已有一份将 16 层、末级 Norm、LM Head 和 Argmax 连续汇编并实际执行的固定位置整 token program：T=17（编译 context=32、position=16）为 99,440,212 CModel cycle，即 1.006 token/s。它证明整条命令和数据路径连通，但同样不冒充 SoC 整 token 实测值；4K 的 129,471,829 仍是独立组件在另一工作负载上的严格串行和。
 
