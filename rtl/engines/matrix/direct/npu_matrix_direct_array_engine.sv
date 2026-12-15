@@ -262,9 +262,9 @@ module npu_matrix_direct_array_engine #(
       panel_read_hold_b_only_q <= 1'b0;
       panel_read_hold_compact_a_q <= 1'b0;
       panel_read_hold_dtype_q <= 2'd0;
-      panel_read_hold_a_base_q <= 20'd0;
-      panel_read_hold_b_base_q <= 20'd0;
-      panel_read_hold_c_base_q <= 20'd0;
+      panel_read_hold_a_base_q <= 21'd0;
+      panel_read_hold_b_base_q <= 21'd0;
+      panel_read_hold_c_base_q <= 21'd0;
       panel_read_hold_group_q <= 15'd0;
       panel_read_hold_pair_q <= 3'd0;
     end else if (panel_read_hold_valid_q) begin

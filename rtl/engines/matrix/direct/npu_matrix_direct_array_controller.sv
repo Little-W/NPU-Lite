@@ -511,10 +511,10 @@ module npu_matrix_direct_array_controller #(
       accumulate_c_q <= 1'b0;
       awq_group_index_q <= 6'd0;
       awq_group_has_next_q <= 1'b0;
-      requant_addr_q <= 20'd0;
-      a_tile_base_q <= 20'd0;
-      a_panel_addr_q <= 20'd0;
-      b_tile_base_q <= 20'd0;
+      requant_addr_q <= 21'd0;
+      a_tile_base_q <= 21'd0;
+      a_panel_addr_q <= 21'd0;
+      b_tile_base_q <= 21'd0;
       quant_issue_pair_q <= 3'd0;
       quant_issue_slice_q <= 4'd0;
       quant_response_count_q <= 4'd0;
@@ -685,7 +685,7 @@ module npu_matrix_direct_array_controller #(
             if (compact_c_q ? l1_rsp_status_i != 3'd0
                             : panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
-              fault_addr_q <= {28'd0, c_tile_base_q[20:0]};
+              fault_addr_q <= {27'd0, c_tile_base_q[20:0]};
               state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else if (accum_response_count_q == 4'd7) begin
               accum_response_count_q <= 4'd8;
@@ -708,11 +708,11 @@ module npu_matrix_direct_array_controller #(
           if (l1_rsp_valid_i && l1_rsp_ready_o) begin
             if (l1_rsp_status_i != 3'd0) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
-              fault_addr_q <= {27'd0,
+              fault_addr_q <= {26'd0,
                 ({1'b0, a_tile_base_q} +
                  (compact_a_q
-                   ? {8'd0, a_cache_response_count_q, 3'd0}
-                   : {4'd0, a_cache_response_count_q, 7'd0}))};
+                   ? {9'd0, a_cache_response_count_q, 3'd0}
+                   : {5'd0, a_cache_response_count_q, 7'd0}))};
               state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else if ({5'd0, a_cache_response_count_q} + 1'b1 >=
                          group_count_q) begin
@@ -737,7 +737,7 @@ module npu_matrix_direct_array_controller #(
           if (panel_rsp_valid_i && panel_rsp_ready_o) begin
             if (panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
-              fault_addr_q <= {28'd0, a_tile_base_q[20:0]};
+              fault_addr_q <= {27'd0, a_tile_base_q[20:0]};
               state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else begin
               spatial_context_q <= 4'd0;
@@ -752,7 +752,7 @@ module npu_matrix_direct_array_controller #(
             request_group_q <= request_group_q + 1'b1;
           if (panel_rsp_valid_i && panel_rsp_ready_o && panel_response_error) begin
             status_q <= NPU_STATUS_BUS_SLVERR;
-            fault_addr_q <= {28'd0, a_tile_base_q[20:0]};
+            fault_addr_q <= {27'd0, a_tile_base_q[20:0]};
             state_q <= npu_matrix_direct_array_pkg::ST_DONE;
           end else if (compute_step_ready_i) begin
             if (compute_last_context_o) begin
@@ -779,7 +779,7 @@ module npu_matrix_direct_array_controller #(
           if (panel_rsp_valid_i && panel_rsp_ready_o &&
               panel_response_error) begin
             status_q <= NPU_STATUS_BUS_SLVERR;
-            fault_addr_q <= {28'd0, a_tile_base_q[20:0]};
+            fault_addr_q <= {27'd0, a_tile_base_q[20:0]};
             state_q <= npu_matrix_direct_array_pkg::ST_DONE;
           end else if (!compute_pipeline_pending_i) begin
             output_pair_q <= 3'd0;
@@ -817,7 +817,7 @@ module npu_matrix_direct_array_controller #(
               ((!compact_c_q && panel_rsp_valid_i && panel_rsp_ready_o) &&
                panel_response_error)) begin
             status_q <= NPU_STATUS_BUS_SLVERR;
-            fault_addr_q <= {28'd0, c_tile_base_q[20:0]};
+            fault_addr_q <= {27'd0, c_tile_base_q[20:0]};
             state_q <= npu_matrix_direct_array_pkg::ST_DONE;
           end else begin
             if ((compact_c_q && l1_rsp_valid_i && l1_rsp_ready_o) ||
@@ -838,7 +838,7 @@ module npu_matrix_direct_array_controller #(
             if (compact_c_q ? l1_rsp_status_i != 3'd0
                             : panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
-              fault_addr_q <= {28'd0, c_tile_base_q[20:0]};
+              fault_addr_q <= {27'd0, c_tile_base_q[20:0]};
               state_q <= npu_matrix_direct_array_pkg::ST_DONE;
             end else if (output_response_count_q == 4'd7) begin
               if (q4_block_partials_q || q6_block_partials_q) begin
@@ -904,11 +904,11 @@ module npu_matrix_direct_array_controller #(
               awq_group_has_next_q <=
                   {1'b0,awq_group_index_q} + 7'd2 < {1'b0,awq_group_count_q};
               requant_addr_q <= requant_addr_q +
-                (ultra_compact_requant_q ? 20'd64 :
-                 compact_requant_q ? 20'd128 : 20'd192);
-              a_tile_base_q <= a_tile_base_q + 20'd128;
-              a_panel_addr_q <= a_tile_base_q + 20'd128;
-              b_tile_base_q <= b_tile_base_q + 20'd1024;
+                (ultra_compact_requant_q ? 21'd64 :
+                 compact_requant_q ? 21'd128 : 21'd192);
+              a_tile_base_q <= a_tile_base_q + 21'd128;
+              a_panel_addr_q <= a_tile_base_q + 21'd128;
+              b_tile_base_q <= b_tile_base_q + 21'd1024;
               accumulate_c_q <= 1'b0;
               request_group_q <= 15'd0;
               compute_group_q <= 15'd0;
@@ -952,7 +952,7 @@ module npu_matrix_direct_array_controller #(
           if (l1_rsp_valid_i && l1_rsp_ready_o) begin
             if (l1_rsp_status_i != 3'd0) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
-              fault_addr_q <= {27'd0,
+              fault_addr_q <= {26'd0,
                 ({1'b0, c_tile_base_q} +
                  {15'd0, quant_chunk_q, 3'd0})};
               state_q <= npu_matrix_direct_array_pkg::ST_DONE;
@@ -996,11 +996,11 @@ module npu_matrix_direct_array_controller #(
       if (a_cache_profile_prefetch && l1_rsp_valid_i && l1_rsp_ready_o) begin
         if (l1_rsp_status_i != 3'd0) begin
           status_q <= NPU_STATUS_BUS_SLVERR;
-          fault_addr_q <= {27'd0,
+          fault_addr_q <= {26'd0,
             ({1'b0, a_cache_load_base} +
              (compact_a_q
-               ? {8'd0, a_cache_response_count_q, 3'd0}
-               : {4'd0, a_cache_response_count_q, 7'd0}))};
+               ? {9'd0, a_cache_response_count_q, 3'd0}
+               : {5'd0, a_cache_response_count_q, 7'd0}))};
           state_q <= npu_matrix_direct_array_pkg::ST_DONE;
         end else begin
           a_cache_response_count_q <= a_cache_response_count_q + 1'b1;
@@ -1015,11 +1015,11 @@ module npu_matrix_direct_array_controller #(
           panel_rsp_ready_o) begin
         if (panel_response_error) begin
           status_q <= NPU_STATUS_BUS_SLVERR;
-          fault_addr_q <= {26'd0,
+          fault_addr_q <= {25'd0,
             ({2'b0, requant_addr_q} +
              {2'b0, awq_profile_record_bytes} +
              (quant_profile_prefetch_response_count_q[0]
-               ? 22'd128 : 22'd0))};
+               ? 23'd128 : 23'd0))};
           state_q <= npu_matrix_direct_array_pkg::ST_DONE;
         end else begin
           quant_profile_prefetch_response_count_q <=

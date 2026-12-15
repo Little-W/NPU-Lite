@@ -4,33 +4,36 @@ module npu_matrix_parallel_pe_bank #(
   parameter int unsigned PLANES=8,COLUMNS=16,TAG_WIDTH=12,
   localparam int unsigned PE_COUNT=PLANES*COLUMNS
 )(
-  input logic clk_i,reset_n,clear_i,operand_clear_i,parallel_mode_i,
-  input logic [1:0] dtype_i,input logic w4a8_i,w6a8_i,
-  input logic legacy_valid_i,output logic legacy_ready_o,
-  input logic [3:0] legacy_context_i,legacy_read_context_i,
-  input logic [COLUMNS-1:0] legacy_mask_i,
-  input logic [COLUMNS*64-1:0] legacy_a_i,
-  input logic [COLUMNS*32-1:0] legacy_b_i,
-  input logic seed_valid_i,input logic [3:0] seed_context_i,
-  input logic [COLUMNS-1:0] seed_mask_i,
-  input logic [COLUMNS*48-1:0] seed_data_i,
-  output logic [COLUMNS*48-1:0] legacy_result_o,
-  input logic s_valid_i,output logic s_ready_o,
-  input logic s_first_i,s_last_i,input logic [TAG_WIDTH-1:0] s_tag_i,
-  input logic [PLANES-1:0] s_plane_mask_i,
-  input logic [COLUMNS-1:0] s_column_mask_i,
-  input logic [PLANES*64-1:0] s_a_i,
-  input logic [PLANES*COLUMNS*32-1:0] s_b_i,
-  output logic m_valid_o,input logic m_ready_i,
-  output logic [PLANES*COLUMNS*48-1:0] m_partial_o,
-  output logic [TAG_WIDTH-1:0] m_tag_o,
-  output logic pipeline_pending_o,physical_step_o,
-  output logic [$clog2(PE_COUNT+1)-1:0] active_pe_count_o
+  input wire clk_i,reset_n,clear_i,operand_clear_i,parallel_mode_i,
+  input wire [1:0] dtype_i,input wire w4a8_i,w6a8_i,
+  input wire legacy_valid_i,output wire legacy_ready_o,
+  input wire [3:0] legacy_context_i,legacy_read_context_i,
+  input wire [COLUMNS-1:0] legacy_mask_i,
+  input wire [COLUMNS*64-1:0] legacy_a_i,
+  input wire [COLUMNS*32-1:0] legacy_b_i,
+  input wire seed_valid_i,input wire [3:0] seed_context_i,
+  input wire [COLUMNS-1:0] seed_mask_i,
+  input wire [COLUMNS*48-1:0] seed_data_i,
+  output wire [COLUMNS*48-1:0] legacy_result_o,
+  input wire s_valid_i,output wire s_ready_o,
+  input wire s_first_i,s_last_i,input wire [TAG_WIDTH-1:0] s_tag_i,
+  input wire [PLANES-1:0] s_plane_mask_i,
+  input wire [COLUMNS-1:0] s_column_mask_i,
+  input wire [PLANES*64-1:0] s_a_i,
+  input wire [PLANES*COLUMNS*32-1:0] s_b_i,
+  output wire m_valid_o,input wire m_ready_i,
+  output wire [PLANES*COLUMNS*48-1:0] m_partial_o,
+  output wire [TAG_WIDTH-1:0] m_tag_o,
+  output wire pipeline_pending_o,physical_step_o,
+  output wire [$clog2(PE_COUNT+1)-1:0] active_pe_count_o
 );
-  (* ASYNC_REG="TRUE" *) logic [1:0] startup_q;
+  logic [1:0] startup_q;
   logic [1:0] compute_context_q,result_context,end_context_q;
   logic [3:0] context_busy_q;
-  logic group_open_q,end_valid_q,result_valid,result_ready;
+  logic end_valid_q,result_valid,result_ready;
+`ifndef SYNTHESIS
+  logic group_open_q;
+`endif
   logic [TAG_WIDTH-1:0] context_tag_q[4];
   logic [PE_COUNT-1:0] context_mask_q[4];
   wire available=!context_busy_q[compute_context_q];
@@ -92,13 +95,19 @@ module npu_matrix_parallel_pe_bank #(
     .m_data_o(result_context),.empty_after_o());
   always_ff @(posedge clk_i or negedge reset_n)begin
     if(!reset_n)begin
-      startup_q<=0;compute_context_q<=0;context_busy_q<=0;group_open_q<=0;
+      startup_q<=0;compute_context_q<=0;context_busy_q<=0;
+`ifndef SYNTHESIS
+      group_open_q<=0;
+`endif
       input_valid_q<=0;end_valid_q<=0;end_context_q<=0;
       for(integer c=0;c<16;c++)legacy_initialized_q[c]<=0;
     end else begin
       startup_q<={startup_q[0],1'b1};
       if(clear_i)begin
-        compute_context_q<=0;context_busy_q<=0;group_open_q<=0;
+        compute_context_q<=0;context_busy_q<=0;
+`ifndef SYNTHESIS
+        group_open_q<=0;
+`endif
         input_valid_q<=0;end_valid_q<=0;
         for(integer c=0;c<16;c++)legacy_initialized_q[c]<=0;
       end else begin
@@ -109,7 +118,9 @@ module npu_matrix_parallel_pe_bank #(
         if(accept_parallel)begin
           if(s_first_i)context_busy_q[compute_context_q]<=1;
           if(s_last_i)compute_context_q<=compute_context_q+1'b1;
+`ifndef SYNTHESIS
           group_open_q<=!s_last_i;
+`endif
         end
         if(seed)
           legacy_initialized_q[seed_context_i]<=legacy_initialized_q[seed_context_i] | seed_mask_i;
@@ -143,9 +154,9 @@ module npu_matrix_parallel_pe_bank #(
     // 只有plane0接收传统context[3:0]。其余plane仅使用四个split-K结果context。
     localparam int CONTEXTS=p==0 ? 16 : 4;
     localparam int CONTEXT_W=$clog2(CONTEXTS);
-    (* ASYNC_REG="TRUE",DONT_TOUCH="TRUE" *) logic [1:0] reset_release_q;
-    (* DONT_TOUCH="TRUE" *) logic [1:0] dtype_q;
-    (* DONT_TOUCH="TRUE" *) logic w4_q,w6_q,clear_q;
+    logic [1:0] reset_release_q;
+    logic [1:0] dtype_q;
+    logic w4_q,w6_q,clear_q;
     always_ff @(posedge clk_i or negedge reset_n)
       if(!reset_n)reset_release_q<=0;
       else reset_release_q<={reset_release_q[0],1'b1};

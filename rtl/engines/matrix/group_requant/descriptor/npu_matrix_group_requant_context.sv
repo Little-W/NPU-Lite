@@ -1,11 +1,11 @@
 module npu_matrix_group_requant_context (
-  input logic clk_i,
-  input logic reset_n,
-  input logic task_fire_i,
-  input logic batch_advance_i,
-  input logic check_state_i,
-  input logic [2047:0] desc_i,
-  output npu_matrix_group_requant_context_pkg::npu_matrix_group_requant_context_t context_o
+  input  wire clk_i,
+  input  wire reset_n,
+  input  wire task_fire_i,
+  input  wire batch_advance_i,
+  input  wire check_state_i,
+  input  wire [2047:0] desc_i,
+  output wire npu_matrix_group_requant_context_pkg::npu_matrix_group_requant_context_t context_o
 );
   npu_matrix_group_requant_context_pkg::npu_matrix_group_requant_context_t context_q;
   // batch 行跨度只供本寄存器模块推进基址，属于私有状态，不从上下文接口导出。
@@ -49,11 +49,11 @@ module npu_matrix_group_requant_context (
       context_q.output_bytes <= desc_i[32'h78*8 +: 64];
     end else begin
       if (check_state_i) begin
-        batch_activation_stride_q <= (21'(context_q.desc_k)+20'd7)&21'h1ffff8;
-        batch_output_stride_q <= ((context_q.desc_n<<1)+20'd7)&21'h1ffff8;
-        batch_wide_stride_q <= context_q.desc_n<<3;
-        batch_shift_stride_q <= (context_q.desc_n+20'd7)&21'h1ffff8;
-        batch_summary_stride_q <= 20'(context_q.desc_total_tiles)<<5;
+        batch_activation_stride_q <= (21'(context_q.desc_k)+21'd7)&21'h1ffff8;
+        batch_output_stride_q <= ((21'(context_q.desc_n)<<1)+21'd7)&21'h1ffff8;
+        batch_wide_stride_q <= 21'(context_q.desc_n)<<3;
+        batch_shift_stride_q <= (21'(context_q.desc_n)+21'd7)&21'h1ffff8;
+        batch_summary_stride_q <= 21'(context_q.desc_total_tiles)<<5;
       end
       if (batch_advance_i) begin
         if (context_q.desc_phase == 2'd3)

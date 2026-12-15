@@ -79,7 +79,7 @@ module npu_matrix_direct_command_config (
       last_a_group_o <= 4'd3;
       last_b_group_o <= 2'd3;
       result_only_o <= 1'b0;
-      c_tile_base_o <= 20'd0;
+      c_tile_base_o <= 21'd0;
     end else if (capture_i) begin
       base_valid_o <= base_valid_i;
       dtype_o <= dtype_a_i;

@@ -184,12 +184,12 @@ module npu_matrix_direct_l1_interface (
     ? c_tile_base_i + {14'd0, quant_chunk_i, 3'd0}
     : a_cache_load_active_o
     ? a_cache_load_base_o + (compact_a_i
-        ? {7'd0, a_cache_request_count_i, 3'd0}
-        : {3'd0, a_cache_request_count_i, 7'd0})
+        ? {8'd0, a_cache_request_count_i, 3'd0}
+        : {4'd0, a_cache_request_count_i, 7'd0})
     : c_tile_base_i + ((q4_block_partials_i || q6_block_partials_i)
-        ? {7'd0, partial_block_i, 6'd0} : 20'd0) +
-      (compact_c_store_request ? {14'd0, output_pair_i, 3'd0}
-        : {13'd0, accum_request_count_i, 3'd0});
+        ? {8'd0, partial_block_i, 6'd0} : 21'd0) +
+      (compact_c_store_request ? {15'd0, output_pair_i, 3'd0}
+        : {14'd0, accum_request_count_i, 3'd0});
   assign l1_req_wdata_o = quant_c_store_request
     ? quant_chunk_data_i[63:0] : output_word_i;
   assign l1_req_wstrb_o = compact_c_store_request || quant_c_store_request

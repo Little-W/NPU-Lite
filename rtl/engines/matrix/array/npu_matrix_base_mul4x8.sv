@@ -1,20 +1,21 @@
-/* Combinational signed/unsigned 4x8 base multiplier shared by Matrix modes. */
+// 共享组合 4x8 有符号/无符号基础乘法单元，供 Matrix 各精度模式复用。
 module npu_matrix_base_mul4x8 #(
-  parameter integer A_SIGN_MODE = -1,
-  parameter integer B_SIGN_MODE = -1,
-  parameter bit FPGA_DSP_ENABLE = 1'b0
+  parameter integer A_SIGN_MODE     = -1,
+  parameter integer B_SIGN_MODE     = -1,
+  parameter bit     FPGA_DSP_ENABLE = 1'b0
 ) (
-  input  npu_engine_pkg::npu_matrix_cell_operand4_t a_i,
-  input  npu_engine_pkg::npu_matrix_cell_operand8_t b_i,
+  input  wire npu_engine_pkg::npu_matrix_cell_operand4_t a_i,        // 4-bit 乘数 A
+  input  wire npu_engine_pkg::npu_matrix_cell_operand8_t b_i,        // 8-bit 乘数 B
   /* verilator lint_off UNUSEDSIGNAL */
-  input  logic       a_signed_i,
-  input  logic       b_signed_i,
+  input  wire                                            a_signed_i, // A 有符号标志
+  input  wire                                            b_signed_i, // B 有符号标志
   /* verilator lint_on UNUSEDSIGNAL */
-  output npu_engine_pkg::npu_matrix_cell_product_t product_o
+  output wire npu_engine_pkg::npu_matrix_cell_product_t  product_o   // 12-bit 乘积输出
 );
+  // 保留 FPGA_DSP_ENABLE 参数以维持对外接口兼容；保持纯通用可综合乘法表达式。
+  localparam bit UNUSED_FPGA_DSP_ENABLE = FPGA_DSP_ENABLE;
 
   // 独立符号控制需要多一位扩展；完整乘积仍为原始数据宽度之和。
-  // 扩展后的乘法高位仅为符号扩展或恒零，不能增加公共产品载荷。
   logic signed [$bits(npu_engine_pkg::npu_matrix_cell_operand4_t):0] a_extended;
   logic signed [$bits(npu_engine_pkg::npu_matrix_cell_operand8_t):0] b_extended;
   logic signed [$bits(npu_engine_pkg::npu_matrix_cell_product_t)-1:0] full_product;
@@ -37,19 +38,6 @@ module npu_matrix_base_mul4x8 #(
     end
   endgenerate
 
-  generate
-    if (FPGA_DSP_ENABLE) begin : g_fpga_dsp
-      // Keep a normal multiply expression for ASIC synthesis.  On the
-      // FPGA Matrix path, use the available DSP48s to trade
-      // them for LUTs without changing the arithmetic or cycle boundary.
-      (* use_dsp = "yes" *) logic signed
-        [$bits(npu_engine_pkg::npu_matrix_cell_product_t)-1:0] dsp_product;
-      assign dsp_product = a_extended * b_extended;
-      assign full_product = dsp_product;
-    end else begin : g_lut
-      assign full_product = a_extended * b_extended;
-    end
-  endgenerate
-  assign product_o = full_product;
-
+  assign full_product = a_extended * b_extended;
+  assign product_o    = full_product;
 endmodule

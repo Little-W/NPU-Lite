@@ -6,31 +6,31 @@ module npu_matrix_outer_pe #(
   localparam int unsigned ACCUM_CONTEXT_W =
     (ACCUM_CONTEXTS <= 1) ? 1 : $clog2(ACCUM_CONTEXTS)
 ) (
-  input  logic         clk_i,
-  input  logic         reset_n,
-  input  logic         accum_clear_i,
-  input  logic         accum_load_i,
-  input  logic [ACCUM_CONTEXT_W-1:0] accum_control_context_i,
-  input  logic [ACCUM_CONTEXT_W-1:0] accum_read_context_i,
-  input  logic [ACCUM_CONTEXT_W-1:0] accum_read_alt_context_i,
-  input  logic [ACCUM_CONTEXT_W-1:0] accum_read_third_context_i,
-  input  logic [ACCUM_CONTEXT_W-1:0] accum_read_fourth_context_i,
-  input  npu_engine_pkg::npu_matrix_accum_result_t accum_load_value_i,
-  input  logic         output_shift_i,
-  input  npu_engine_pkg::npu_matrix_accum_result_t output_shift_value_i,
-  input  logic         step_valid_i,
+  input  wire          clk_i,
+  input  wire          reset_n,
+  input  wire          accum_clear_i,
+  input  wire          accum_load_i,
+  input  wire  [ACCUM_CONTEXT_W-1:0] accum_control_context_i,
+  input  wire  [ACCUM_CONTEXT_W-1:0] accum_read_context_i,
+  input  wire  [ACCUM_CONTEXT_W-1:0] accum_read_alt_context_i,
+  input  wire  [ACCUM_CONTEXT_W-1:0] accum_read_third_context_i,
+  input  wire  [ACCUM_CONTEXT_W-1:0] accum_read_fourth_context_i,
+  input  wire npu_engine_pkg::npu_matrix_accum_result_t accum_load_value_i,
+  input  wire          output_shift_i,
+  input  wire npu_engine_pkg::npu_matrix_accum_result_t output_shift_value_i,
+  input  wire          step_valid_i,
   // 流式 group 首拍只初始化当前 context；传统调用方固定接零。
-  input  logic         step_first_i,
-  input  logic [1:0]   dtype_i,
-  input  logic         w4a8_i,
-  input  logic         w6a8_i,
-  input  npu_engine_pkg::npu_matrix_pe_operand_t operand_a_i,
-  input  npu_engine_pkg::npu_matrix_pe_weight_operand_t operand_b_i,
-  output npu_engine_pkg::npu_matrix_accum_result_t accum_o,
-  output npu_engine_pkg::npu_matrix_accum_result_t accum_alt_o,
-  output npu_engine_pkg::npu_matrix_accum_result_t accum_third_o,
-  output npu_engine_pkg::npu_matrix_accum_result_t accum_fourth_o,
-  output logic               pipeline_pending_o
+  input  wire          step_first_i,
+  input  wire  [1:0]   dtype_i,
+  input  wire          w4a8_i,
+  input  wire          w6a8_i,
+  input  wire npu_engine_pkg::npu_matrix_pe_operand_t operand_a_i,
+  input  wire npu_engine_pkg::npu_matrix_pe_weight_operand_t operand_b_i,
+  output wire npu_engine_pkg::npu_matrix_accum_result_t accum_o,
+  output wire npu_engine_pkg::npu_matrix_accum_result_t accum_alt_o,
+  output wire npu_engine_pkg::npu_matrix_accum_result_t accum_third_o,
+  output wire npu_engine_pkg::npu_matrix_accum_result_t accum_fourth_o,
+  output wire                pipeline_pending_o
 );
 
   import npu_engine_pkg::*;
@@ -87,6 +87,13 @@ module npu_matrix_outer_pe #(
   logic [1:0] term_dtype;
   logic       term_w4a8;
   npu_matrix_pair_partial_t group_pair01_q [0:3];
+  generate
+    if (!PAIR_REDUCE_PIPE) begin : g_no_pair_reduce_pipe
+      for (genvar g_idx = 0; g_idx < 4; g_idx++) begin : g_zero_pair
+        assign group_pair01_q[g_idx] = '0;
+      end
+    end
+  endgenerate
   logic product_valid_q;
   logic product_first_q;
   wire active_first = STREAM_GROUP_INIT &&
@@ -124,9 +131,9 @@ module npu_matrix_outer_pe #(
   localparam int unsigned ACCUM_CONTEXT_SLOT_W =
     (ACCUM_CONTEXTS_PER_BANK <= 1) ? 1 :
       $clog2(ACCUM_CONTEXTS_PER_BANK);
-  (* ram_style = "registers" *) logic [ACCUM_STATE_BITS-1:0] lane_accum_q
+  logic [ACCUM_STATE_BITS-1:0] lane_accum_q
     [0:ACCUM_CONTEXT_BANKS-1][0:ACCUM_CONTEXTS_PER_BANK-1];
-  (* ram_style = "registers" *) logic signed [SEED_BITS-1:0] seed_q
+  logic signed [SEED_BITS-1:0] seed_q
     [0:ACCUM_CONTEXT_BANKS-1][0:ACCUM_CONTEXTS_PER_BANK-1];
   logic [ACCUM_CONTEXT_BANK_W-1:0] write_context_bank;
   logic [ACCUM_CONTEXT_SLOT_W-1:0] write_context_slot;
@@ -832,21 +839,26 @@ module npu_matrix_pe_context_ram #(
   parameter int unsigned DEPTH = 16,
   parameter int unsigned ADDR_W = 4
 ) (
-  input logic clk_i,
-  input logic a_en_i,
-  input logic [ADDR_W-1:0] a_addr_i,
-  output logic [WIDTH-1:0] a_data_o,
-  input logic b_en_i,
-  input logic b_we_i,
-  input logic [ADDR_W-1:0] b_addr_i,
-  input logic [WIDTH-1:0] b_data_i,
-  output logic [WIDTH-1:0] b_data_o
+  input wire  clk_i,
+  input wire  a_en_i,
+  input wire  [ADDR_W-1:0] a_addr_i,
+  output wire  [WIDTH-1:0] a_data_o,
+  input wire  b_en_i,
+  input wire  b_we_i,
+  input wire  [ADDR_W-1:0] b_addr_i,
+  input wire  [WIDTH-1:0] b_data_i,
+  output wire  [WIDTH-1:0] b_data_o
 );
-  (* ram_style = "block" *) logic [WIDTH-1:0] mem [0:DEPTH-1];
+  logic [WIDTH-1:0] mem [0:DEPTH-1];
+  logic [WIDTH-1:0] a_data_q;
+  logic [WIDTH-1:0] b_data_q;
+
+  assign a_data_o = a_data_q;
+  assign b_data_o = b_data_q;
 
   always_ff @(posedge clk_i) begin
     if (a_en_i)
-      a_data_o <= mem[a_addr_i];
+      a_data_q <= mem[a_addr_i];
   end
 
   always_ff @(posedge clk_i) begin
@@ -854,7 +866,7 @@ module npu_matrix_pe_context_ram #(
       if (b_we_i)
         mem[b_addr_i] <= b_data_i;
       else
-        b_data_o <= mem[b_addr_i];
+        b_data_q <= mem[b_addr_i];
     end
   end
 endmodule

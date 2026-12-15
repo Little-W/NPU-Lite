@@ -144,7 +144,7 @@ module npu_matrix_group_requant_controller #(
   npu_matrix_group_requant_store_pack_pkg::npu_matrix_group_requant_store_pack_rsp_t
     store_pack_rsp;
 
-  wire [31:0] tile_index = desc_tile_base >> 4;
+  wire [31:0] tile_index = {11'd0, desc_tile_base} >> 4;
   wire task_fire = task_valid_i && task_ready_o;
   wire [31:0] batch_row_next = {30'd0,control_q.batch_row_q}+32'd1;
   wire batch_row_last = batch_row_next >= desc_rows;
@@ -155,7 +155,7 @@ module npu_matrix_group_requant_controller #(
   wire batch_advance = !batch_row_last &&
     (control_q.state_q == RED_FINISH ||
       ((control_q.state_q == ACC_FINISH || control_q.state_q == FIN_FINISH) &&
-        desc_last == (tile_index+1'b1 == desc_total_tiles)));
+        desc_last == (tile_index+32'd1 == {17'd0, desc_total_tiles})));
   // descriptor 字段、静态地址和 batch 行游标由独立上下文寄存器组维护。
   npu_matrix_group_requant_context u_task_context (
     .clk_i,
@@ -623,7 +623,7 @@ module npu_matrix_group_requant_controller #(
   assign setup_req.state_rsp_fire = state_rsp_fire;
   assign setup_req.state_rsp_q = control_q.state_rsp_q;
   assign setup_req.task_fire = task_fire;
-  npu_matrix_group_requant_setup_step #(.DIRECT_RESULT_BYPASS(DIRECT_RESULT_BYPASS)) u_setup_step (.req_i(setup_req), .base_i(control_base), .rsp_o(setup_rsp));
+  npu_matrix_group_requant_setup_step u_setup_step (.req_i(setup_req), .base_i(control_base), .rsp_o(setup_rsp));
   group_requant_accum_step_req_t accum_req;
   group_requant_accum_step_rsp_t accum_rsp;
   assign accum_req.tile_scan_done = tile_scan_done;
@@ -770,7 +770,7 @@ module npu_matrix_group_requant_controller #(
   assign reduce_req.summary_addr = summary_addr;
   assign reduce_req.summary_shift_q = control_q.summary_shift_q;
   assign reduce_req.summary_value_q = control_q.summary_value_q;
-  npu_matrix_group_requant_reduce_step #(.DIRECT_RESULT_BYPASS(DIRECT_RESULT_BYPASS)) u_reduce_step (.req_i(reduce_req), .base_i(control_base), .rsp_o(reduce_rsp));
+  npu_matrix_group_requant_reduce_step u_reduce_step (.req_i(reduce_req), .base_i(control_base), .rsp_o(reduce_rsp));
   group_requant_final_step_req_t final_req;
   group_requant_final_step_rsp_t final_rsp;
   assign final_req.activation_shift_q = control_q.activation_shift_q;
@@ -820,7 +820,7 @@ module npu_matrix_group_requant_controller #(
   assign final_req.store_strobe = store_strobe;
   assign final_req.tile_index = tile_index;
   assign final_req.wide_addr = wide_addr;
-  npu_matrix_group_requant_final_step #(.DIRECT_RESULT_BYPASS(DIRECT_RESULT_BYPASS)) u_final_step (.req_i(final_req), .base_i(control_base), .rsp_o(final_rsp));
+  npu_matrix_group_requant_final_step u_final_step (.req_i(final_req), .base_i(control_base), .rsp_o(final_rsp));
 
   // 并行响应捕获先计算 base；阶段状态机在同拍覆盖自身更新，保持原优先级。
   always_comb begin

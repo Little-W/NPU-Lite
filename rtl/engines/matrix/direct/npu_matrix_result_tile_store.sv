@@ -3,19 +3,19 @@
 module npu_matrix_result_tile_store #(
   parameter int RESULT_BITS = 34
 ) (
-  input logic clk_i, reset_n, invalidate_output_i,
-  input logic consume_i, // 接收整对列结果时清除valid，和控制器pair推进同沿。
-  input logic capture_valid_i,
-  input logic [1:0] topology_i,
-  input logic [3:0] capture_a_group_i,
-  input logic [1:0] capture_b_group_i,
-  input logic [16*RESULT_BITS-1:0] capture_data_i,
-  output logic capture_pending_o,
-  input logic prepare_i,
-  input logic [2:0] pair_i,
-  input logic compact_i,
-  output logic prepared_o,
-  output logic [511:0] low_o,high_o,raw_partial_o
+  input wire  clk_i, reset_n, invalidate_output_i,
+  input wire  consume_i, // 接收整对列结果时清除valid，和控制器pair推进同沿。
+  input wire  capture_valid_i,
+  input wire  [1:0] topology_i,
+  input wire  [3:0] capture_a_group_i,
+  input wire  [1:0] capture_b_group_i,
+  input wire  [16*RESULT_BITS-1:0] capture_data_i,
+  output wire  capture_pending_o,
+  input wire  prepare_i,
+  input wire  [2:0] pair_i,
+  input wire  compact_i,
+  output wire  prepared_o,
+  output wire  [511:0] low_o,high_o,raw_partial_o
 );
   // 16-PE 阵列可逐拍退休。16 项 BRAM FIFO 吸收最多一整行 tile 的突发，
   // 后端仍以每 bank 单写口排空 1×16 的四相写入，避免覆盖尚未写完的载荷。
@@ -45,7 +45,8 @@ module npu_matrix_result_tile_store #(
   logic [2:0] read_issue_q;
   logic [1:0] read_tag_q;
   logic [2:0] pair_q;
-  logic [511:0] low_q,high_q;
+  // 仅保存第 2..15 行准备结果（前两行由 shadow_q 实时直出），节省 128 个触发器。
+  logic [511:64] low_q, high_q;
   logic [15:0] read_valid_mask_q;
   wire [RESULT_BITS-1:0] bank_data [0:15];
   wire [31:0] clipped_bank [0:15];
@@ -162,7 +163,7 @@ module npu_matrix_result_tile_store #(
   end
 
   // 固定目标行只共享四类源，避免变量写索引生成全宽散射选择网络。
-  for(genvar row=0;row<16;row++)begin:g_prepared_register
+  for(genvar row=2;row<16;row++)begin:g_prepared_register
     always_ff @(posedge clk_i or negedge reset_n)begin
       if(!reset_n)begin low_q[row*32+:32]<=0;high_q[row*32+:32]<=0;end
       else if(read_pending_q && read_tag_q==2'(row/4) && !invalidate_output_i && !capture_valid_i)begin

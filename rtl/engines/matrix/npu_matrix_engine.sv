@@ -704,7 +704,7 @@ module npu_matrix_engine #(
     done_progress_o = 64'd0;
     l1_req_valid_o = 1'b0;
     l1_req_write_o = 1'b0;
-    l1_req_addr_o = 20'd0;
+    l1_req_addr_o = 21'd0;
     l1_req_wdata_o = 64'd0;
     l1_req_wstrb_o = 8'd0;
     l1_rsp_ready_o = 1'b0;

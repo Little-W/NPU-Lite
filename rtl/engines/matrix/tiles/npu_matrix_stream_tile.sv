@@ -2,15 +2,15 @@
 module npu_matrix_stream_tile #(
   parameter int unsigned ROWS=8,COLUMNS=16,TAG_WIDTH=16
 )(
-  input logic clk_i,reset_n,clear_i,
-  input logic [1:0] dtype_i,input logic w4a8_i,
-  input logic s_valid_i,output logic s_ready_o,
-  input logic s_first_i,s_last_i,input logic [TAG_WIDTH-1:0] s_tag_i,
-  input logic [ROWS*64-1:0] s_a_i,input logic [COLUMNS*32-1:0] s_b_i,
-  output logic m_valid_o,input logic m_ready_i,
-  output logic [COLUMNS*48-1:0] m_partial_o,
-  output logic [TAG_WIDTH-1:0] m_tag_o,output logic [$clog2(ROWS+1)-1:0] m_row_o,
-  output logic m_last_o,output logic physical_step_o
+  input wire clk_i,reset_n,clear_i,
+  input wire [1:0] dtype_i,input wire w4a8_i,
+  input wire s_valid_i,output wire s_ready_o,
+  input wire s_first_i,s_last_i,input wire [TAG_WIDTH-1:0] s_tag_i,
+  input wire [ROWS*64-1:0] s_a_i,input wire [COLUMNS*32-1:0] s_b_i,
+  output wire m_valid_o,input wire m_ready_i,
+  output wire [COLUMNS*48-1:0] m_partial_o,
+  output wire [TAG_WIDTH-1:0] m_tag_o,output wire [$clog2(ROWS+1)-1:0] m_row_o,
+  output wire m_last_o,output wire physical_step_o
 );
   // 指令期间 dtype/w4a8 保持不变；clear 丢弃输入、完成标记与上下文使用权。
   // A 为每行八个 INT8，B 为每列八个 packed INT4，均复用较宽模式端口。
@@ -27,18 +27,23 @@ module npu_matrix_stream_tile #(
   packet_t input_head;
   logic input_valid,input_ready,input_fifo_ready;
   // 两拍同步释放复位；启动前不接收输入，避免各行仍在复位时丢数据。
-  (* ASYNC_REG="TRUE" *) logic [1:0] startup_q;
+  logic [1:0] startup_q;
   always_ff @(posedge clk_i or negedge reset_n)
     if(!reset_n) startup_q<='0;
     else startup_q<={startup_q[0],1'b1};
   logic [1:0] compute_context_q;
   logic [3:0] context_busy_q;
-  logic group_open_q,end_valid_q;
+  logic end_valid_q;
+`ifndef SYNTHESIS
+  logic group_open_q;
+`endif
   logic [1:0] end_context_q,result_context;
-  (* ram_style="registers" *) logic [TAG_WIDTH-1:0] context_tag_q [4];
+  logic [TAG_WIDTH-1:0] context_tag_q [4];
   logic result_valid,result_ready,end_ready;
   logic [$clog2(ROWS+1)-1:0] output_row_q;
   logic [47:0] results [ROWS][COLUMNS];
+  logic [COLUMNS*48-1:0] m_partial_comb;
+  assign m_partial_o = m_partial_comb;
   wire fire=input_valid && input_ready;
   wire retire=m_valid_o && m_ready_i && m_last_o;
   assign input_ready=startup_q[1] && !clear_i &&
@@ -62,10 +67,16 @@ module npu_matrix_stream_tile #(
     .m_valid_o(result_valid),.m_ready_i(result_ready),.m_data_o(result_context),.empty_after_o());
   always_ff @(posedge clk_i or negedge reset_n)begin
     if(!reset_n)begin
-      compute_context_q<=0;context_busy_q<=0;group_open_q<=0;
+      compute_context_q<=0;context_busy_q<=0;
+`ifndef SYNTHESIS
+      group_open_q<=0;
+`endif
       end_valid_q<=0;end_context_q<=0;output_row_q<=0;
     end else if(clear_i)begin
-      compute_context_q<=0;context_busy_q<=0;group_open_q<=0;
+      compute_context_q<=0;context_busy_q<=0;
+`ifndef SYNTHESIS
+      group_open_q<=0;
+`endif
       end_valid_q<=0;end_context_q<=0;output_row_q<=0;
     end else begin
       end_valid_q<=fire && input_head.last;
@@ -75,7 +86,9 @@ module npu_matrix_stream_tile #(
       end
       if(retire)context_busy_q[result_context]<=0;
       if(fire && input_head.first)context_busy_q[compute_context_q]<=1;
+`ifndef SYNTHESIS
       if(fire)group_open_q<=!input_head.last;
+`endif
       if(m_valid_o && m_ready_i)output_row_q<=m_last_o ? '0 : output_row_q+1'b1;
     end
   end
@@ -84,9 +97,9 @@ module npu_matrix_stream_tile #(
   for(genvar row=0;row<ROWS;row++)begin:g_row
     // 每行保存模式和 clear，替代外部控制直驱全部 PE 的产品及累加写使能。
     // 保留这些少量副本，避免综合合并后重新形成全阵列高扇出控制网。
-    (* ASYNC_REG="TRUE", DONT_TOUCH="TRUE" *) logic [1:0] reset_release_q;
-    (* DONT_TOUCH="TRUE" *) logic [1:0] dtype_q;
-    (* DONT_TOUCH="TRUE" *) logic w4a8_q,clear_q;
+    logic [1:0] reset_release_q;
+    logic [1:0] dtype_q;
+    logic w4a8_q,clear_q;
     always_ff @(posedge clk_i or negedge reset_n)
       if(!reset_n) reset_release_q<='0;
       else reset_release_q<={reset_release_q[0],1'b1};
@@ -107,11 +120,11 @@ module npu_matrix_stream_tile #(
     end
   end
   always_comb begin
-    m_partial_o='0;
+    m_partial_comb='0;
     for(integer row=0;row<ROWS;row++)
       if(output_row_q==row)
         for(integer column=0;column<COLUMNS;column++)
-          m_partial_o[column*48+:48]=results[row][column];
+          m_partial_comb[column*48+:48]=results[row][column];
   end
 `ifndef SYNTHESIS
   always_ff @(posedge clk_i)if(reset_n && !clear_i)begin
