@@ -668,11 +668,12 @@ module npu_matrix_outer_pe #(
       third_normalized_value = read_third_seed + 48'($signed(third_int8_total));
       fourth_normalized_value = read_fourth_seed + 48'($signed(fourth_int8_total));
     end
-    accum_o = normalized_value;
-    accum_alt_o = alt_normalized_value;
-    accum_third_o = third_normalized_value;
-    accum_fourth_o = fourth_normalized_value;
   end
+
+  assign accum_o = normalized_value;
+  assign accum_alt_o = alt_normalized_value;
+  assign accum_third_o = third_normalized_value;
+  assign accum_fourth_o = fourth_normalized_value;
 
   generate
     if ((ACCUM_CONTEXTS == 64) && PIPELINED_PRODUCT) begin : g_bram_product_state
