@@ -7,7 +7,7 @@ module npu_l1buf_bank #(
   input wire logic clk_i,
   input wire logic read_enable_i,
   input wire logic [ROW_W-1:0] read_row_i,
-  output logic [63:0] rdata_o,
+  output wire logic [63:0] rdata_o,
   input wire logic write_enable_i,
   input wire logic [ROW_W-1:0] write_row_i,
   input wire logic [63:0] wdata_i,
@@ -21,10 +21,12 @@ module npu_l1buf_bank #(
   // 第一级为 BRAM 同步读，第二级可吸收到 RAMB36 的输出寄存器。
   // 数据不复位；控制器的完成标签保证未完成读的数据不可见。
   logic [63:0] read_data_q;
+  logic [63:0] rdata_q;
   logic read_enable_q;
+  assign rdata_o = rdata_q;
   always_ff @(posedge clk_i) begin
     read_enable_q <= read_enable_i;
-    if (read_enable_q) rdata_o <= read_data_q;
+    if (read_enable_q) rdata_q <= read_data_q;
     if (write_enable_i) begin
       if (wstrb_i[0]) memory_q[write_row_i][7:0] <= wdata_i[7:0];
       if (wstrb_i[1]) memory_q[write_row_i][15:8] <= wdata_i[15:8];
@@ -56,71 +58,73 @@ module npu_l1buf #(
 ) (
   input  wire logic                    clk_i,
   input  wire logic                    reset_n,
-  input wire logic native_req_valid_i, output logic native_req_ready_o,
-  input wire logic [20:0] native_req_addr_i,
-  input wire logic [NATIVE_READ_DATA_W/64-1:0] native_req_mask_i,
-  output logic native_rsp_valid_o, input wire logic native_rsp_ready_i,
-  output logic [NATIVE_READ_DATA_W-1:0] native_rsp_data_o,
-  output logic [2:0] native_rsp_status_o,
+  input  wire logic                             native_req_valid_i,
+  output wire logic                             native_req_ready_o,
+  input  wire logic [20:0]                      native_req_addr_i,
+  input  wire logic [NATIVE_READ_DATA_W/64-1:0] native_req_mask_i,
+  output wire logic                             native_rsp_valid_o,
+  input  wire logic                             native_rsp_ready_i,
+  output wire logic [NATIVE_READ_DATA_W-1:0]    native_rsp_data_o,
+  output wire logic [2:0]                       native_rsp_status_o,
 
-  input  wire logic [CLIENTS-1:0]      req_valid_i,
-  output logic [CLIENTS-1:0]      req_ready_o,
-  input  wire logic [CLIENTS-1:0]      req_write_i,
-  input  wire logic [CLIENTS*21-1:0]   req_addr_i,
-  input  wire logic [CLIENTS*64-1:0]   req_wdata_i,
-  input  wire logic [CLIENTS*8-1:0]    req_wstrb_i,
+  input  wire logic [CLIENTS-1:0]               req_valid_i,
+  output wire logic [CLIENTS-1:0]               req_ready_o,
+  input  wire logic [CLIENTS-1:0]               req_write_i,
+  input  wire logic [CLIENTS*21-1:0]            req_addr_i,
+  input  wire logic [CLIENTS*64-1:0]            req_wdata_i,
+  input  wire logic [CLIENTS*8-1:0]             req_wstrb_i,
 
-  output logic [CLIENTS-1:0]      rsp_valid_o,
-  input  wire logic [CLIENTS-1:0]      rsp_ready_i,
-  output logic [CLIENTS*64-1:0]   rsp_rdata_o,
-  output logic [CLIENTS*3-1:0]    rsp_status_o,
+  output wire logic [CLIENTS-1:0]               rsp_valid_o,
+  input  wire logic [CLIENTS-1:0]               rsp_ready_i,
+  output wire logic [CLIENTS*64-1:0]            rsp_rdata_o,
+  output wire logic [CLIENTS*3-1:0]             rsp_status_o,
 
-  input  wire logic                     panel_req_valid_i,
-  output logic                     panel_req_ready_o,
-  input  wire logic                     panel_req_write_i,
-  input  wire logic                     panel_req_b_only_i,
-  input  wire logic                     panel_req_compact_a_i,
-  input  wire logic [1:0]               panel_req_dtype_i,
-  input  wire logic [20:0]              panel_req_a_base_i,
-  input  wire logic [20:0]              panel_req_b_base_i,
-  input  wire logic [20:0]              panel_req_c_base_i,
-  input  wire logic [14:0]              panel_req_group_i,
-  input  wire logic [2:0]               panel_req_pair_i,
-  input  wire logic [16*64-1:0]         panel_req_wdata_i,
-  output logic                     panel_rsp_valid_o,
-  input  wire logic                     panel_rsp_ready_i,
-  output logic [PANEL_LANES*64-1:0] panel_rsp_rdata_o,
-  output logic [2:0]               panel_rsp_status_o,
+  input  wire logic                             panel_req_valid_i,
+  output wire logic                             panel_req_ready_o,
+  input  wire logic                             panel_req_write_i,
+  input  wire logic                             panel_req_b_only_i,
+  input  wire logic                             panel_req_compact_a_i,
+  input  wire logic [1:0]                       panel_req_dtype_i,
+  input  wire logic [20:0]                      panel_req_a_base_i,
+  input  wire logic [20:0]                      panel_req_b_base_i,
+  input  wire logic [20:0]                      panel_req_c_base_i,
+  input  wire logic [14:0]                      panel_req_group_i,
+  input  wire logic [2:0]                       panel_req_pair_i,
+  input  wire logic [16*64-1:0]                 panel_req_wdata_i,
+  output wire logic                             panel_rsp_valid_o,
+  input  wire logic                             panel_rsp_ready_i,
+  output wire logic [PANEL_LANES*64-1:0]        panel_rsp_rdata_o,
+  output wire logic [2:0]                       panel_rsp_status_o,
 
-  output logic                    l1_idle_o,
-  output logic [CLIENTS-1:0]      write_pending_o,
-  output logic                    panel_write_pending_o
+  output wire logic                             l1_idle_o,
+  output wire logic [CLIENTS-1:0]               write_pending_o,
+  output wire logic                             panel_write_pending_o
 );
   import npu_rtl_pkg::*;
 
   // 请求入队时一次预留端到端响应额度，仲裁无需等待完成计数反馈。
   // 两项请求队列与八项响应额度覆盖命令、BRAM、返回选择和响应背压；
   // 额度仅由入口握手与响应消费更新，bank 仲裁不再位于额度计数的路径上。
+  // 每客户端采用两项直出队头移位队列，消除 request_head_q 指针多路器，
+  // 并提前译码读/写合法与故障标志，缩短仲裁与命令装填的关键组合路径。
   logic [CLIENTS-1:0] request_valid_q, request_execute;
-  logic [CLIENTS-1:0] request_push, request_head_q, request_tail_q;
-  logic [1:0] request_count_q [CLIENTS];
+  logic [CLIENTS-1:0] request_push;
   logic [3:0] reserved_count_q [CLIENTS];
-  logic request_write_mem [CLIENTS][2];
-  logic [20:0] request_addr_mem [CLIENTS][2];
-  logic [63:0] request_wdata_mem [CLIENTS][2];
-  logic [7:0] request_wstrb_mem [CLIENTS][2];
-  logic [2:0] request_status_mem [CLIENTS][2];
-  logic [BANKS-1:0] request_bank_mem [CLIENTS][2];
   logic [BANKS-1:0] request_bank_hit [CLIENTS];
   logic [2:0] input_status [CLIENTS];
   logic [CLIENTS-1:0] request_write_q;
-  logic [20:0] request_addr_q [CLIENTS];
+  logic [CLIENTS-1:0] request_read_ok_q, request_write_ok_q, request_fault_q;
   logic [63:0] request_wdata_q [CLIENTS];
   logic [7:0] request_wstrb_q [CLIENTS];
   logic [BANK_W-1:0] request_bank [CLIENTS];
   logic [ROW_W-1:0] request_row [CLIENTS];
   logic [2:0] request_status [CLIENTS];
-  logic [CLIENTS-1:0] request_credit;
+`ifndef SYNTHESIS
+  // 供白盒仿真测试观测的等效两项队列信号（综合时剔除）。
+  logic [CLIENTS-1:0] request_head_q;
+  logic [1:0]         request_count_q [CLIENTS];
+  logic               request_write_mem [CLIENTS][2];
+`endif
   logic [CLIENTS-1:0] completion_valid_q, completion_read_q;
   logic [CLIENTS-1:0] response_stage_valid_q;
   logic [CLIENTS-1:0] completion_issue_valid_q, completion_banked_valid_q;
@@ -138,7 +142,6 @@ module npu_l1buf #(
   logic [2:0] rsp_read_slot [CLIENTS];
 
   logic [BANKS-1:0] normal_bank_read, normal_bank_write;
-  logic [CLIENT_W-1:0] normal_read_client [BANKS], normal_write_client [BANKS];
   logic [CLIENTS-1:0] normal_read_grant [BANKS], normal_write_grant [BANKS];
   logic [CLIENTS-1:0] request_same_row [CLIENTS];
   wire [CLIENTS*ROW_W-1:0] request_rows_bus;
@@ -161,41 +164,45 @@ module npu_l1buf #(
   logic native_valid,native_ready,native_fire,native_idle,native_compete,native_compete_q,native_panel_conflict;
   logic [BANK_W-1:0] native_start;
   logic [CLIENTS-1:0] native_client_same_row,native_client_overlap;
-  logic [BANKS-1:0] native_mask,native_grant;
+  logic [BANKS-1:0] native_mask,native_grant,native_wrap_mask;
   logic [BANKS*ROW_W-1:0] native_rows;
+  logic [ROW_W-1:0] native_base_row, native_next_row;
   logic [2:0] native_quantum_q;
-  // 宽读直接驱动各bank行地址，不进入普通客户端的任意地址交叉连接。
+  // 宽读直接驱动各 bank 行地址，不进入普通客户端的任意地址交叉连接。
   if(NATIVE_READ_ENABLE)begin:g_native_read
     npu_l1_bank_read_port #(.DATA_W(NATIVE_READ_DATA_W),.BANKS(BANKS),.L1_BYTES(L1_BYTES)) u_port(
-      .clk_i,.reset_n,.req_valid_i(native_req_valid_i),.req_ready_o(native_req_ready_o),
+      .clk_i(clk_i),.reset_n(reset_n),.req_valid_i(native_req_valid_i),.req_ready_o(native_req_ready_o),
       .req_addr_i(native_req_addr_i),.req_mask_i(native_req_mask_i),
       .rsp_valid_o(native_rsp_valid_o),.rsp_ready_i(native_rsp_ready_i),
       .rsp_data_o(native_rsp_data_o),.rsp_status_o(native_rsp_status_o),
       .issue_valid_o(native_valid),.issue_ready_i(native_ready),
-      .bank_mask_o(native_mask),.bank_start_o(native_start),.bank_rows_o(native_rows),.bank_data_i(bank_return_payload),.idle_o(native_idle));
+      .bank_mask_o(native_mask),.bank_start_o(native_start),.bank_rows_o(native_rows),
+      .bank_base_row_o(native_base_row),.bank_next_row_o(native_next_row),
+      .bank_wrap_mask_o(native_wrap_mask),.bank_data_i(bank_return_payload),.idle_o(native_idle));
   end else begin:g_no_native_read
-    assign native_req_ready_o=0;assign native_rsp_valid_o=0;
-    assign native_rsp_data_o=0;assign native_rsp_status_o=0;
-    assign native_valid=0;assign native_mask=0;assign native_start=0;assign native_rows=0;assign native_idle=1;
+    assign native_req_ready_o=1'b0;assign native_rsp_valid_o=1'b0;
+    assign native_rsp_data_o='0;assign native_rsp_status_o='0;
+    assign native_valid=1'b0;assign native_mask='0;assign native_start='0;
+    assign native_rows='0;assign native_base_row='0;assign native_next_row='0;
+    assign native_wrap_mask='0;assign native_idle=1'b1;
   end
-  // 每连续七次宽读后，给发生同bank冲突的普通请求一次机会；无竞争不留空拍。
+  // 每连续七次宽读后，给发生同 bank 冲突的普通请求一次机会；无竞争不留空拍。
   // 面板已预约的读口或同一行写口优先，宽读整体等待以保持一拍一组的原子性。
   always_comb begin
-    native_compete=0;native_panel_conflict=0;
+    native_compete=1'b0;native_panel_conflict=1'b0;
     for(integer bank=0;bank<BANKS;bank++)begin
       if(native_mask[bank])begin
         if(panel_request_execute && panel_bank_enable[bank] &&
            (!panel_stage_write_q || BANKS==4 || panel_bank_row[bank]==native_rows[bank*ROW_W+:ROW_W]))
-          native_panel_conflict=1;
+          native_panel_conflict=1'b1;
       end
     end
     for(integer client=0;client<CLIENTS;client++)
-      if(request_valid_q[client] && request_status[client]==NPU_L1_OK && native_client_overlap[client] &&
-         (!request_write_q[client] || native_client_same_row[client]))native_compete=1;
+      if((request_read_ok_q[client] || (request_write_ok_q[client] && native_client_same_row[client])) &&
+         native_client_overlap[client])
+        native_compete=1'b1;
   end
-  // 连续宽拍至多跨一次行边界。同一客户端的别名比较只做一次，不在每个bank重复。
-  wire [ROW_W-1:0] native_base_row=native_rows[(BANKS-1)*ROW_W+:ROW_W];
-  wire [ROW_W-1:0] native_next_row=native_base_row+1'b1;
+  // 连续宽拍至多跨一次行边界，基行与跨行地址均直接来自宽读请求队头寄存器。
   for(genvar client=0;client<CLIENTS;client++)begin:g_native_client
     assign native_client_overlap[client]=|(native_mask & request_bank_hit[client]);
     assign native_client_same_row[client]=request_bank[client]<native_start
@@ -350,48 +357,77 @@ module npu_l1buf #(
       || (panel_reserved_writes_q != 0);
 
   for (genvar client = 0; client < CLIENTS; client++) begin : g_client
-    assign write_pending_o[client] = (request_count_q[client] != 0 && request_write_q[client])
-        || (request_count_q[client] == 2 && request_write_mem[client][!request_head_q[client]])
-        || (completion_valid_q[client] && !completion_read_q[client])
-        || (completion_issue_valid_q[client] && !completion_issue_tag_q[client].read)
-        || (completion_banked_valid_q[client] && !completion_banked_tag_q[client].read)
-        || (response_stage_valid_q[client] && !response_stage_tag_q[client].read);
-    assign request_valid_q[client] = request_count_q[client] != 0;
-    assign request_write_q[client] = request_write_mem[client][request_head_q[client]];
-    assign request_addr_q[client] = request_addr_mem[client][request_head_q[client]];
-    assign request_wdata_q[client] = request_wdata_mem[client][request_head_q[client]];
-    assign request_wstrb_q[client] = request_wstrb_mem[client][request_head_q[client]];
-    assign request_bank[client] = BANK_W'(request_addr_q[client][20:3] % BANKS);
-    assign request_row[client] = ROW_W'(request_addr_q[client][20:3] / BANKS);
-    assign request_status[client] = request_status_mem[client][request_head_q[client]];
-    assign request_bank_hit[client] = request_bank_mem[client][request_head_q[client]];
+    // 两项直出队头移位队列（head 为队头直出寄存器，tail 为次项缓冲寄存器）。
+    logic head_valid_q, tail_valid_q;
+    logic head_write_q, tail_write_q;
+    logic head_read_ok_q, head_write_ok_q, head_fault_q;
+    logic tail_read_ok_q, tail_write_ok_q, tail_fault_q;
+    logic [BANK_W-1:0] head_bank_q, tail_bank_q;
+    logic [ROW_W-1:0]  head_row_q, tail_row_q;
+    logic [63:0]       head_wdata_q, tail_wdata_q;
+    logic [7:0]        head_wstrb_q, tail_wstrb_q;
+    logic [2:0]        head_status_q, tail_status_q;
+    logic [BANKS-1:0]  head_bank_hit_q, tail_bank_hit_q;
+
+    wire [BANK_W-1:0] in_bank = req_addr_i[client*21 + 3 +: BANK_W];
+    wire [ROW_W-1:0]  in_row  = req_addr_i[client*21 + 3 + BANK_W +: ROW_W];
+    wire [BANKS-1:0]  in_bank_hit;
+    for (genvar b = 0; b < BANKS; b++) begin : g_in_bank_hit
+      assign in_bank_hit[b] = (in_bank == BANK_W'(b));
+    end
+
     assign input_status[client] = req_addr_i[client*21 +: 3] != 0
         ? NPU_L1_PROTOCOL_ERROR
         : req_addr_i[client*21 +: 21] > 21'(L1_BYTES - 8)
           ? NPU_L1_ADDR_FAULT : NPU_L1_OK;
+    wire in_ok       = (input_status[client] == NPU_L1_OK);
+    wire in_read_ok  = in_ok && !req_write_i[client];
+    wire in_write_ok = in_ok && req_write_i[client];
+    wire in_fault    = !in_ok;
+
+    assign write_pending_o[client] = (head_valid_q && head_write_q)
+        || (tail_valid_q && tail_write_q)
+        || (completion_valid_q[client] && !completion_read_q[client])
+        || (completion_issue_valid_q[client] && !completion_issue_tag_q[client].read)
+        || (completion_banked_valid_q[client] && !completion_banked_tag_q[client].read)
+        || (response_stage_valid_q[client] && !response_stage_tag_q[client].read);
+    assign request_valid_q[client]    = head_valid_q;
+    assign request_write_q[client]    = head_write_q;
+    assign request_read_ok_q[client]  = head_read_ok_q;
+    assign request_write_ok_q[client] = head_write_ok_q;
+    assign request_fault_q[client]    = head_fault_q;
+    assign request_wdata_q[client]    = head_wdata_q;
+    assign request_wstrb_q[client]    = head_wstrb_q;
+    assign request_bank[client]       = head_bank_q;
+    assign request_row[client]        = head_row_q;
+    assign request_status[client]     = head_status_q;
+    assign request_bank_hit[client]   = head_bank_hit_q;
+`ifndef SYNTHESIS
+    assign request_head_q[client]       = 1'b0;
+    assign request_count_q[client]      = {tail_valid_q, head_valid_q && !tail_valid_q};
+    assign request_write_mem[client][0] = head_write_q;
+    assign request_write_mem[client][1] = tail_write_q;
+`endif
+
     assign rsp_read_slot[client] = 3'(rsp_count_q[client] - 1'b1);
-    assign rsp_valid_o[client] = rsp_count_q[client] != 0;
-    assign rsp_pop[client] = rsp_valid_o[client] && rsp_ready_i[client];
+    assign rsp_valid_o[client]   = rsp_count_q[client] != 0;
+    assign rsp_pop[client]       = rsp_valid_o[client] && rsp_ready_i[client];
     // 入口最多接收八项未消费请求；已入队请求自带响应额度，允许立即仲裁。
-    assign request_credit[client] = 1'b1;
-    assign req_ready_o[client] = request_count_q[client] != 2'd2 &&
+    assign req_ready_o[client]   = !tail_valid_q &&
         (!reserved_count_q[client][3] || rsp_pop[client]);
-    assign request_push[client] = req_valid_i[client] && req_ready_o[client];
-    assign request_rows_bus[client*ROW_W+:ROW_W]=request_row[client];
-    assign request_same_row_bus[client*CLIENTS+:CLIENTS]=request_same_row[client];
+    assign request_push[client]  = req_valid_i[client] && req_ready_o[client];
+    assign request_rows_bus[client*ROW_W +: ROW_W] = request_row[client];
+    assign request_same_row_bus[client*CLIENTS +: CLIENTS] = request_same_row[client];
     for (genvar other = 0; other < CLIENTS; other++) begin : g_row_compare
       assign request_same_row[client][other] = request_row[client] == request_row[other];
     end
-    // Grants for a client can only originate at its own bank. Express the
-    // merge as a reduction, not successive writes to a variable bit index.
+    // 客户端授权仅来自其命中的单个 bank，直接归约得到执行弹出信号。
     logic [BANKS-1:0] bank_grants;
     for (genvar bank = 0; bank < BANKS; bank++) begin : g_grant
       assign bank_grants[bank] = normal_read_grant[bank][client]
           || normal_write_grant[bank][client];
     end
-    assign request_execute[client] = (|bank_grants)
-        || (request_valid_q[client] && request_credit[client]
-            && request_status[client] != NPU_L1_OK);
+    assign request_execute[client] = (|bank_grants) || head_fault_q;
 
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i) if(reset_n) begin
@@ -427,29 +463,48 @@ module npu_l1buf #(
       assign response_oldest[bit_idx] = shift_q[rsp_read_slot[client]];
     end
 
-    // Queue validity protects payload after reset. Fixed slot write enables
-    // avoid a dynamic write selector and do not alter admission or latency.
-    for (genvar slot=0;slot<2;slot++) begin : g_payload
-      always_ff @(posedge clk_i) begin
-        if (reset_n && request_push[client] && request_tail_q[client] == 1'(slot)) begin
-          request_addr_mem[client][slot] <= req_addr_i[client*21 +: 21];
-          request_wdata_mem[client][slot] <= req_wdata_i[client*64 +: 64];
-          request_wstrb_mem[client][slot] <= req_wstrb_i[client*8 +: 8];
-        end
+    // 队头/次项装载控制：空队直入队头，队头弹出时优先从次项补位，其次由同拍入队补位。
+    wire load_head_from_tail = request_execute[client] && tail_valid_q;
+    wire load_head_from_in   = request_push[client] && (!head_valid_q || request_execute[client]);
+    wire load_tail_from_in   = request_push[client] && head_valid_q && !request_execute[client];
+
+    always_ff @(posedge clk_i) begin
+      if (load_head_from_tail) begin
+        head_bank_q  <= tail_bank_q;
+        head_row_q   <= tail_row_q;
+        head_wdata_q <= tail_wdata_q;
+        head_wstrb_q <= tail_wstrb_q;
+      end else if (load_head_from_in) begin
+        head_bank_q  <= in_bank;
+        head_row_q   <= in_row;
+        head_wdata_q <= req_wdata_i[client*64 +: 64];
+        head_wstrb_q <= req_wstrb_i[client*8 +: 8];
+      end
+      if (load_tail_from_in) begin
+        tail_bank_q  <= in_bank;
+        tail_row_q   <= in_row;
+        tail_wdata_q <= req_wdata_i[client*64 +: 64];
+        tail_wstrb_q <= req_wstrb_i[client*8 +: 8];
       end
     end
 
     always_ff @(posedge clk_i or negedge reset_n) begin
       if (!reset_n) begin
-        request_count_q[client] <= '0;
-        request_head_q[client] <= 1'b0;
-        request_tail_q[client] <= 1'b0;
+        head_valid_q      <= 1'b0;
+        tail_valid_q      <= 1'b0;
+        head_write_q      <= 1'b0;
+        tail_write_q      <= 1'b0;
+        head_read_ok_q    <= 1'b0;
+        head_write_ok_q   <= 1'b0;
+        head_fault_q      <= 1'b0;
+        tail_read_ok_q    <= 1'b0;
+        tail_write_ok_q   <= 1'b0;
+        tail_fault_q      <= 1'b0;
+        head_status_q     <= NPU_L1_OK;
+        tail_status_q     <= NPU_L1_OK;
+        head_bank_hit_q   <= '0;
+        tail_bank_hit_q   <= '0;
         reserved_count_q[client] <= '0;
-        for (int slot = 0; slot < 2; slot++) begin
-          request_status_mem[client][slot] <= NPU_L1_OK;
-          request_bank_mem[client][slot] <= '0;
-          request_write_mem[client][slot] <= 1'b0;
-        end
         completion_valid_q[client] <= 1'b0;
         response_stage_valid_q[client] <= 1'b0;
         completion_issue_valid_q[client] <= 1'b0;
@@ -459,23 +514,35 @@ module npu_l1buf #(
         completion_status_q[client] <= NPU_L1_OK;
         rsp_count_q[client] <= '0;
       end else begin
-        if (request_push[client]) begin
-          request_status_mem[client][request_tail_q[client]] <= input_status[client];
-          for (int bank=0;bank<BANKS;bank++)
-            request_bank_mem[client][request_tail_q[client]][bank] <=
-                BANK_W'(req_addr_i[client*21+3 +: 18] % BANKS) == BANK_W'(bank);
-          request_write_mem[client][request_tail_q[client]] <= req_write_i[client];
-          request_tail_q[client] <= !request_tail_q[client];
+        head_valid_q <= (head_valid_q && !request_execute[client]) || tail_valid_q || request_push[client];
+        tail_valid_q <= (tail_valid_q && !request_execute[client]) || (head_valid_q && request_push[client] && !request_execute[client]);
+        if (load_head_from_tail) begin
+          head_write_q    <= tail_write_q;
+          head_read_ok_q  <= tail_read_ok_q;
+          head_write_ok_q <= tail_write_ok_q;
+          head_fault_q    <= tail_fault_q;
+          head_status_q   <= tail_status_q;
+          head_bank_hit_q <= tail_bank_hit_q;
+        end else if (load_head_from_in) begin
+          head_write_q    <= req_write_i[client];
+          head_read_ok_q  <= in_read_ok;
+          head_write_ok_q <= in_write_ok;
+          head_fault_q    <= in_fault;
+          head_status_q   <= input_status[client];
+          head_bank_hit_q <= in_bank_hit;
+        end else if (request_execute[client]) begin
+          head_read_ok_q  <= 1'b0;
+          head_write_ok_q <= 1'b0;
+          head_fault_q    <= 1'b0;
         end
-        // Make the exact next state explicit so the deep execute cone is not
-        // replicated onto the clock-enable pins of head and completion payload.
-        request_head_q[client] <= request_head_q[client] ^ request_execute[client];
-        // 不让迟到的 grant 同时驱动计数器 CE 和进位链。
-        request_count_q[client][0] <= request_count_q[client][0] ^
-            request_push[client] ^ request_execute[client];
-        request_count_q[client][1] <= request_count_q[client][1] ^
-            (request_push[client] && !request_execute[client] && request_count_q[client][0]) ^
-            (!request_push[client] && request_execute[client] && !request_count_q[client][0]);
+        if (load_tail_from_in) begin
+          tail_write_q    <= req_write_i[client];
+          tail_read_ok_q  <= in_read_ok;
+          tail_write_ok_q <= in_write_ok;
+          tail_fault_q    <= in_fault;
+          tail_status_q   <= input_status[client];
+          tail_bank_hit_q <= in_bank_hit;
+        end
         case ({request_push[client], rsp_pop[client]})
           2'b10: reserved_count_q[client] <= reserved_count_q[client] + 1'b1;
           2'b01: reserved_count_q[client] <= reserved_count_q[client] - 1'b1;
@@ -487,8 +554,7 @@ module npu_l1buf #(
         completion_valid_q[client] <= completion_issue_valid_q[client];
         response_stage_valid_q[client] <= completion_valid_q[client];
         completion_banked_tag_q[client] <= {
-          !request_write_q[client] && request_status[client] == NPU_L1_OK,
-          request_bank[client],request_status[client]};
+          head_read_ok_q, head_bank_q, head_status_q};
         completion_read_q[client] <= completion_issue_tag_q[client].read;
         completion_bank_q[client] <= completion_issue_tag_q[client].bank;
         completion_status_q[client] <= completion_issue_tag_q[client].status;
@@ -714,17 +780,16 @@ module npu_l1buf #(
   assign panel_req_ready_o = panel_stage_ready;
 
   for (genvar bank = 0; bank < BANKS; bank++) begin : g_bank
-    wire [CLIENTS-1:0] read_eligible,write_eligible;
-    for(genvar client=0;client<CLIENTS;client++)begin:g_eligible
-      wire eligible=request_valid_q[client] && request_credit[client] &&
-        request_status[client]==NPU_L1_OK && request_bank_hit[client][bank];
-      assign read_eligible[client]=eligible && !request_write_q[client] && !panel_capture_read_stall;
-      assign write_eligible[client]=eligible && request_write_q[client];
+    wire [CLIENTS-1:0] read_eligible, write_eligible;
+    for (genvar client = 0; client < CLIENTS; client++) begin : g_eligible
+      assign read_eligible[client]  = request_read_ok_q[client]  && request_bank_hit[client][bank] && !panel_capture_read_stall;
+      assign write_eligible[client] = request_write_ok_q[client] && request_bank_hit[client][bank];
     end
-    // 预约兼容选择与普通选择并行，阶段/mask仅控制最终提交多路器。
+    // 预约兼容选择与普通选择并行，阶段/mask 仅控制最终提交多路器。
+    // 下游直接使用独热授权做与或选择，不经二进制编码再译码，减少 2 级 LUT 延迟。
     npu_l1_bank_arbiter #(.CLIENTS(CLIENTS),.ROW_W(ROW_W),
       .PANEL_CHUNKS(2*HALF_CHUNKS),.PANEL_BLOCKS_BOTH(BANKS==4)) u_arbiter(
-      .clk_i,.reset_n,.read_eligible_i(read_eligible),.write_eligible_i(write_eligible),
+      .clk_i(clk_i),.reset_n(reset_n),.read_eligible_i(read_eligible),.write_eligible_i(write_eligible),
       .rows_i(request_rows_bus),.same_row_i(request_same_row_bus),
       .panel_active_i(panel_request_execute && panel_bank_enable[bank]),
       .panel_write_i(panel_stage_write_q),.panel_chunk_i(panel_chunk_q),
@@ -732,19 +797,34 @@ module npu_l1buf #(
       .native_same_row_i(native_client_same_row),
       .read_o(normal_bank_read[bank]),.write_o(normal_bank_write[bank]),
       .read_grant_o(normal_read_grant[bank]),.write_grant_o(normal_write_grant[bank]),
-      .read_client_o(normal_read_client[bank]),.write_client_o(normal_write_client[bank]));
-    wire panel_read = panel_request_execute && panel_bank_enable[bank] && !panel_stage_write_q;
+      .read_client_o(),.write_client_o());
+    wire panel_read  = panel_request_execute && panel_bank_enable[bank] && !panel_stage_write_q;
     wire panel_write = panel_request_execute && panel_bank_enable[bank] && panel_stage_write_q;
-    assign bank_read_enable[bank] = panel_read || native_grant[bank] || normal_bank_read[bank];
+    logic [ROW_W-1:0] normal_rrow_mux, normal_wrow_mux;
+    logic [63:0]      normal_wdata_mux;
+    logic [7:0]       normal_wstrb_mux;
+    always_comb begin
+      normal_rrow_mux  = '0;
+      normal_wrow_mux  = '0;
+      normal_wdata_mux = '0;
+      normal_wstrb_mux = '0;
+      for (integer c = 0; c < CLIENTS; c++) begin
+        if (normal_read_grant[bank][c])  normal_rrow_mux  |= request_row[c];
+        if (normal_write_grant[bank][c]) begin
+          normal_wrow_mux  |= request_row[c];
+          normal_wdata_mux |= request_wdata_q[c];
+          normal_wstrb_mux |= request_wstrb_q[c];
+        end
+      end
+    end
+    assign bank_read_enable[bank]  = panel_read || native_grant[bank] || normal_bank_read[bank];
     assign bank_write_enable[bank] = panel_write || normal_bank_write[bank];
-    assign bank_read_row[bank] = panel_read ? panel_bank_row[bank]
-        : native_grant[bank] ? native_rows[bank*ROW_W+:ROW_W]
-        : request_row[normal_read_client[bank]];
-    assign bank_write_row[bank] = panel_write ? panel_bank_row[bank]
-        : request_row[normal_write_client[bank]];
-    assign bank_wdata[bank] = panel_write ? panel_bank_wdata[bank]
-        : request_wdata_q[normal_write_client[bank]];
-    assign bank_wstrb[bank] = panel_write ? 8'hff : request_wstrb_q[normal_write_client[bank]];
+    assign bank_read_row[bank]  = panel_read ? panel_bank_row[bank]
+        : native_grant[bank] ? native_rows[bank*ROW_W +: ROW_W]
+        : normal_rrow_mux;
+    assign bank_write_row[bank] = panel_write ? panel_bank_row[bank] : normal_wrow_mux;
+    assign bank_wdata[bank]     = panel_write ? panel_bank_wdata[bank] : normal_wdata_mux;
+    assign bank_wstrb[bank]     = panel_write ? 8'hff : normal_wstrb_mux;
     always_ff @(posedge clk_i or negedge reset_n) begin
       if(!reset_n) begin
         bank_read_enable_q[bank] <= 1'b0;
