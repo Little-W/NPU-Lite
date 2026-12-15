@@ -1,51 +1,51 @@
 module npu_matrix_scalar_engine (
-  input  logic          clk_i,
-  input  logic          reset_n,
+  input  wire           clk_i,
+  input  wire           reset_n,
 
-  input  logic          task_valid_i,
-  output logic          task_ready_o,
-  input  logic [7:0]    opcode_i,
-  input  logic [11:0]   command_id_i,
-  input  logic [2047:0] desc_i,
-  output logic          local_psum_valid_o,
+  input  wire           task_valid_i,
+  output wire           task_ready_o,
+  input  wire [7:0]     opcode_i,
+  input  wire [11:0]    command_id_i,
+  input  wire [2047:0]  desc_i,
+  output wire           local_psum_valid_o,
 
-  output logic          pe_req_valid_o,
-  input  logic          pe_req_ready_i,
-  output logic [10:0]   pe_req_local_tag_o,
-  output logic          pe_req_elementwise_o,
-  output logic [1:0]    pe_req_dtype_a_o,
-  output logic [1:0]    pe_req_dtype_b_o,
-  output logic [3:0]    pe_req_group_enable_o,
-  output logic [255:0]  pe_req_operand_a_o,
-  output logic [255:0]  pe_req_operand_b_o,
-  input  logic          pe_rsp_valid_i,
-  input  logic [10:0]   pe_rsp_local_tag_i,
-  input  logic          pe_rsp_elementwise_i,
-  input  logic [1:0]    pe_rsp_dtype_a_i,
-  input  logic [1:0]    pe_rsp_dtype_b_i,
-  input  logic [3:0]    pe_rsp_group_enable_i,
-  input  logic          pe_rsp_pair_valid_i,
-  input  logic          pe_rsp_error_i,
-  input  logic [255:0]  pe_rsp_dot_contributions_i,
-  input  logic [4:0]    pe_rsp_element_count_i,
-  input  logic [511:0]  pe_rsp_elements_i,
+  output wire           pe_req_valid_o,
+  input  wire           pe_req_ready_i,
+  output wire [10:0]    pe_req_local_tag_o,
+  output wire           pe_req_elementwise_o,
+  output wire [1:0]     pe_req_dtype_a_o,
+  output wire [1:0]     pe_req_dtype_b_o,
+  output wire [3:0]     pe_req_group_enable_o,
+  output wire [255:0]   pe_req_operand_a_o,
+  output wire [255:0]   pe_req_operand_b_o,
+  input  wire           pe_rsp_valid_i,
+  input  wire [10:0]    pe_rsp_local_tag_i,
+  input  wire           pe_rsp_elementwise_i,
+  input  wire [1:0]     pe_rsp_dtype_a_i,
+  input  wire [1:0]     pe_rsp_dtype_b_i,
+  input  wire [3:0]     pe_rsp_group_enable_i,
+  input  wire           pe_rsp_pair_valid_i,
+  input  wire           pe_rsp_error_i,
+  input  wire [255:0]   pe_rsp_dot_contributions_i,
+  input  wire [4:0]     pe_rsp_element_count_i,
+  input  wire [511:0]   pe_rsp_elements_i,
 
-  output logic          done_valid_o,
-  input  logic          done_ready_i,
-  output logic [7:0]    done_status_o,
-  output logic [47:0]   done_fault_addr_o,
-  output logic [63:0]   done_progress_o,
+  output wire           done_valid_o,
+  input  wire           done_ready_i,
+  output wire [7:0]     done_status_o,
+  output wire [47:0]    done_fault_addr_o,
+  output wire [63:0]    done_progress_o,
 
-  output logic          l1_req_valid_o,
-  input  logic          l1_req_ready_i,
-  output logic          l1_req_write_o,
-  output logic [20:0]   l1_req_addr_o,
-  output logic [63:0]   l1_req_wdata_o,
-  output logic [7:0]    l1_req_wstrb_o,
-  input  logic          l1_rsp_valid_i,
-  output logic          l1_rsp_ready_o,
-  input  logic [63:0]   l1_rsp_rdata_i,
-  input  logic [2:0]    l1_rsp_status_i
+  output wire           l1_req_valid_o,
+  input  wire           l1_req_ready_i,
+  output wire           l1_req_write_o,
+  output wire [20:0]    l1_req_addr_o,
+  output wire [63:0]    l1_req_wdata_o,
+  output wire [7:0]     l1_req_wstrb_o,
+  input  wire           l1_rsp_valid_i,
+  output wire           l1_rsp_ready_o,
+  input  wire [63:0]    l1_rsp_rdata_i,
+  input  wire [2:0]     l1_rsp_status_i
 );
 
   import npu_engine_pkg::*;
@@ -86,7 +86,9 @@ module npu_matrix_scalar_engine (
   logic b_beat_cache_valid_q;
   logic [63:0] b_beat_cache_addr_q;
   logic [63:0] b_beat_cache_data_q;
-  logic mac_last_q;
+  // 跟踪共享 PE 在途请求与协议异常，使下一拍 k 的 L1 供数与当前 PE 计算重叠。
+  logic pe_inflight_q;
+  logic pe_error_q;
   logic mac_use_src2_q;
   logic mac_use_local_psum_q;
   logic mac_bias_enable_q;
@@ -288,9 +290,15 @@ module npu_matrix_scalar_engine (
   wire dp_capture_b =
     ((state_q == ST_B_REQ && b_beat_cache_hit) ||
      (state_q == ST_B_RSP && l1_rsp_valid_i && l1_rsp_status_i == 0));
-  wire dp_pe_issue = state_q == ST_MAC_MUL;
-  wire dp_mac_accumulate =
-    state_q == ST_MAC_ACC && pe_rsp_valid_i && pe_rsp_protocol_ok;
+  wire pe_rsp_fire = pe_inflight_q && pe_rsp_valid_i;
+  wire [31:0] k_next = k_q + 32'd1;
+  wire mac_is_last = k_next >= matrix_k;
+  // 仅在无在途 PE 请求且未锁存协议异常时发射新的标量乘法微操作。
+  wire dp_pe_issue =
+    (state_q == ST_MAC_MUL) && !pe_inflight_q && !pe_error_q;
+  wire pe_issue_fire = dp_pe_issue && pe_req_ready_i;
+  // PE 响应可在预取下一拍操作数期间到达，由在途标志门控写入累加器。
+  wire dp_mac_accumulate = pe_rsp_fire && pe_rsp_protocol_ok;
   wire dp_local_psum_read = state_q == ST_LOCAL_PSUM_READ;
   wire dp_local_psum_use = state_q == ST_LOCAL_PSUM_USE;
   wire dp_local_psum_write =
@@ -416,22 +424,21 @@ module npu_matrix_scalar_engine (
     .l1_rsp_ready_o(l1_rsp_ready_o)
   );
 
-  always_comb begin
-    task_ready_o = (state_q == ST_IDLE);
-    done_valid_o = (state_q == ST_DONE);
-    done_status_o = status_q;
-    done_fault_addr_o = fault_addr_q;
-    done_progress_o = progress_q;
+  assign task_ready_o = (state_q == ST_IDLE);
+  // 异常提前进入 ST_DONE 时，须等在途 PE 响应排空后再对外报告完成。
+  assign done_valid_o = (state_q == ST_DONE) && !pe_inflight_q;
+  assign done_status_o = status_q;
+  assign done_fault_addr_o = fault_addr_q;
+  assign done_progress_o = progress_q;
 
-    pe_req_valid_o = dp_pe_req_valid;
-    pe_req_local_tag_o = dp_pe_req_local_tag;
-    pe_req_elementwise_o = dp_pe_req_elementwise;
-    pe_req_dtype_a_o = dp_pe_req_dtype_a;
-    pe_req_dtype_b_o = dp_pe_req_dtype_b;
-    pe_req_group_enable_o = dp_pe_req_group_enable;
-    pe_req_operand_a_o = dp_pe_req_operand_a;
-    pe_req_operand_b_o = dp_pe_req_operand_b;
-  end
+  assign pe_req_valid_o = dp_pe_req_valid;
+  assign pe_req_local_tag_o = dp_pe_req_local_tag;
+  assign pe_req_elementwise_o = dp_pe_req_elementwise;
+  assign pe_req_dtype_a_o = dp_pe_req_dtype_a;
+  assign pe_req_dtype_b_o = dp_pe_req_dtype_b;
+  assign pe_req_group_enable_o = dp_pe_req_group_enable;
+  assign pe_req_operand_a_o = dp_pe_req_operand_a;
+  assign pe_req_operand_b_o = dp_pe_req_operand_b;
 
   // A cache hit is completed in REQ without entering RSP. Once a miss
   // has been accepted, the address/cache tag remain unchanged until its
@@ -479,7 +486,8 @@ module npu_matrix_scalar_engine (
   logic [$bits(col_q)-1:0] col_d;
   logic [$bits(k_q)-1:0] k_d;
   logic [$bits(b_n_tiles_q)-1:0] b_n_tiles_d;
-  logic [$bits(mac_last_q)-1:0] mac_last_d;
+  logic pe_inflight_d;
+  logic pe_error_d;
   logic [$bits(mac_use_src2_q)-1:0] mac_use_src2_d;
   logic [$bits(mac_bias_enable_q)-1:0] mac_bias_enable_d;
   logic [$bits(mac_requant_enable_q)-1:0] mac_requant_enable_d;
@@ -537,7 +545,15 @@ module npu_matrix_scalar_engine (
     col_d = col_q;
     k_d = k_q;
     b_n_tiles_d = b_n_tiles_q;
-    mac_last_d = mac_last_q;
+    pe_inflight_d = pe_inflight_q;
+    pe_error_d = pe_error_q;
+    if (pe_rsp_fire) begin
+      pe_inflight_d = 1'b0;
+      if (!pe_rsp_protocol_ok)
+        pe_error_d = 1'b1;
+    end
+    if (pe_issue_fire)
+      pe_inflight_d = 1'b1;
     mac_use_src2_d = mac_use_src2_q;
     mac_bias_enable_d = mac_bias_enable_q;
     mac_requant_enable_d = mac_requant_enable_q;
@@ -551,6 +567,7 @@ module npu_matrix_scalar_engine (
             desc_d = desc_i;
             opcode_d = opcode_i;
             local_psum_dirty_d = 1'b0;
+            pe_error_d = 1'b0;
             state_d = ST_CHECK;
           end
         end
@@ -671,48 +688,46 @@ module npu_matrix_scalar_engine (
             end
           end
 
-        ST_MAC_MUL:
-          if (pe_req_ready_i) begin
-            mac_last_d = k_q + 1 >= matrix_k;
+        ST_MAC_MUL: begin
+          if (pe_error_q) begin
+            scalar_fail(NPU_STATUS_NUMERIC_EXCEPTION, 48'd0);
+          end else if (!pe_inflight_q && pe_req_ready_i) begin
+            // 发射当前乘法后立即推进下一拍地址与 k（末次 k 后的值在下一输出点会被重载），
+            // 避免用 32 位比较结果门控 160 位地址/计数寄存器使能，同时隐藏 PE/L1 串行延迟。
+            k_d = k_next;
+            a_addr_d = a_addr_q + a_k_delta;
+            b_addr_d = b_addr_q + b_k_delta;
             mac_use_local_psum_d = local_psum_opcode;
             mac_use_src2_d =
               (accum_from_src2 || residual_enable) &&
               !local_psum_opcode;
             mac_bias_enable_d = bias_enable;
             mac_requant_enable_d = requant_enable;
-            state_d = ST_MAC_ACC;
+            state_d = mac_is_last ? ST_MAC_ACC : ST_A_REQ;
           end
+        end
 
         ST_MAC_ACC: begin
           if (pe_rsp_valid_i) begin
-            if (!pe_rsp_protocol_ok)
-              begin
-      scalar_fail(NPU_STATUS_NUMERIC_EXCEPTION, 48'd0);
-    end
-            else begin
-              if (!mac_last_q) begin
-                k_d = k_q + 1;
-                a_addr_d = a_addr_q + a_k_delta;
-                b_addr_d = b_addr_q + b_k_delta;
-                state_d = ST_A_REQ;
-              end else if (
-                mac_use_local_psum_q &&
-                local_psum_has_data_q
-              )
-                state_d = ST_LOCAL_PSUM_READ;
-              else if (
-                opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
-              )
-                state_d = ST_MAC_COMMIT_HOLD;
-              else if (mac_use_src2_q)
-                state_d = ST_SRC2_REQ;
-              else if (mac_bias_enable_q)
-                state_d = ST_BIAS_REQ;
-              else if (mac_requant_enable_q)
-                state_d = ST_REQUANT_REQ;
-              else
-                state_d = ST_MAC_COMMIT;
-            end
+            if (!pe_rsp_protocol_ok || pe_error_q) begin
+              scalar_fail(NPU_STATUS_NUMERIC_EXCEPTION, 48'd0);
+            end else if (
+              mac_use_local_psum_q &&
+              local_psum_has_data_q
+            )
+              state_d = ST_LOCAL_PSUM_READ;
+            else if (
+              opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
+            )
+              state_d = ST_MAC_COMMIT_HOLD;
+            else if (mac_use_src2_q)
+              state_d = ST_SRC2_REQ;
+            else if (mac_bias_enable_q)
+              state_d = ST_BIAS_REQ;
+            else if (mac_requant_enable_q)
+              state_d = ST_REQUANT_REQ;
+            else
+              state_d = ST_MAC_COMMIT;
           end
         end
 
@@ -936,7 +951,7 @@ module npu_matrix_scalar_engine (
         end
 
         ST_DONE:
-          if (done_ready_i)
+          if (done_ready_i && !pe_inflight_q)
             state_d = ST_IDLE;
 
         default: state_d = ST_IDLE;
@@ -971,6 +986,8 @@ module npu_matrix_scalar_engine (
       local_psum_n_q <= 32'd0;
       local_psum_ldc_q <= 32'd0;
       local_psum_c_base_q <= 64'd0;
+      pe_inflight_q <= 1'b0;
+      pe_error_q <= 1'b0;
     end else begin
       state_q <= state_d;
       status_q <= status_d;
@@ -998,6 +1015,8 @@ module npu_matrix_scalar_engine (
       local_psum_n_q <= local_psum_n_d;
       local_psum_ldc_q <= local_psum_ldc_d;
       local_psum_c_base_q <= local_psum_c_base_d;
+      pe_inflight_q <= pe_inflight_d;
+      pe_error_q <= pe_error_d;
     end
   end
 
@@ -1041,7 +1060,6 @@ module npu_matrix_scalar_engine (
       col_q <= col_d;
       k_q <= k_d;
       b_n_tiles_q <= b_n_tiles_d;
-      mac_last_q <= mac_last_d;
       mac_use_src2_q <= mac_use_src2_d;
       mac_bias_enable_q <= mac_bias_enable_d;
       mac_requant_enable_q <= mac_requant_enable_d;
