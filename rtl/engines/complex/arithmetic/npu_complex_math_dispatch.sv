@@ -1,13 +1,24 @@
 // 标量复合函数与连续(score-max)->EXP共用一条EXP流水。
 // 连续请求按序退休；切换请求类型前排空原流，避免结果跨任务或跨操作串线。
 module npu_complex_math_dispatch (
-  input logic clk_i,reset_n,
-  input logic req_valid_i,output logic req_ready_o,
-  input logic [3:0] operation_i,input logic [31:0] operand0_i,operand1_i,
-  output logic rsp_valid_o,input logic rsp_ready_i,output logic [31:0] result_o,
-  output logic alu_req_valid_o,input logic alu_req_ready_i,
-  output logic [1:0] alu_operation_o,output logic [31:0] alu_operand0_o,alu_operand1_o,
-  input logic alu_rsp_valid_i,output logic alu_rsp_ready_o,input logic [31:0] alu_rsp_result_i
+  input  wire        clk_i,           // 时钟
+  input  wire        reset_n,         // 低有效异步复位
+  input  wire        req_valid_i,     // 上游数学请求有效
+  output wire        req_ready_o,     // 上游数学请求就绪
+  input  wire [3:0]  operation_i,     // 数学操作码
+  input  wire [31:0] operand0_i,      // 操作数 0
+  input  wire [31:0] operand1_i,      // 操作数 1
+  output wire        rsp_valid_o,     // 上游数学响应有效
+  input  wire        rsp_ready_i,     // 上游数学响应就绪
+  output wire [31:0] result_o,        // 数学运算结果
+  output wire        alu_req_valid_o, // 共享标量 ALU 请求有效
+  input  wire        alu_req_ready_i, // 共享标量 ALU 请求就绪
+  output wire [1:0]  alu_operation_o, // 共享标量 ALU 操作码
+  output wire [31:0] alu_operand0_o,  // 共享标量 ALU 操作数 0
+  output wire [31:0] alu_operand1_o,  // 共享标量 ALU 操作数 1
+  input  wire        alu_rsp_valid_i, // 共享标量 ALU 响应有效
+  output wire        alu_rsp_ready_o, // 共享标量 ALU 响应就绪
+  input  wire [31:0] alu_rsp_result_i // 共享标量 ALU 响应结果
 );
   // 每条数学请求保留完整操作/操作数，入口时序与下游算术ready解耦，稳态II=1。
   typedef struct packed {logic [3:0] operation;logic [31:0] operand0,operand1;} math_request_t;
@@ -66,6 +77,9 @@ module npu_complex_math_dispatch (
   assign result_o=mode_q==IDLE ? completed_result_q : mode_q==STREAM ? exp_result :
       mode_q==DIRECT_ADD ? sub_result : seq_result;
   wire response_fire=rsp_valid_o && rsp_ready_i;
+  // 按当前模式直接取对应通道响应有效，避免 pending_q 与 mode_q 串行经过 rsp_valid_o 三路选择。
+  wire stream_retire=(mode_q==STREAM) && exp_valid && rsp_ready_i;
+  wire scalar_retire=((mode_q==RECIPE && seq_valid) || (mode_q==DIRECT_ADD && sub_valid)) && rsp_ready_i;
   // 与共享标量ADD一致：RNE下异号零相加为+0，两个-0才保留-0。
   wire [31:0] add_rhs=(queued_request.operand0[30:0]==0 && queued_request.operand1[30:0]==0) ?
       {queued_request.operand0[31] && queued_request.operand1[31],31'd0} : queued_request.operand1;
@@ -101,13 +115,13 @@ module npu_complex_math_dispatch (
       if(response_fire)completed_result_q<=result_o;
       if(mode_q==IDLE && request_fire)
         mode_q<=stream_request ? STREAM : add_request ? DIRECT_ADD : RECIPE;
-      if((mode_q==RECIPE || mode_q==DIRECT_ADD) && response_fire) mode_q<=IDLE;
-      case({stream_fire,mode_q==STREAM && response_fire})
+      if(scalar_retire) mode_q<=IDLE;
+      case({stream_fire,stream_retire})
         2'b10:pending_q<=pending_q+1'b1;
         2'b01:pending_q<=pending_q-1'b1;
         default:begin end
       endcase
-      if(mode_q==STREAM && pending_q==1 && response_fire && !stream_fire) mode_q<=IDLE;
+      if(mode_q==STREAM && pending_q==1 && stream_retire && !stream_fire) mode_q<=IDLE;
     end
   end
 endmodule

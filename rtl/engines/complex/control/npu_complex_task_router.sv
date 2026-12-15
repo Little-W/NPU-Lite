@@ -7,10 +7,10 @@ module npu_complex_task_router #(
   parameter bit ENABLE_MIXED_FMA_STREAM = 1'b1,
   parameter bit ENABLE_FP16_MIXED_PIPELINE = 1'b1
 ) (
-  input logic clk_i,
-  input logic reset_n,
-  input npu_complex_engine_partition_pkg::complex_task_router_req_t req_i,
-  output npu_complex_engine_partition_pkg::complex_task_router_rsp_t rsp_o
+  input  wire clk_i,   // 时钟
+  input  wire reset_n, // 低有效异步复位
+  input  wire npu_complex_engine_partition_pkg::complex_task_router_req_t req_i, // 任务路由请求聚合输入
+  output wire npu_complex_engine_partition_pkg::complex_task_router_rsp_t rsp_o  // 任务路由响应聚合输出
 );
   import npu_engine_pkg::*;
   import npu_complex_engine_partition_pkg::*;
@@ -146,14 +146,9 @@ module npu_complex_task_router #(
   logic  slow_l1_rsp_ready ;
   logic  slow_task_ready ;
   logic  stream_argmax_q ;
-  logic [47:0] stream_done_fault_addr ;
-  logic [63:0] stream_done_progress ;
-  logic [7:0] stream_done_status ;
-  logic  stream_done_valid ;
   logic  stream_qact_q ;
   logic  stream_quant_q ;
   logic  stream_selected_q ;
-  logic  stream_task_ready ;
   logic [47:0] sum_done_fault_addr ;
   logic [63:0] sum_done_progress ;
   logic [7:0] sum_done_status ;
@@ -165,6 +160,21 @@ module npu_complex_task_router #(
   logic  task_ready_o ;
   logic  task_valid_i ;
   logic  validate_pending_q ;
+  // 局部寄存 4-bit 当前活跃客户端编号，消除 done 状态/故障地址/进度与 launch_ready 的 13 路串行优先级链。
+  logic [3:0] active_client_id_q ;
+  localparam logic [3:0] TC_SLOW    = 4'd0;
+  localparam logic [3:0] TC_ROPE    = 4'd1;
+  localparam logic [3:0] TC_QUANT   = 4'd2;
+  localparam logic [3:0] TC_QACT    = 4'd3;
+  localparam logic [3:0] TC_ARGMAX  = 4'd4;
+  localparam logic [3:0] TC_FP32    = 4'd5;
+  localparam logic [3:0] TC_SUM32   = 4'd6;
+  localparam logic [3:0] TC_HSUM16  = 4'd7;
+  localparam logic [3:0] TC_MAC     = 4'd8;
+  localparam logic [3:0] TC_MIXED   = 4'd9;
+  localparam logic [3:0] TC_DYNAMIC = 4'd10;
+  localparam logic [3:0] TC_RMS     = 4'd11;
+  localparam logic [3:0] TC_ONLINE  = 4'd12;
   assign argmax_stream_done_fault_addr = req_i.argmax_stream_done_fault_addr;
   assign argmax_stream_done_progress = req_i.argmax_stream_done_progress;
   assign argmax_stream_done_status = req_i.argmax_stream_done_status;
@@ -251,14 +261,7 @@ module npu_complex_task_router #(
     .result_o(route_decode)
   );
 
-  wire selected_done_valid = dynamic_selected_q
-      ? (dynamic_rms_q ? rms_done_valid : dynamic_done_valid) :
-      online_selected_q ? online_done_valid :
-      mixed_selected_q ? mixed_done_valid :
-      mac_selected_q ? mac_done_valid :
-      sum_selected_q ? (sum_fp16_q ? hsum_done_valid : sum_done_valid) :
-      fp32_selected_q ? fp32_done_valid :
-      stream_selected_q ? stream_done_valid : slow_done_valid;
+  wire selected_done_valid;
   wire selected_done_ready = selected_done_valid && done_ready_i;
   wire slow_task_valid = launch_q && !stream_selected_q &&
       !fp32_selected_q && !sum_selected_q && !mac_selected_q &&
@@ -294,65 +297,51 @@ module npu_complex_task_router #(
   wire rms_task_valid = launch_q && dynamic_selected_q && dynamic_rms_q;
   wire online_task_valid = launch_q && online_selected_q;
   wire slow_task_start = slow_task_valid && slow_task_ready;
-  assign stream_task_ready = stream_argmax_q ? argmax_stream_task_ready :
-      stream_qact_q ? qact_stream_task_ready :
-      stream_quant_q ? quant_stream_task_ready : rope_stream_task_ready;
-  assign stream_done_valid = stream_argmax_q ? argmax_stream_done_valid :
-      stream_qact_q ? qact_stream_done_valid :
-      stream_quant_q ? quant_stream_done_valid : rope_stream_done_valid;
-  assign stream_done_status = stream_argmax_q ? argmax_stream_done_status :
-      stream_qact_q ? qact_stream_done_status :
-      stream_quant_q ? quant_stream_done_status : rope_stream_done_status;
-  assign stream_done_fault_addr = stream_argmax_q
-      ? argmax_stream_done_fault_addr :
-      stream_qact_q ? qact_stream_done_fault_addr :
-      stream_quant_q ? quant_stream_done_fault_addr :
-                       rope_stream_done_fault_addr;
-  assign stream_done_progress = stream_argmax_q
-      ? argmax_stream_done_progress :
-      stream_qact_q ? qact_stream_done_progress :
-      stream_quant_q ? quant_stream_done_progress : rope_stream_done_progress;
-  wire launch_ready = dynamic_selected_q
-      ? (dynamic_rms_q ? rms_task_ready : dynamic_task_ready) :
-      online_selected_q ? online_task_ready :
-      mixed_selected_q ? mixed_task_ready :
-      mac_selected_q ? mac_task_ready :
-      sum_selected_q ? (sum_fp16_q ? hsum_task_ready : sum_task_ready) :
-      fp32_selected_q ? fp32_task_ready :
-      stream_selected_q ? stream_task_ready : slow_task_ready;
+
+  // 显式两级 4:1 -> 4:1 平衡树（单级 4 数据 + 2 选择 = 6 输入精确映射 1 级 LUT6），
+  // 将 13 路 done 反馈与 launch_ready 从 4 级 LUT 压缩至 2 级 LUT。
+  localparam int DONE_BUNDLE_W = 1 + 1 + 8 + 48 + 64; // launch_ready + done_valid + status + fault + progress
+  wire [DONE_BUNDLE_W-1:0] tc_bus [0:15];
+  assign tc_bus[0]  = {slow_task_ready,          slow_done_valid,          slow_done_status,          slow_done_fault_addr,          slow_done_progress};
+  assign tc_bus[1]  = {rope_stream_task_ready,   rope_stream_done_valid,   rope_stream_done_status,   rope_stream_done_fault_addr,   rope_stream_done_progress};
+  assign tc_bus[2]  = {quant_stream_task_ready,  quant_stream_done_valid,  quant_stream_done_status,  quant_stream_done_fault_addr,  quant_stream_done_progress};
+  assign tc_bus[3]  = {qact_stream_task_ready,   qact_stream_done_valid,   qact_stream_done_status,   qact_stream_done_fault_addr,   qact_stream_done_progress};
+  assign tc_bus[4]  = {argmax_stream_task_ready, argmax_stream_done_valid, argmax_stream_done_status, argmax_stream_done_fault_addr, argmax_stream_done_progress};
+  assign tc_bus[5]  = {fp32_task_ready,          fp32_done_valid,          fp32_done_status,          fp32_done_fault_addr,          fp32_done_progress};
+  assign tc_bus[6]  = {sum_task_ready,           sum_done_valid,           sum_done_status,           sum_done_fault_addr,           sum_done_progress};
+  assign tc_bus[7]  = {hsum_task_ready,          hsum_done_valid,          hsum_done_status,          hsum_done_fault_addr,          hsum_done_progress};
+  assign tc_bus[8]  = {mac_task_ready,           mac_done_valid,           mac_done_status,           mac_done_fault_addr,           mac_done_progress};
+  assign tc_bus[9]  = {mixed_task_ready,         mixed_done_valid,         mixed_done_status,         mixed_done_fault_addr,         mixed_done_progress};
+  assign tc_bus[10] = {dynamic_task_ready,       dynamic_done_valid,       dynamic_done_status,       dynamic_done_fault_addr,       dynamic_done_progress};
+  assign tc_bus[11] = {rms_task_ready,           rms_done_valid,           rms_done_status,           rms_done_fault_addr,           rms_done_progress};
+  assign tc_bus[12] = {online_task_ready,        online_done_valid,        online_done_status,        online_done_fault_addr,        online_done_progress};
+  assign tc_bus[13] = tc_bus[0];
+  assign tc_bus[14] = tc_bus[0];
+  assign tc_bus[15] = tc_bus[0];
+
+  wire [DONE_BUNDLE_W-1:0] tc_l1 [0:3];
+  for (genvar g = 0; g < 4; g++) begin : g_done_mux_l1
+    assign tc_l1[g] = active_client_id_q[1]
+        ? (active_client_id_q[0] ? tc_bus[4*g+3] : tc_bus[4*g+2])
+        : (active_client_id_q[0] ? tc_bus[4*g+1] : tc_bus[4*g+0]);
+  end
+  wire [DONE_BUNDLE_W-1:0] tc_sel = active_client_id_q[3]
+      ? (active_client_id_q[2] ? tc_l1[3] : tc_l1[2])
+      : (active_client_id_q[2] ? tc_l1[1] : tc_l1[0]);
+
+  wire launch_ready = tc_sel[121];
+  assign selected_done_valid = tc_sel[120];
+  assign done_status_o       = tc_sel[119:112];
+  assign done_fault_addr_o   = tc_sel[111:64];
+  assign done_progress_o     = tc_sel[63:0];
 
   assign task_ready_o = !task_active_q;
   assign done_valid_o = task_active_q && selected_done_valid;
-  assign done_status_o = dynamic_selected_q
-      ? (dynamic_rms_q ? rms_done_status : dynamic_done_status) :
-      online_selected_q ? online_done_status :
-      mixed_selected_q ? mixed_done_status :
-      mac_selected_q ? mac_done_status :
-      sum_selected_q ? (sum_fp16_q ? hsum_done_status : sum_done_status) :
-      fp32_selected_q ? fp32_done_status :
-      stream_selected_q ? stream_done_status : slow_done_status;
-  assign done_fault_addr_o = dynamic_selected_q
-      ? (dynamic_rms_q ? rms_done_fault_addr : dynamic_done_fault_addr) :
-      online_selected_q ? online_done_fault_addr :
-      mixed_selected_q ? mixed_done_fault_addr :
-      mac_selected_q ? mac_done_fault_addr :
-      sum_selected_q ? (sum_fp16_q ? hsum_done_fault_addr :
-                                      sum_done_fault_addr) :
-      fp32_selected_q ? fp32_done_fault_addr :
-      stream_selected_q ? stream_done_fault_addr : slow_done_fault_addr;
-  assign done_progress_o = dynamic_selected_q
-      ? (dynamic_rms_q ? rms_done_progress : dynamic_done_progress) :
-      online_selected_q ? online_done_progress :
-      mixed_selected_q ? mixed_done_progress :
-      mac_selected_q ? mac_done_progress :
-      sum_selected_q ? (sum_fp16_q ? hsum_done_progress :
-                                      sum_done_progress) :
-      fp32_selected_q ? fp32_done_progress :
-      stream_selected_q ? stream_done_progress : slow_done_progress;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       task_active_q <= 1'b0;
+      active_client_id_q <= TC_SLOW;
       stream_selected_q <= 1'b0;
       stream_qact_q <= 1'b0;
       stream_argmax_q <= 1'b0;
@@ -423,6 +412,27 @@ module npu_complex_task_router #(
 
       if (validate_pending_q) begin
         launch_q <= 1'b1;
+        // 与原优先级链严格一致地锁存 4-bit 客户端编号，不改变任何周期行为。
+        if (route_decode.dynamic_opcode ||
+            (ENABLE_FP32_REQUANT_STREAM && route_decode.routed_fp32_requant_desc_valid))
+          active_client_id_q <= (route_decode.dynamic_opcode && route_decode.rms_a8_function)
+              ? TC_RMS : TC_DYNAMIC;
+        else if (route_decode.routed_online_desc_valid)
+          active_client_id_q <= TC_ONLINE;
+        else if (ENABLE_MIXED_FMA_STREAM && route_decode.mixed_opcode &&
+                 (ENABLE_FP16_MIXED_PIPELINE || !route_decode.route_mixed_fp16))
+          active_client_id_q <= TC_MIXED;
+        else if (route_decode.mac_opcode && !route_decode.mac_fp16_mode)
+          active_client_id_q <= TC_MAC;
+        else if (ENABLE_GENERIC_SUM_STREAMS && route_decode.sum_opcode)
+          active_client_id_q <= route_decode.route_mixed_fp16 ? TC_HSUM16 : TC_SUM32;
+        else if (route_decode.routed_stream_eligible)
+          active_client_id_q <= route_decode.routed_argmax_stream_eligible ? TC_ARGMAX :
+                                route_decode.routed_qact_stream_eligible   ? TC_QACT   :
+                                route_decode.routed_quant_stream_eligible  ? TC_QUANT  :
+                                                                             TC_ROPE;
+        else
+          active_client_id_q <= TC_SLOW;
         stream_selected_q <= route_decode.routed_stream_eligible;
         stream_qact_q <= route_decode.routed_qact_stream_eligible;
         stream_argmax_q <= route_decode.routed_argmax_stream_eligible;
@@ -498,6 +508,7 @@ module npu_complex_task_router #(
         launch_q <= 1'b0;
       end else if (task_active_q && selected_done_ready) begin
         task_active_q <= 1'b0;
+        active_client_id_q <= TC_SLOW;
         launch_q <= 1'b0;
         stream_selected_q <= 1'b0;
         stream_qact_q <= 1'b0;
