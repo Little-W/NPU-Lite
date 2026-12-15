@@ -1682,6 +1682,7 @@ static int mqr4_test_rms_a8_descriptor(void)
     static const int8_t expected_codes[8] = {
         16, -32, 48, -64, 79, -95, 111, -127
     };
+    int8_t dynamic_codes[8];
     const uint64_t source_addr = UINT64_C(0x17000);
     const uint64_t gamma_addr = UINT64_C(0x17100);
     const uint64_t state_addr = UINT64_C(0x17200);
@@ -1771,6 +1772,7 @@ static int mqr4_test_rms_a8_descriptor(void)
     for (index = 0u; index < 8u; index++) {
         TEST_CHECK((int8_t)mqr4_test_l1[destination_addr + index] ==
                    expected_codes[index]);
+        dynamic_codes[index] = (int8_t)mqr4_test_l1[destination_addr + index];
     }
     expected_scale.value = (float)(
         (1.0 / sqrt((204.0 * 0.125 * 0.125 / 8.0) + 1.0e-5)) *
@@ -1780,6 +1782,43 @@ static int mqr4_test_rms_a8_descriptor(void)
     TEST_CHECK(mqr4_test_get_u32(mqr4_test_l1, state_addr + 8u) ==
                NPU_MATRIX_MQR4_STATE_A8_READY);
     TEST_CHECK(mqr4_test_get_u32(mqr4_test_l1, state_addr + 12u) == 7u);
+
+    /* Static-output mode uses the same fused RMS_A8 arithmetic but applies a
+     * compiler-selected output scale instead of deriving one from this row.
+     * Seeding it with the dynamic result scale should preserve the exact code
+     * vector while keeping the static M4TS mode bit set with A8_READY. */
+    {
+        uint32_t dynamic_scale_bits =
+            mqr4_test_get_u32(mqr4_test_l1, state_addr + 16u);
+        test_clear_bytes(&mqr4_test_l1[state_addr], 64u);
+        mqr4_test_put_u32(mqr4_test_l1, state_addr,
+                          NPU_MATRIX_MQR4_STATE_MAGIC);
+        mqr4_test_put_u32(mqr4_test_l1, state_addr + 4u,
+                          NPU_MATRIX_MQR4_DESC_VERSION_TILED);
+        mqr4_test_put_u32(mqr4_test_l1, state_addr + 8u,
+                          NPU_RMS_A8_STATE_STATIC_OUTPUT_SCALE);
+        mqr4_test_put_u32(mqr4_test_l1, state_addr + 12u, 7u);
+        mqr4_test_put_u32(mqr4_test_l1, state_addr + 20u,
+                          UINT32_C(0x3f800000));
+        mqr4_test_put_u32(mqr4_test_l1, params_addr + 16u,
+                          dynamic_scale_bits);
+        (void)memset(&mqr4_test_l1[destination_addr], 0x5a, 8u);
+        progress = 0u;
+        TEST_CHECK_STATUS(
+            npu_complex_execute(&mqr4_test_model, request.cmd.opcode,
+                                &request.desc.complex, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 8u);
+        TEST_CHECK(mqr4_test_get_u32(mqr4_test_l1, state_addr + 8u) ==
+                   (NPU_RMS_A8_STATE_STATIC_OUTPUT_SCALE |
+                    NPU_MATRIX_MQR4_STATE_A8_READY));
+        TEST_CHECK(mqr4_test_get_u32(mqr4_test_l1, state_addr + 16u) ==
+                   dynamic_scale_bits);
+        for (index = 0u; index < 8u; index++) {
+            TEST_CHECK((int8_t)mqr4_test_l1[destination_addr + index] ==
+                       dynamic_codes[index]);
+        }
+    }
     return 0;
 }
 
@@ -1850,7 +1889,6 @@ int test_matrix_mqr4(void)
     if (line != 0) {
         return line;
     }
-
     /* 最大幅值在前列，但后列的 scale 更小（指数更大）。若扫描最大值
      * 时逐列提升公共指数，前列没有重对齐，归一化会错误并饱和。 */
     mqr4_test_build_n17_dense_fixture();
@@ -1876,9 +1914,10 @@ int test_matrix_mqr4(void)
     }
     line = mqr4_test_tiled_n17_matches_monolithic(0u, 1u);
     if (line != 0) return line;
-
     line = mqr4_test_batch_rows_match_independent_rows();
-    if (line != 0) return line;
+    if (line != 0) {
+        return line;
+    }
 
     /* 128-PE/8-PV只改变执行组织；复用同一CPU v11数值golden和N17尾列门禁。 */
     config.matrix_physical_pes=128u;

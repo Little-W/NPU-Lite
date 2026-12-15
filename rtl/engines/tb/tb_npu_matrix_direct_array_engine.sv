@@ -719,7 +719,7 @@ module tb_npu_matrix_direct_array_engine #(
     end
   endtask
 
-  task automatic run_w4a8_requant_case(input integer n_size = 16);
+  task automatic run_w4a8_requant_case(input integer n_size = 16, input bit output_int16=0);
     localparam integer K_SIZE = 16;
     integer address;
     integer timeout;
@@ -731,7 +731,9 @@ module tb_npu_matrix_direct_array_engine #(
     integer weight_zero_point;
     integer output_zero_point;
     integer prior_result;
+    integer output_min,output_max,actual;
     begin
+      output_min=output_int16?-32768:-128;output_max=output_int16?32767:127;
       input_zero_point = -3;
       weight_zero_point = -2;
       output_zero_point = 3;
@@ -754,13 +756,13 @@ module tb_npu_matrix_direct_array_engine #(
                      4'(b_value(NPU_DTYPE_INT8, k, col)));
         end
 
-      /* MQR1: INT8 output, per-output affine entries, K=16. */
+      /* MQR1: INT8/INT16 output, per-output affine entries, K=16. */
       write_mem_word(PARAM_BASE + 0, 32'h3152_514d);
-      write_mem_word(PARAM_BASE + 4, 32'd5);
+      write_mem_word(PARAM_BASE + 4, output_int16?32'd7:32'd5);
       write_mem_word(PARAM_BASE + 8, 32'(input_zero_point));
       write_mem_word(PARAM_BASE + 12, 32'(output_zero_point));
-      write_mem_word(PARAM_BASE + 16, 32'(-128));
-      write_mem_word(PARAM_BASE + 20, 32'(127));
+      write_mem_word(PARAM_BASE + 16, 32'(output_min));
+      write_mem_word(PARAM_BASE + 20, 32'(output_max));
       write_mem_word(PARAM_BASE + 24, 32'(K_SIZE));
       write_mem_word(PARAM_BASE + 28, 32'd16);
       write_mem_word(PARAM_BASE + 32, 32'd64);
@@ -825,13 +827,14 @@ module tb_npu_matrix_direct_array_engine #(
           - input_zero_point * weight_sum
           + K_SIZE * input_zero_point * weight_zero_point
           + output_zero_point;
-        if (expected > 127)
-          expected = 127;
-        else if (expected < -128)
-          expected = -128;
-        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+        if (expected > output_max)
+          expected = output_max;
+        else if (expected < output_min)
+          expected = output_min;
+        actual=output_int16 ? 32'($signed({l1.mem[C_BASE+col*2+1],l1.mem[C_BASE+col*2]})) : 32'($signed(l1.mem[C_BASE+col]));
+        if(actual!=expected)
           $fatal(1, "W4A8 requant col=%0d got=%0d expected=%0d raw=%0d",
-                 col, $signed(l1.mem[C_BASE + col]), expected, dot);
+                 col,actual,expected,dot);
       end
       if (done_progress != 64'(n_size))
         $fatal(1, "W4A8 requant progress=%0d", done_progress);
@@ -871,13 +874,14 @@ module tb_npu_matrix_direct_array_engine #(
           - input_zero_point * weight_sum
           + K_SIZE * input_zero_point * weight_zero_point
           + prior_result + output_zero_point;
-        if (expected > 127)
-          expected = 127;
-        else if (expected < -128)
-          expected = -128;
-        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+        if (expected > output_max)
+          expected = output_max;
+        else if (expected < output_min)
+          expected = output_min;
+        actual=output_int16 ? 32'($signed({l1.mem[C_BASE+col*2+1],l1.mem[C_BASE+col*2]})) : 32'($signed(l1.mem[C_BASE+col]));
+        if(actual!=expected)
           $fatal(1, "W4A8 requant continuation col=%0d got=%0d expected=%0d",
-                 col, $signed(l1.mem[C_BASE + col]), expected);
+                 col,actual,expected);
       end
       if (done_progress != 64'(n_size))
         $fatal(1, "W4A8 requant continuation progress=%0d", done_progress);
@@ -885,7 +889,7 @@ module tb_npu_matrix_direct_array_engine #(
       @(negedge clk);
 
       /* MQR2 removes the repeated MQR1 header.  Its per-lane shift byte
-       * carries the INT8 dtype and its zero-point byte carries the A marker
+       * carries the selected output dtype and its zero-point byte carries the A marker
        * plus a signed INT4 weight zero point. */
       input_zero_point = 0;
       output_zero_point = 0;
@@ -894,7 +898,7 @@ module tb_npu_matrix_direct_array_engine #(
         for (integer k = 0; k < K_SIZE; k++)
           weight_sum += b_value(NPU_DTYPE_INT8, k, col);
         write_mem_word(PARAM_BASE + col * 8, 32'h4000_0000);
-        l1.mem[PARAM_BASE + col * 8 + 4] = 8'h5e;
+        l1.mem[PARAM_BASE + col * 8 + 4] = output_int16?8'hde:8'h5e;
         l1.mem[PARAM_BASE + col * 8 + 5] = 8'hae;
         l1.mem[PARAM_BASE + col * 8 + 6] = weight_sum[7:0];
         l1.mem[PARAM_BASE + col * 8 + 7] = weight_sum[15:8];
@@ -923,13 +927,14 @@ module tb_npu_matrix_direct_array_engine #(
           dot += a_value(NPU_DTYPE_INT8, 0, k) *
                  b_value(NPU_DTYPE_INT8, k, col);
         expected = dot - weight_zero_point * activation_sum;
-        if (expected > 127)
-          expected = 127;
-        else if (expected < -128)
-          expected = -128;
-        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+        if (expected > output_max)
+          expected = output_max;
+        else if (expected < output_min)
+          expected = output_min;
+        actual=output_int16 ? 32'($signed({l1.mem[C_BASE+col*2+1],l1.mem[C_BASE+col*2]})) : 32'($signed(l1.mem[C_BASE+col]));
+        if(actual!=expected)
           $fatal(1, "W4A8 compact MQR2 col=%0d got=%0d expected=%0d",
-                 col, $signed(l1.mem[C_BASE + col]), expected);
+                 col,actual,expected);
       end
       if (done_progress != 64'(n_size))
         $fatal(1, "W4A8 compact MQR2 progress=%0d", done_progress);
@@ -939,7 +944,7 @@ module tb_npu_matrix_direct_array_engine #(
       /* MQR3 stores the same symmetric affine parameters in one 32-bit word
        * per lane.  The test multiplier reconstructs exactly to 0x40000000. */
       for (integer col = 0; col < 16; col++) begin
-        write_mem_word(PARAM_BASE + col * 4, 32'h79e0_0000);
+        write_mem_word(PARAM_BASE + col * 4, output_int16?32'hf9e0_0000:32'h79e0_0000);
         l1.mem[C_BASE + col] = 8'd0;
       end
       set_word('h5c, 32'h0000_63a0);
@@ -965,13 +970,14 @@ module tb_npu_matrix_direct_array_engine #(
           dot += a_value(NPU_DTYPE_INT8, 0, k) *
                  b_value(NPU_DTYPE_INT8, k, col);
         expected = dot - weight_zero_point * activation_sum;
-        if (expected > 127)
-          expected = 127;
-        else if (expected < -128)
-          expected = -128;
-        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+        if (expected > output_max)
+          expected = output_max;
+        else if (expected < output_min)
+          expected = output_min;
+        actual=output_int16 ? 32'($signed({l1.mem[C_BASE+col*2+1],l1.mem[C_BASE+col*2]})) : 32'($signed(l1.mem[C_BASE+col]));
+        if(actual!=expected)
           $fatal(1, "W4A8 ultra-compact MQR3 col=%0d got=%0d expected=%0d",
-                 col, $signed(l1.mem[C_BASE + col]), expected);
+                 col,actual,expected);
       end
       if (done_progress != 64'(n_size))
         $fatal(1, "W4A8 ultra-compact MQR3 progress=%0d", done_progress);
@@ -1491,6 +1497,10 @@ module tb_npu_matrix_direct_array_engine #(
       run_case(NPU_DTYPE_INT16,4,16,64,0,1,0,"attention_m4");
       run_case(NPU_DTYPE_INT16,7,16,64,0,1,0,"attention_m7");
       $display("ATTENTION_BATCH_ALL_PASS");$finish;
+    end
+    if($test$plusargs("only_int16_requant")) begin
+      run_w4a8_requant_case(16,1);run_w4a8_requant_case(7,1);run_w4a8_requant_case(1,1);
+      $display("MATRIX_INT16_REQUANT_PASS affine per_column prior_after_scale tail");$finish;
     end
     if ($test$plusargs("only_grouped_profile")) begin
       run_w4a8_grouped_requant_case(256, "grouped_k256");

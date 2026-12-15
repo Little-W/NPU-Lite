@@ -25,7 +25,12 @@ module npu_matrix_stream_tile #(
       $fatal(1,"stream tile dimensions and tag width must be positive");
   end
   packet_t input_head;
-  logic input_valid,input_ready;
+  logic input_valid,input_ready,input_fifo_ready;
+  // 两拍同步释放复位；启动前不接收输入，避免各行仍在复位时丢数据。
+  (* ASYNC_REG="TRUE" *) logic [1:0] startup_q;
+  always_ff @(posedge clk_i or negedge reset_n)
+    if(!reset_n) startup_q<='0;
+    else startup_q<={startup_q[0],1'b1};
   logic [1:0] compute_context_q;
   logic [3:0] context_busy_q;
   logic group_open_q,end_valid_q;
@@ -36,7 +41,9 @@ module npu_matrix_stream_tile #(
   logic [47:0] results [ROWS][COLUMNS];
   wire fire=input_valid && input_ready;
   wire retire=m_valid_o && m_ready_i && m_last_o;
-  assign input_ready=!clear_i && (!input_head.first || !context_busy_q[compute_context_q]);
+  assign input_ready=startup_q[1] && !clear_i &&
+      (!input_head.first || !context_busy_q[compute_context_q]);
+  assign s_ready_o=input_fifo_ready && startup_q[1] && !clear_i;
   assign physical_step_o=fire;
   assign m_valid_o=result_valid && !clear_i;
   assign m_tag_o=context_tag_q[result_context];
@@ -45,7 +52,7 @@ module npu_matrix_stream_tile #(
   assign result_ready=m_ready_i && m_last_o && !clear_i;
   npu_sync_fifo #(.WIDTH($bits(packet_t)),.DEPTH(2),.CUT_READY(1),.REGISTER_STORAGE(1)) u_inputs(
     .clk_i(clk_i),.reset_n(reset_n),.clear_i(clear_i),
-    .s_valid_i(s_valid_i),.s_ready_o(s_ready_o),
+    .s_valid_i(s_valid_i && startup_q[1] && !clear_i),.s_ready_o(input_fifo_ready),
     .s_data_i({s_first_i,s_last_i,s_tag_i,s_a_i,s_b_i}),
     .m_valid_o(input_valid),.m_ready_i(input_ready),.m_data_o(input_head),.empty_after_o());
   // 四个累加 context 的信用覆盖计算、最后产品寄存和逐行结果输出。
@@ -75,13 +82,26 @@ module npu_matrix_stream_tile #(
   always_ff @(posedge clk_i)
     if(fire && input_head.first)context_tag_q[compute_context_q]<=input_head.tag;
   for(genvar row=0;row<ROWS;row++)begin:g_row
+    // 每行保存模式和 clear，替代外部控制直驱全部 PE 的产品及累加写使能。
+    // 保留这些少量副本，避免综合合并后重新形成全阵列高扇出控制网。
+    (* ASYNC_REG="TRUE", DONT_TOUCH="TRUE" *) logic [1:0] reset_release_q;
+    (* DONT_TOUCH="TRUE" *) logic [1:0] dtype_q;
+    (* DONT_TOUCH="TRUE" *) logic w4a8_q,clear_q;
+    always_ff @(posedge clk_i or negedge reset_n)
+      if(!reset_n) reset_release_q<='0;
+      else reset_release_q<={reset_release_q[0],1'b1};
+    always_ff @(posedge clk_i)begin
+      dtype_q<=dtype_i;
+      w4a8_q<=w4a8_i;
+      clear_q<=clear_i;
+    end
     for(genvar column=0;column<COLUMNS;column++)begin:g_column
       npu_matrix_outer_pe #(.PIPELINED_PRODUCT(1),.ACCUM_CONTEXTS(4),.STREAM_GROUP_INIT(1)) u_pe(
-        .clk_i(clk_i),.reset_n(reset_n),.accum_clear_i(clear_i),.accum_load_i(1'b0),
+        .clk_i(clk_i),.reset_n(reset_release_q[1]),.accum_clear_i(clear_q),.accum_load_i(1'b0),
         .accum_control_context_i(compute_context_q),.accum_read_context_i(result_context),
         .accum_read_alt_context_i(2'd0),.accum_read_third_context_i(2'd0),.accum_read_fourth_context_i(2'd0),
         .accum_load_value_i(48'd0),.output_shift_i(1'b0),.output_shift_value_i(48'd0),
-        .step_valid_i(fire),.step_first_i(input_head.first),.dtype_i(dtype_i),.w4a8_i(w4a8_i),.w6a8_i(1'b0),
+        .step_valid_i(fire),.step_first_i(input_head.first),.dtype_i(dtype_q),.w4a8_i(w4a8_q),.w6a8_i(1'b0),
         .operand_a_i(input_head.a[row*64+:64]),.operand_b_i(input_head.b[column*32+:32]),
         .accum_o(results[row][column]),.accum_alt_o(),.accum_third_o(),.accum_fourth_o(),.pipeline_pending_o());
     end

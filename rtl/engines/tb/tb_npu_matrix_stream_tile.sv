@@ -99,13 +99,29 @@ module tb_npu_matrix_stream_tile #(
     if(!stalls && issues*100<(last_issue-first_issue+1)*95)$fatal(1,"tile utilization below 95%%");
     $display("STREAM_TILE_PASS rows=%0d columns=%0d mode=%0d stalled=%0d steps=%0d issue_span=%0d cycles=%0d mac_per_cycle=%0d checks=%0d",ROWS,COLUMNS,mode,stalls,issues,last_issue-first_issue+1,cycles,ROWS*COLUMNS*(mode==0 ? 8 : mode==1 ? 4 : 1),GROUPS*ROWS*COLUMNS);
   endtask
+  task automatic abort_partial_group;
+    integer count;
+    @(negedge clk);clear=1;valid=0;output_ready=0;dtype=NPU_DTYPE_INT8;w4=1;
+    @(negedge clk);clear=0;count=0;
+    while(count<5)begin
+      prepare(count,0);valid=1;
+      @(posedge clk);if(ready)count++;
+      @(negedge clk);
+    end
+    clear=1;valid=0;
+    @(negedge clk);clear=0;
+    repeat(4)begin
+      @(posedge clk);if(output_valid)$fatal(1,"aborted group returned stale data");
+      @(negedge clk);
+    end
+  endtask
   initial begin
     if(!$value$plusargs("cmodel_reference=%s",cmodel_reference_path))
       $fatal(1,"missing mandatory CPU/CModel reference");
     $readmemh(cmodel_reference_path,cmodel_reference);
     valid=0;first=0;last=0;tag=0;a=0;b=0;dtype=0;w4=0;output_ready=1;
     repeat(4)@(negedge clk);reset_n=1;
-    for(integer mode=0;mode<3;mode++)begin run(mode,0);run(mode,1);end
+    for(integer mode=0;mode<3;mode++)begin abort_partial_group();run(mode,0);run(mode,1);end
     $display("STREAM_TILE_ALL_PASS numerical_checks=%0d",total_checks);
     $finish;
   end
