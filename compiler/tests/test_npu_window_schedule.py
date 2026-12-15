@@ -283,5 +283,22 @@ class WindowScheduleTests(unittest.TestCase):
             parse_dma_transpose_trace(bench.replace('DMA_TRANSPOSE_BANKED_ALL_PASS',''))
 
 
+    def test_window_overlap_heuristic_and_bubble_metrics(self):
+        # 8 independent matrix tasks followed by 8 independent complex tasks:
+        # finite window=4 starves complex in original order, while interleaving exposes both.
+        tasks = (
+            [ScheduleTask(f'm{i}', 'matrix', 40) for i in range(8)]
+            + [ScheduleTask(f'c{i}', 'complex', 40) for i in range(8)]
+        )
+        base = simulate_window(tasks, window=4, issue_cycles=1)
+        order, search = optimize_window(tasks, window=4, issue_cycles=1)
+        opt = search['optimized']
+        self.assertLess(opt['estimated_cycles'], base['estimated_cycles'])
+        self.assertGreater(opt['matrix_complex_overlap_cycles'], base['matrix_complex_overlap_cycles'])
+        self.assertIn('all_engines_idle_cycles', opt)
+        self.assertIn('matrix_complex_idle_cycles', opt)
+        self.assertIn('dma_matrix_overlap_cycles', opt)
+        self.assertEqual(len(order), len(tasks))
+
 if __name__ == '__main__':
     unittest.main()

@@ -404,6 +404,10 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
         report['engine_active_fraction'] = {engine: cycles/report['estimated_cycles']
             for engine, cycles in report['engine_service_cycles'].items()}
         report['matrix_complex_overlap_fraction'] = report['matrix_complex_overlap_cycles']/report['estimated_cycles']
+        report['dma_matrix_overlap_fraction'] = report.get('dma_matrix_overlap_cycles', 0)/report['estimated_cycles']
+        report['dma_complex_overlap_fraction'] = report.get('dma_complex_overlap_cycles', 0)/report['estimated_cycles']
+        report['matrix_complex_idle_fraction'] = report.get('matrix_complex_idle_cycles', 0)/max(1, report['engine_graph_cycles'])
+        report['all_engines_idle_fraction'] = report.get('all_engines_idle_cycles', 0)/max(1, report['engine_graph_cycles'])
         report['useful_ddr_payload_fraction'] = (traffic['read_bytes']+traffic['write_bytes'])/(
             ddr_bytes_per_cycle*report['estimated_cycles'])
         reports[bound] = report
@@ -481,3 +485,78 @@ def screen_document(document, *, context_tokens=1, observations=None, group_cycl
             search[item].pop('intervals', None)
         report['fixed_program_search'] = search
     return report, candidate
+
+
+def screen_prefill_document(document, *, prefill_tokens: int, observations=None,
+                            group_cycles=55, direct_cycles=None, window=8,
+                            issue_cycles=4, clock_hz=200_000_000,
+                            target_token_per_s=10., optimize=False,
+                            ddr_bytes_per_cycle=32, ddr_efficiency=0.8,
+                            cpu_tail_cycles=50000, uart_baud=115200,
+                            text_bytes_per_token=8,
+                            calibration_group_cycles=55):
+    """Estimate prompt TTFT with intermediate-token LM Head skipping.
+
+    Uses ``metadata.prefill_entry.prefill_command_count`` when present so
+    tokens ``0 .. prefill_tokens-2`` execute only the drained decoder prefix
+    (updating KV) while token ``prefill_tokens-1`` runs the full graph
+    including final RMSNorm, LM Head, and Argmax.
+    """
+    if prefill_tokens < 1:
+        raise ValueError('prefill_tokens must be positive')
+    entry = document.get('metadata', {}).get('prefill_entry') or {}
+    prefill_count = int(entry.get('prefill_command_count', 0))
+    total_commands = len(document.get('operations', ()))
+    has_prefill_prefix = 3 <= prefill_count < total_commands
+    common_kwargs = dict(
+        observations=observations, group_cycles=group_cycles,
+        direct_cycles=direct_cycles, window=window, issue_cycles=issue_cycles,
+        clock_hz=clock_hz, target_token_per_s=target_token_per_s,
+        optimize=optimize, ddr_bytes_per_cycle=ddr_bytes_per_cycle,
+        ddr_efficiency=ddr_efficiency, cpu_tail_cycles=cpu_tail_cycles,
+        uart_baud=uart_baud, text_bytes_per_token=text_bytes_per_token,
+        calibration_group_cycles=calibration_group_cycles,
+    )
+    final_report, _ = screen_document(
+        document, context_tokens=prefill_tokens, **common_kwargs
+    )
+    final_cycles = int(final_report['bounds']['median']['estimated_cycles'])
+    final_graph_cycles = int(final_report['bounds']['median']['engine_graph_cycles'])
+    if has_prefill_prefix and prefill_tokens > 1:
+        prefix_doc = dict(document, operations=document['operations'][:prefill_count])
+        # Representative midpoint context for intermediate prompt tokens (1..P-1).
+        mid_ctx = max(1, prefill_tokens // 2)
+        inter_report, _ = screen_document(
+            prefix_doc, context_tokens=mid_ctx, **common_kwargs
+        )
+        base_mid_report, _ = screen_document(
+            document, context_tokens=mid_ctx, **common_kwargs
+        )
+        inter_graph = int(inter_report['bounds']['median']['engine_graph_cycles'])
+        base_mid_graph = int(base_mid_report['bounds']['median']['engine_graph_cycles'])
+        inter_total = int(inter_report['bounds']['median']['estimated_cycles'])
+        base_mid_total = int(base_mid_report['bounds']['median']['estimated_cycles'])
+    else:
+        inter_graph = base_mid_graph = final_graph_cycles
+        inter_total = base_mid_total = final_cycles
+    baseline_ttft_cycles = (prefill_tokens - 1) * base_mid_total + final_cycles
+    optimized_ttft_cycles = (prefill_tokens - 1) * inter_total + final_cycles
+    saved_cycles = baseline_ttft_cycles - optimized_ttft_cycles
+    return dict(
+        prefill_tokens=prefill_tokens,
+        prefill_command_count=prefill_count if has_prefill_prefix else total_commands,
+        full_command_count=total_commands,
+        skipped_commands_per_intermediate_token=(
+            total_commands - prefill_count if has_prefill_prefix else 0
+        ),
+        prefill_skip_enabled=has_prefill_prefix,
+        intermediate_token_graph_cycles=inter_graph,
+        baseline_intermediate_token_graph_cycles=base_mid_graph,
+        final_token_graph_cycles=final_graph_cycles,
+        baseline_ttft_cycles=baseline_ttft_cycles,
+        optimized_ttft_cycles=optimized_ttft_cycles,
+        ttft_saved_cycles=saved_cycles,
+        ttft_saving_fraction=saved_cycles / max(1, baseline_ttft_cycles),
+        baseline_ttft_ms=baseline_ttft_cycles / clock_hz * 1000.0,
+        optimized_ttft_ms=optimized_ttft_cycles / clock_hz * 1000.0,
+    )

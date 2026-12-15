@@ -35,5 +35,30 @@ class PrefillEntryIntegrationTests(unittest.TestCase):
                          [i % 1024 for i in range(len(operations))])
 
 
+    def test_2mib_l1_and_window_schedule_compile_cleanly_with_prefill_entry(self):
+        composition, loaded = _fixture()
+        document = exporter.build_structural_document(
+            composition, loaded, _calibration(), kv_capacity=32768,
+            reusable_context=True, reusable_rope_table_offset=0x300000,
+            l1_bytes=exporter.L1_BYTES_2M,
+            batch_qk_heads=True,
+            optimize_window_schedule=True,
+        )
+        meta = document["metadata"]
+        self.assertEqual(meta["l1_bytes"], exporter.L1_BYTES_2M)
+        self.assertTrue(meta["l1_upper_half_isolation"])
+        self.assertEqual(meta["cross_layer_q_prefetch_batches"], 4)
+        self.assertEqual(meta["kv_history_pingpong_l1"], list(exporter.L1_2M_KV_HISTORY_PINGPONG))
+        count = meta["prefill_entry"]["prefill_command_count"]
+        compiled, image = npu_assembler.compile_document(document)
+        self.assertEqual(len(compiled), len(document["operations"]))
+        prefix = package.validate_prefill_command_prefix(image, count)
+        self.assertEqual(prefix["command_bytes"], count * 16)
+        with self.assertRaises(exporter.Qwen25StaticFullTokenError):
+            exporter.build_structural_document(
+                composition, loaded, _calibration(), l1_bytes=3 << 20
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

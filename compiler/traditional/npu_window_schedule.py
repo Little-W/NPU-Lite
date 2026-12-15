@@ -110,6 +110,37 @@ def dependency_graph(tasks: Sequence[ScheduleTask]) -> list[set[int]]:
     return deps
 
 
+def _interval_intersection(a_list: Sequence[tuple[int, int]],
+                           b_list: Sequence[tuple[int, int]]) -> int:
+    """Linear merge measuring intersection of two sorted disjoint interval lists."""
+    i = j = overlap = 0
+    while i < len(a_list) and j < len(b_list):
+        a, b = a_list[i], b_list[j]
+        overlap += max(0, min(a[1], b[1]) - max(a[0], b[0]))
+        if a[1] <= b[1]:
+            i += 1
+        else:
+            j += 1
+    return overlap
+
+
+def _interval_union(intervals: Sequence[tuple[int, int]]) -> int:
+    """Measure total covered cycles across a collection of intervals."""
+    if not intervals:
+        return 0
+    ordered = sorted(intervals)
+    cur_start, cur_end = ordered[0]
+    covered = 0
+    for start, end in ordered[1:]:
+        if start <= cur_end:
+            if end > cur_end:
+                cur_end = end
+        else:
+            covered += cur_end - cur_start
+            cur_start, cur_end = start, end
+    return covered + (cur_end - cur_start)
+
+
 def simulate_window(tasks: Sequence[ScheduleTask], *, window: int = 8,
                     issue_cycles: int = 4, dispatch_cycles: int = 1,
                     _graph=None) -> dict:
@@ -161,17 +192,19 @@ def simulate_window(tasks: Sequence[ScheduleTask], *, window: int = 8,
         by_engine.setdefault(task.engine, []).append(interval)
     matrix = by_engine.get('matrix', [])
     complex_ = by_engine.get('complex', [])
+    dma = by_engine.get('dma', [])
     # Each resource is serial, so a linear merge measures the union intersection.
-    i = j = overlap = 0
-    while i < len(matrix) and j < len(complex_):
-        a, b = matrix[i], complex_[j]
-        overlap += max(0, min(a[1], b[1])-max(a[0], b[0]))
-        if a[1] <= b[1]:
-            i += 1
-        else:
-            j += 1
+    overlap = _interval_intersection(matrix, complex_)
+    dma_matrix_overlap = _interval_intersection(dma, matrix)
+    dma_complex_overlap = _interval_intersection(dma, complex_)
     total = max((x[1] for x in intervals), default=0)
+    mc_active = _interval_union(matrix + complex_)
+    any_active = _interval_union(dma + matrix + complex_)
     return dict(estimated_cycles=total, matrix_complex_overlap_cycles=overlap,
+                dma_matrix_overlap_cycles=dma_matrix_overlap,
+                dma_complex_overlap_cycles=dma_complex_overlap,
+                matrix_complex_idle_cycles=max(0, total - mc_active),
+                all_engines_idle_cycles=max(0, total - any_active),
                 engine_service_cycles={k: sum(b-a for a, b in v)
                                        for k, v in by_engine.items()},
                 intervals=intervals, is_measurement=False,
@@ -192,18 +225,48 @@ def reorder_independent(tasks: Sequence[ScheduleTask], *, priority='critical', _
         critical[i] += max((critical[j] for j in successors[i]), default=0)
     ready = {i for i, count in enumerate(counts) if count == 0}
     order, ends, free = [], {}, {}
+    last_engine = None
     while ready:
-        def rank(i):
-            start = max(free.get(tasks[i].engine, 0),
-                        max((ends[j] for j in deps[i]), default=0))
-            prefer = -critical[i] if priority == 'critical' else (
-                0 if tasks[i].engine == priority else 1)
-            return start, prefer, i
+        if priority == 'overlap':
+            # Prefer exposing a ready task on a different engine before issuing
+            # a long same-engine burst that can starve the 8-entry RTL window.
+            horizon = max(free.values(), default=0)
+            def rank(i):
+                engine = tasks[i].engine
+                start = max(free.get(engine, 0),
+                            max((ends[j] for j in deps[i]), default=0))
+                can_overlap = 0 if (last_engine is not None and engine != last_engine and start <= horizon) else 1
+                return can_overlap, start, -critical[i], i
+        elif priority == 'interleave_mc':
+            # Explicitly alternate Matrix/Complex (and ready DMA prefetches)
+            # within the admission window to maximize Matrix-Complex overlap.
+            horizon = max(free.get('matrix', 0), free.get('complex', 0))
+            def rank(i):
+                engine = tasks[i].engine
+                start = max(free.get(engine, 0),
+                            max((ends[j] for j in deps[i]), default=0))
+                if last_engine == 'matrix':
+                    eng_pref = 0 if engine == 'complex' else (1 if engine == 'dma' else 2)
+                elif last_engine == 'complex':
+                    eng_pref = 0 if engine == 'matrix' else (1 if engine == 'dma' else 2)
+                else:
+                    eng_pref = 0 if engine in ('matrix', 'complex') else 1
+                within_horizon = 0 if start <= horizon else 1
+                return within_horizon, eng_pref, start, -critical[i], i
+        else:
+            def rank(i):
+                start = max(free.get(tasks[i].engine, 0),
+                            max((ends[j] for j in deps[i]), default=0))
+                prefer = -critical[i] if priority == 'critical' else (
+                    0 if tasks[i].engine == priority else 1)
+                return start, prefer, i
         i = min(ready, key=rank)
         ready.remove(i)
-        start = rank(i)[0]
+        start = max(free.get(tasks[i].engine, 0),
+                    max((ends[j] for j in deps[i]), default=0))
         ends[i] = start + tasks[i].cycles
         free[tasks[i].engine] = ends[i]
+        last_engine = tasks[i].engine
         order.append(i)
         for j in successors[i]:
             counts[j] -= 1
@@ -225,12 +288,18 @@ def optimize_window(tasks: Sequence[ScheduleTask], *, _graph=None, **kwargs) -> 
     best_order = list(range(len(tasks)))
     best = baseline
     trials = []
-    for priority in ('critical', 'matrix', 'complex', 'dma'):
+    for priority in ('critical', 'matrix', 'complex', 'dma', 'overlap', 'interleave_mc'):
         order = reorder_independent(tasks, priority=priority, _graph=graph)
         positions = {old: new for new, old in enumerate(order)}
         remapped = [{positions[parent] for parent in graph[i]} for i in order]
         result = simulate_window([tasks[i] for i in order], _graph=remapped, **kwargs)
-        trials.append(dict(priority=priority, estimated_cycles=result['estimated_cycles']))
-        if result['estimated_cycles'] < best['estimated_cycles']:
+        trials.append(dict(
+            priority=priority,
+            estimated_cycles=result['estimated_cycles'],
+            matrix_complex_overlap_cycles=result['matrix_complex_overlap_cycles'],
+        ))
+        if (result['estimated_cycles'] < best['estimated_cycles'] or
+                (result['estimated_cycles'] == best['estimated_cycles'] and
+                 result['matrix_complex_overlap_cycles'] > best['matrix_complex_overlap_cycles'])):
             best_order, best = order, result
     return best_order, dict(baseline=baseline, optimized=best, trials=trials)

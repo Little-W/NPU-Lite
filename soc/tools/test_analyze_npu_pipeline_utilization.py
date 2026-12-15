@@ -68,5 +68,14 @@ class PipelineUtilizationTest(unittest.TestCase):
             self.assertEqual(result[0]['pc'],32768)
 
 
+    def test_bubbles_report_idle_and_matrix_complex_both_idle(self):
+        result = analyze(dict(
+            sim_cycles=1000, matrix_active=600, complex_active=150,
+            matrix_complex_overlap_cycles=50, npu_any_active=820,
+        ))
+        self.assertAlmostEqual(result['bubbles']['all_engines_idle_fraction'], 0.18)
+        self.assertAlmostEqual(result['bubbles']['matrix_complex_both_idle_fraction'], 0.30)
+
+
 if __name__=='__main__':
     unittest.main()

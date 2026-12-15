@@ -380,5 +380,42 @@ class ConversationStateTest(unittest.TestCase):
             )
 
 
+    def test_package_preflight_validates_q25ful2_prefill_entry_extension(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "chat-prefill.bin"
+            header = bytearray(256)
+            struct.pack_into("<8s4I", header, 0, b"Q25FUL2\0", 2, 256, 256, 1)
+            struct.pack_into("<I", header, 28, 32768)
+            struct.pack_into("<I", header, 64, (1 << 1) | (1 << 2) | (1 << 3))
+            descriptor = bytearray(256)
+            struct.pack_into("<8s3I", descriptor, 0, b"Q25CTX2\0", 2, 256, 7)
+            struct.pack_into("<I", descriptor, 52, 5)
+            struct.pack_into("<Q", descriptor, 64, 512)
+            struct.pack_into("<Q", descriptor, 72, 80)
+            struct.pack_into("<8sII", descriptor, 136, b"NPUPRF1\0", 1, 3)
+            patch_low = 0x00C025A7 | (15 << 32) | (512 << 48)
+            patch_high = (53 << 58) | (0x02 << 16)
+            online_low = 1
+            online_high = (49 << 58) | (3 << 16)
+            nop = struct.pack("<QQ", 0, 0)
+            commands = (
+                struct.pack("<QQ", patch_low, patch_high)
+                + struct.pack("<QQ", online_low, online_high)
+                + nop * 3
+            )
+            struct.pack_into("<QQQ", header, 72, 256 + 256 + len(commands), 256, 512)
+            package.write_bytes(bytes(header + descriptor) + commands)
+            details = inspect_q25ful1_details(package)
+            self.assertEqual(details["prefill_command_count"], 3)
+            self.assertEqual(details["prefill_lm_head_skip_supported"], 1)
+
+            # Reject out-of-range prefill_command_count fail-closed.
+            bad_desc = bytearray(descriptor)
+            struct.pack_into("<8sII", bad_desc, 136, b"NPUPRF1\0", 1, 5)
+            bad_pkg = Path(directory) / "chat-prefill-bad.bin"
+            bad_pkg.write_bytes(bytes(header + bad_desc) + commands)
+            with self.assertRaises(SocChatError):
+                inspect_q25ful1_details(bad_pkg)
+
 if __name__ == "__main__":
     unittest.main()

@@ -200,3 +200,128 @@ def pipeline_pointwise_chunks(operations, tensors, *, producer_names,
             result.extend(insertions.get(name, ()))
     operations[:] = result
     return True
+
+
+def pipeline_unary_chunks(operations, tensors, *, producer_names,
+                          requant_names, whole_terminal, parameter_producers,
+                          obsolete_requant_parents=(),
+                          direct_result_bypass=False):
+    """Move unary REQUANTIZE chunks directly behind dense COPY_1D writes.
+
+    Applies the same strict memory-effect, non-aliasing, parameter-immutability,
+    and two-wait-event proofs as ``pipeline_pointwise_chunks`` for single-input
+    pointwise consumers (e.g. projection output requantization) across the full
+    2 MiB L1 address space.
+    """
+    if not requant_names:
+        return False
+    by_name = {str(o['name']): o for o in operations}
+    if len(by_name) != len(operations):
+        return False
+    required = [*producer_names, *requant_names, *parameter_producers, whole_terminal]
+    if any(name not in by_name for name in required):
+        return False
+    index = {str(o['name']): i for i, o in enumerate(operations)}
+    moved = set(requant_names)
+    if len(moved) != len(requant_names):
+        return False
+    obsolete = set(obsolete_requant_parents) | {whole_terminal} | set(requant_names)
+    effects, pairs, destinations = {}, [], []
+
+    def effect(name):
+        if name not in effects:
+            effects[name] = memory_accesses(by_name[name], tensors,
+                                            direct_result_bypass=direct_result_bypass)
+        return effects[name]
+
+    if not parameter_producers or len(parameter_producers) != 1:
+        return False
+    parameter_ranges = []
+    for name in parameter_producers:
+        if not effect(name)[2]:
+            return False
+        parameter_ranges.extend(effect(name)[1])
+
+    producers = {}
+    for name in producer_names:
+        op = by_name[name]
+        f = op.get('fields', {}).get('dma', {})
+        if op['engine'] != 'dma' or op['opcode'] != 'COPY_1D':
+            return False
+        count = int(f.get('count', prod(f.get('shape', [0]))))
+        dst = _dense(op['fields']['common'].get('dst'), count, tensors)
+        if not count or dst is None or dst in producers:
+            return False
+        producers[dst] = name
+
+    param_prod = parameter_producers[0]
+    for rname in requant_names:
+        r = by_name[rname]
+        if r['engine'] != 'complex' or r['opcode'] != 'REQUANTIZE':
+            return False
+        rf = r.get('fields', {}).get('complex', {})
+        length = int(rf.get('length', 0))
+        if not (0 < length <= 256 and int(rf.get('rows', 1)) == 1):
+            return False
+        rc = r['fields']['common']
+        param = _dense(rc.get('quant_params'), 16, tensors)
+        if param is None or not any(param[0] == p[0] and p[1] <= param[1]
+                                    and param[2] <= p[2] for p in parameter_ranges):
+            return False
+        source = _dense(rc.get('src0'), length, tensors)
+        producer = producers.get(source)
+        rd = _dense(rc.get('dst'), length, tensors)
+        if (producer is None or rd is None
+                or _overlap(source, rd)
+                or any(_overlap(rd, b) for b in destinations)):
+            return False
+        if (not set(r.get('depends_on', ())) <= (obsolete | {param_prod})
+                or r.get('flags')
+                or not index[param_prod] < index[producer] < index[rname]):
+            return False
+        if not effect(rname)[2]:
+            return False
+        destinations.append(rd)
+        pairs.append((producer, rname))
+
+    if len({p[0] for p in pairs}) != len(pairs):
+        return False
+    if [index[p[0]] for p in pairs] != sorted(index[p[0]] for p in pairs):
+        return False
+    params = [_dense(by_name[n]['fields']['common']['quant_params'], 16, tensors)
+              for n in requant_names]
+    for other in operations[index[param_prod] + 1:max(index[n] for n in requant_names)]:
+        name = str(other['name'])
+        if name in moved or name == param_prod:
+            continue
+        _, w, known = effect(name)
+        if not known or any(_overlap(a, b) for a in params for b in w):
+            return False
+    for producer, rname in pairs:
+        reads, writes, _ = effect(rname)
+        for other in operations[index[producer] + 1:index[rname]]:
+            name = str(other['name'])
+            if name in moved:
+                continue
+            if other.get('flags', {}).get('ordered') or other['engine'] not in ('matrix', 'dma', 'complex'):
+                return False
+            if (other['engine'] == 'complex' and other.get('fields', {}).get('complex',
+                    {}).get('slice_role', 'single') != 'single'):
+                return False
+            r, w, known = effect(name)
+            if (not known or any(_overlap(a, b) for a in reads for b in w)
+                    or any(_overlap(a, b) for a in writes for b in (*r, *w))):
+                return False
+
+    insertions = {}
+    for i, (producer, rname) in enumerate(pairs):
+        by_name[rname]['depends_on'] = [producer, param_prod if i == 0 else pairs[i - 1][1]]
+        insertions[producer] = [by_name[rname]]
+    result = []
+    for op in operations:
+        name = str(op['name'])
+        if name not in moved:
+            result.append(op)
+            result.extend(insertions.get(name, ()))
+    operations[:] = result
+    return True

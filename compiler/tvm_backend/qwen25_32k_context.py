@@ -19,8 +19,19 @@ KV_RECORD_BYTES = 512  # two KV heads x 64 values x int16
 KV_TOKEN_STRIDE_BYTES = KV_RECORD_BYTES
 KV_CHUNK_TOKENS = 128
 KV_CHUNK_BYTES = KV_CHUNK_TOKENS * KV_TOKEN_STRIDE_BYTES
-L1_BYTES = 1 << 20
+L1_BYTES_1M = 1 << 20
+L1_BYTES_2M = 1 << 21
+L1_BYTES = L1_BYTES_1M
+VALID_L1_BYTES = (L1_BYTES_1M, L1_BYTES_2M)
+L1_HIGH_HALF_BASE = L1_BYTES_1M
 L1_HISTORY_BYTES = 64 * 1024
+# In 2 MiB VU13P L1 mode, isolate two 64 KiB KV history ping-pong arenas in the
+# upper 1 MiB half so DMA can prefetch chunk i+1 while Complex runs
+# ONLINE_SOFTMAX_PV on chunk i, without overlapping lower-1 MiB Q prefetch slots.
+L1_HISTORY_PINGPONG_SLOTS_2M = (
+    L1_HIGH_HALF_BASE,
+    L1_HIGH_HALF_BASE + L1_HISTORY_BYTES,
+)
 ONLINE_STATE_BYTES = 320
 KV_WINDOW_BYTES = 1 << 24
 KV_WINDOW_COUNT = 256
@@ -119,15 +130,36 @@ def _check_capacity(capacity_tokens: int) -> None:
         raise Qwen25ContextPlanError("KV ring exceeds the 256-window address space")
 
 
-def plan_context(position: int, capacity_tokens: int, *, layer: int = 0) -> ContextPlan:
+def _check_l1_bytes(l1_bytes: int) -> None:
+    if isinstance(l1_bytes, bool) or not isinstance(l1_bytes, int) or l1_bytes not in VALID_L1_BYTES:
+        raise Qwen25ContextPlanError(
+            f"l1_bytes must be one of {VALID_L1_BYTES}"
+        )
+
+
+def plan_context(
+    position: int,
+    capacity_tokens: int,
+    *,
+    layer: int = 0,
+    l1_bytes: int = L1_BYTES,
+    double_buffer_kv: bool = False,
+) -> ContextPlan:
     """Return the layer-major 128-token transfer plan for ``position``.
 
-    A chunk is never larger than the L1 history arena.  The destination is
-    reused for every chunk; ONLINE_SOFTMAX_PV is expected to consume a chunk
-    before the next DMA overwrites it.
+    A chunk is never larger than the 64 KiB L1 history arena.  In default 1 MiB
+    mode the destination is reused at offset 0 for every chunk; in 2 MiB VU13P
+    mode with ``double_buffer_kv=True`` chunks alternate across the two
+    upper-half 64 KiB ping-pong slots (``0x100000``, ``0x110000``) so DMA
+    prefetch can overlap ``ONLINE_SOFTMAX_PV``.
     """
 
     _check_capacity(capacity_tokens)
+    _check_l1_bytes(l1_bytes)
+    if double_buffer_kv and l1_bytes < L1_BYTES_2M:
+        raise Qwen25ContextPlanError(
+            "double-buffered KV history ping-pong requires 2 MiB L1"
+        )
     if not 0 <= layer < LAYERS:
         raise Qwen25ContextPlanError("layer is outside the decoder")
     if not 0 <= position < HARDWARE_CONTEXT_MAX_TOKENS:
@@ -148,11 +180,16 @@ def plan_context(position: int, capacity_tokens: int, *, layer: int = 0) -> Cont
         )
         if count <= 0:
             raise Qwen25ContextPlanError("KV chunk cannot be represented in one window")
+        l1_offset = (
+            L1_HISTORY_PINGPONG_SLOTS_2M[len(chunk_list) % len(L1_HISTORY_PINGPONG_SLOTS_2M)]
+            if double_buffer_kv else 0
+        )
         chunk_list.append(
             KvChunk(
                 first_token=start,
                 token_count=count,
                 ddr_offset=layer_base + slot * KV_TOKEN_STRIDE_BYTES,
+                l1_offset=l1_offset,
             )
         )
         start += count
@@ -167,14 +204,15 @@ def plan_context(position: int, capacity_tokens: int, *, layer: int = 0) -> Cont
         retained_first=retained_first,
         chunks=chunks,
     )
-    validate_context_plan(plan)
+    validate_context_plan(plan, l1_bytes=l1_bytes)
     return plan
 
 
-def validate_context_plan(plan: ContextPlan) -> None:
+def validate_context_plan(plan: ContextPlan, *, l1_bytes: int = L1_BYTES) -> None:
     """Check bounds shared by compiler, driver and the eventual RTL path."""
 
     _check_capacity(plan.capacity_tokens)
+    _check_l1_bytes(l1_bytes)
     if not 0 <= plan.position < HARDWARE_CONTEXT_MAX_TOKENS:
         raise Qwen25ContextPlanError("position is outside the hardware context range")
     if plan.valid_tokens != min(plan.position + 1, plan.capacity_tokens):
@@ -189,7 +227,17 @@ def validate_context_plan(plan: ContextPlan) -> None:
             raise Qwen25ContextPlanError("KV chunks are not contiguous")
         if not 1 <= chunk.token_count <= KV_CHUNK_TOKENS:
             raise Qwen25ContextPlanError("KV chunk exceeds the 128-token limit")
-        if chunk.l1_offset < 0 or chunk.l1_offset + chunk.byte_count > L1_HISTORY_BYTES:
+        fits_lower_arena = (
+            chunk.l1_offset >= 0
+            and chunk.l1_offset + chunk.byte_count <= L1_HISTORY_BYTES
+        )
+        fits_upper_pingpong = (
+            l1_bytes >= L1_BYTES_2M
+            and chunk.l1_offset >= L1_HIGH_HALF_BASE
+            and chunk.l1_offset % 64 == 0
+            and chunk.l1_offset + chunk.byte_count <= l1_bytes
+        )
+        if not (fits_lower_arena or fits_upper_pingpong):
             raise Qwen25ContextPlanError("KV chunk does not fit the L1 history arena")
         if chunk.ddr_offset % KV_RECORD_BYTES:
             raise Qwen25ContextPlanError("KV chunk is not record aligned")
@@ -204,10 +252,15 @@ def validate_context_plan(plan: ContextPlan) -> None:
         raise Qwen25ContextPlanError("one layer KV image exceeds the address space")
 
 
-def context_summary(capacity_tokens: int = DEFAULT_CONTEXT_TOKENS) -> dict[str, int]:
+def context_summary(
+    capacity_tokens: int = DEFAULT_CONTEXT_TOKENS,
+    *,
+    l1_bytes: int = L1_BYTES,
+) -> dict[str, int]:
     """Return the static 32K resource figures used by acceptance reports."""
 
     _check_capacity(capacity_tokens)
+    _check_l1_bytes(l1_bytes)
     return {
         "capacity_tokens": capacity_tokens,
         "layer_count": LAYERS,
@@ -220,7 +273,11 @@ def context_summary(capacity_tokens: int = DEFAULT_CONTEXT_TOKENS) -> dict[str, 
         "chunks_at_full_capacity": (
             capacity_tokens + KV_CHUNK_TOKENS - 1
         ) // KV_CHUNK_TOKENS,
+        "l1_bytes": l1_bytes,
         "l1_history_bytes": L1_HISTORY_BYTES,
+        "l1_history_pingpong_slots": (
+            len(L1_HISTORY_PINGPONG_SLOTS_2M) if l1_bytes >= L1_BYTES_2M else 1
+        ),
         "online_state_bytes": ONLINE_STATE_BYTES,
         "kv_window_bytes": KV_WINDOW_BYTES,
         "kv_window_count": KV_WINDOW_COUNT,

@@ -220,5 +220,42 @@ class ChunkPipelineTests(unittest.TestCase):
         self.assert_rejected_without_mutation(ops)
 
 
+    def test_unary_chunk_pipeline_supports_2mib_l1_and_preserves_order(self):
+        from compiler.tvm_backend.npu_chunk_pipeline import pipeline_unary_chunks
+        base = 0x120000
+        tensors = {
+            'param_ddr': {'space': 'ddr', 'addr': 0, 'dtype': 'int8', 'region_bytes': 64},
+            'param_l1': {'space': 'l1', 'addr': base, 'dtype': 'int8', 'region_bytes': 64},
+            'src0': {'space': 'l1', 'addr': base + 0x100, 'dtype': 'int16', 'region_bytes': 64},
+            'src1': {'space': 'l1', 'addr': base + 0x200, 'dtype': 'int16', 'region_bytes': 64},
+            'mid0': {'space': 'l1', 'addr': base + 0x300, 'dtype': 'int16', 'region_bytes': 64},
+            'mid1': {'space': 'l1', 'addr': base + 0x400, 'dtype': 'int16', 'region_bytes': 64},
+            'dst0': {'space': 'l1', 'addr': base + 0x500, 'dtype': 'int8', 'region_bytes': 32},
+            'dst1': {'space': 'l1', 'addr': base + 0x600, 'dtype': 'int8', 'region_bytes': 32},
+        }
+        ops = [
+            {'name': 'p_dma', 'engine': 'dma', 'opcode': 'COPY_1D',
+             'fields': {'common': {'src0': 'param_ddr', 'dst': 'param_l1'}, 'dma': {'count': 64}}},
+            {'name': 'd0', 'engine': 'dma', 'opcode': 'COPY_1D',
+             'fields': {'common': {'src0': 'src0', 'dst': 'mid0'}, 'dma': {'count': 32}}},
+            {'name': 'd1', 'engine': 'dma', 'opcode': 'COPY_1D',
+             'fields': {'common': {'src0': 'src1', 'dst': 'mid1'}, 'dma': {'count': 32}}},
+            {'name': 'r0', 'engine': 'complex', 'opcode': 'REQUANTIZE', 'depends_on': ['d1'],
+             'fields': {'common': {'src0': 'mid0', 'dst': 'dst0', 'quant_params': 'param_l1'},
+                        'complex': {'rows': 1, 'length': 32}}},
+            {'name': 'r1', 'engine': 'complex', 'opcode': 'REQUANTIZE', 'depends_on': ['r0'],
+             'fields': {'common': {'src0': 'mid1', 'dst': 'dst1', 'quant_params': 'param_l1'},
+                        'complex': {'rows': 1, 'length': 32}}},
+        ]
+        self.assertTrue(pipeline_unary_chunks(
+            ops, tensors,
+            producer_names=['d0', 'd1'], requant_names=['r0', 'r1'],
+            whole_terminal='d1', parameter_producers=['p_dma'],
+        ))
+        names = [o['name'] for o in ops]
+        self.assertEqual(names, ['p_dma', 'd0', 'r0', 'd1', 'r1'])
+        self.assertEqual(ops[2]['depends_on'], ['d0', 'p_dma'])
+        self.assertEqual(ops[4]['depends_on'], ['d1', 'r0'])
+
 if __name__ == '__main__':
     unittest.main()

@@ -11,7 +11,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from compiler.traditional.npu_task_cost import parse_cost_trace, parse_dma_segment_trace, parse_dma_transpose_trace, FEATURE_KEY_VERSION
-from compiler.tvm_backend.npu_schedule_screen import screen_document
+from compiler.tvm_backend.npu_schedule_screen import screen_document, screen_prefill_document
 
 
 def main():
@@ -45,6 +45,7 @@ def main():
     p.add_argument('--uart-baud', type=int, default=115200)
     p.add_argument('--text-bytes-per-token', type=float, default=8.)
     p.add_argument('--optimize', action='store_true')
+    p.add_argument('--prefill-tokens', type=int, default=0, help='optional prompt token count to estimate TTFT with prefill_command_count LM Head skipping')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--write-document', type=Path)
     a = p.parse_args()
@@ -128,7 +129,8 @@ def main():
     group_reference = provenance.get('group_service_reference_cycles', 55)
     if isinstance(group_reference, bool) or not isinstance(group_reference, int) or group_reference < 1:
         p.error('invalid measured group service reference')
-    report, candidate = screen_document(json.loads(raw), context_tokens=a.context_tokens,
+    document_obj = json.loads(raw)
+    report, candidate = screen_document(document_obj, context_tokens=a.context_tokens,
         observations=observations, clock_hz=a.clock_hz, window=a.window,
         issue_cycles=a.issue_cycles, group_cycles=group_reference if a.group_service_cycles is None else a.group_service_cycles,
         calibration_group_cycles=group_reference,
@@ -136,6 +138,16 @@ def main():
         ddr_bytes_per_cycle=a.ddr_bytes_per_cycle, ddr_efficiency=a.ddr_efficiency,
         cpu_tail_cycles=a.cpu_tail_cycles, uart_baud=a.uart_baud,
         text_bytes_per_token=a.text_bytes_per_token)
+    if a.prefill_tokens > 0:
+        report['prefill_ttft'] = screen_prefill_document(
+            document_obj, prefill_tokens=a.prefill_tokens, observations=observations,
+            clock_hz=a.clock_hz, window=a.window, issue_cycles=a.issue_cycles,
+            group_cycles=group_reference if a.group_service_cycles is None else a.group_service_cycles,
+            calibration_group_cycles=group_reference, target_token_per_s=a.target,
+            optimize=a.optimize, ddr_bytes_per_cycle=a.ddr_bytes_per_cycle,
+            ddr_efficiency=a.ddr_efficiency, cpu_tail_cycles=a.cpu_tail_cycles,
+            uart_baud=a.uart_baud, text_bytes_per_token=a.text_bytes_per_token,
+        )
     report['input_document'] = str(a.document)
     report['l1_geometry'] = dict(matrix_read_data_bits=a.matrix_l1_data_bits,
         banks=a.l1_banks, peak_read_bytes_per_cycle=min(a.matrix_l1_data_bits//8, a.l1_banks*8))

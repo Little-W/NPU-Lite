@@ -74,7 +74,24 @@ FINAL_NORM_OUTPUT_L1 = LM_HEAD_ACTIVATION_L1
 Q_REQUANT_PARAMS_L1 = vertical.ATTENTION_RESIDUAL_PARAMS_L1 + 0xC0
 K_REQUANT_PARAMS_L1 = Q_REQUANT_PARAMS_L1 + 0x40
 GADDR_WINDOW_BYTES = 1 << 24
-L1_BYTES = 1 << 20
+L1_BYTES_1M = 1 << 20
+L1_BYTES_2M = 1 << 21
+L1_BYTES = L1_BYTES_1M
+VALID_L1_BYTES = (L1_BYTES_1M, L1_BYTES_2M)
+L1_UPPER_HALF_BASE = L1_BYTES_1M
+# In 2 MiB VU13P L1 mode, KV history ping-pong arenas occupy the upper 1 MiB
+# half (0x100000..0x11FFFF) while MQR4 20-bit inline operands and 4-batch
+# cross-layer Q prefetch slots stay cleanly isolated in the lower 1 MiB.
+L1_2M_KV_HISTORY_PINGPONG = (0x100000, 0x110000)
+L1_2M_COMPLEX_STAGING_BASE = 0x120000
+
+
+def _validate_l1_bytes(l1_bytes: int) -> int:
+    if isinstance(l1_bytes, bool) or not isinstance(l1_bytes, int) or l1_bytes not in VALID_L1_BYTES:
+        raise Qwen25StaticFullTokenError(
+            f"l1_bytes must be one of {VALID_L1_BYTES} (1 MiB or 2 MiB)"
+        )
+    return l1_bytes
 DEFAULT_KV_CAPACITY = 1129
 # A reusable graph is intended for the long-context runtime.  Keep the
 # historical 1129-token default for position-specialized diagnostic exports,
@@ -1117,6 +1134,8 @@ def _validate_mqr4_fragment_l1(
     name: str,
     tensors: Mapping[str, Mapping[str, Any]],
     scratch_ranges: Mapping[str, tuple[int, int]],
+    *,
+    l1_bytes: int = L1_BYTES,
 ) -> int:
     """Validate declared MQR4 tensor extents against the one-MiB ABI.
 
@@ -1150,9 +1169,10 @@ def _validate_mqr4_fragment_l1(
                 f"{name} L1 tensor {tensor_name} has no valid declared extent"
             )
         stop = address + size
-        if address < 0 or stop > L1_BYTES:
+        _validate_l1_bytes(l1_bytes)
+        if address < 0 or stop > l1_bytes:
             raise Qwen25StaticFullTokenError(
-                f"{name} L1 tensor {tensor_name} exceeds 1 MiB"
+                f"{name} L1 tensor {tensor_name} exceeds {l1_bytes // (1 << 20)} MiB"
             )
         maximum_end = max(maximum_end, stop)
         scratch_key = scratch_tensor_keys.get(tensor_name)
@@ -1555,6 +1575,7 @@ def _layer0_mqr4_static_link(
     layer_count: int = 1,
     mixed_weight_plan: Mapping[str, Any] | None = None,
     reusable_context: bool = False,
+    l1_bytes: int = L1_BYTES,
 ) -> dict[str, Any]:
     """Link real decoder AWQ Linears for the main command graph.
 
@@ -1731,8 +1752,11 @@ def _layer0_mqr4_static_link(
     }
     ordered_scratch = sorted(scratch_ranges.items(), key=lambda item: item[1][0])
     for index, (name, (start, stop)) in enumerate(ordered_scratch):
-        if start % 64 or stop > L1_BYTES:
-            raise Qwen25StaticFullTokenError(f"MQR4 scratch {name} is outside 1 MiB L1")
+        _validate_l1_bytes(l1_bytes)
+        if start % 64 or stop > l1_bytes:
+            raise Qwen25StaticFullTokenError(
+                f"MQR4 scratch {name} is outside {l1_bytes // (1 << 20)} MiB L1"
+            )
         if index and start < ordered_scratch[index - 1][1][1]:
             raise Qwen25StaticFullTokenError("MQR4 scratch ranges overlap")
         if start < 0xF0200 and stop > 0xF0000:
@@ -2712,6 +2736,7 @@ def _overlap_mqr4_linear_prefetch(
     next_prefix: str,
     tensors: dict[str, Any] | None = None,
     prefetch_batches: int = 2,
+    l1_bytes: int = L1_BYTES,
 ) -> bool:
     """Load next Linear panels/profile during the prior tail.
 
@@ -2826,10 +2851,14 @@ def _overlap_mqr4_linear_prefetch(
                 l1_alias = tensors.get(f"{next_prefix}weight_l1_{tile}_bytes")
                 if isinstance(l1_alias, dict):
                     l1_alias["addr"] = tile_address
+            _validate_l1_bytes(l1_bytes)
             stop = destination + panel_count * MQR4_WEIGHT_PANEL_BYTES
-            if destination % 64 or stop > L1_BYTES:
+            # MQR4_CONTINUE encodes weight addresses in 20 bits (< 1 MiB);
+            # in 2 MiB mode KV history ping-pong moves to the upper 1 MiB half,
+            # isolating these lower-half slots from attention KV staging.
+            if destination % 64 or stop > min(l1_bytes, L1_BYTES_1M):
                 raise Qwen25StaticFullTokenError(
-                    "cross-layer Q prefetch L1 slot exceeds the 1 MiB L1"
+                    "cross-layer Q prefetch L1 slot exceeds addressable MQR4 L1"
                 )
             if any(destination < prior_stop and stop > prior_start
                    for prior_start, prior_stop in cross_layer_ranges):
@@ -3229,6 +3258,7 @@ def _batch_mqr4_weight_prefetch(
 
 def _overlap_mqr4_down_weight_prefetch(
     tensors: dict[str, Any], operations: list[dict[str, Any]], layer: int,
+    *, l1_bytes: int = L1_BYTES,
 ) -> bool:
     """Use released L1 regions to prefetch seven down-projection panels.
 
@@ -3277,8 +3307,9 @@ def _overlap_mqr4_down_weight_prefetch(
         (address, address + MQR4_DOWN_WEIGHT_PANEL_BYTES)
         for address in MQR4_DOWN_WEIGHT_L1_RING
     ]
-    if any(start % 64 or stop > L1_BYTES for start, stop in ring_ranges):
-        raise Qwen25StaticFullTokenError("down weight ring is outside 1 MiB L1")
+    _validate_l1_bytes(l1_bytes)
+    if any(start % 64 or stop > min(l1_bytes, L1_BYTES_1M) for start, stop in ring_ranges):
+        raise Qwen25StaticFullTokenError("down weight ring is outside addressable MQR4 L1")
     for index, (start, stop) in enumerate(ring_ranges):
         for other_start, other_stop in ring_ranges[:index]:
             if start < other_stop and stop > other_start:
@@ -3404,6 +3435,7 @@ def _overlap_layer_projection_prefetch(
 def _overlap_cross_layer_q_prefetch(
     tensors: dict[str, Any], operations: list[dict[str, Any]], *,
     prefetch_batches: int = 2,
+    l1_bytes: int = L1_BYTES,
 ) -> None:
     """Fill the end-of-layer Complex window with the next Q panel.
 
@@ -3427,6 +3459,7 @@ def _overlap_cross_layer_q_prefetch(
             next_prefix=f"full.layer{layer + 1}.mqr4.q_proj.",
             tensors=tensors,
             prefetch_batches=prefetch_batches,
+            l1_bytes=l1_bytes,
         ):
             continue
         _overlap_first_projection_panel(
@@ -4202,7 +4235,9 @@ def build_structural_document(
     reusable_rope_table_offset: int = 0,
     reusable_attention_chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
     batch_qk_heads: bool = False,
-    cross_layer_q_prefetch_batches: int = 2,
+    cross_layer_q_prefetch_batches: int | None = None,
+    l1_bytes: int = L1_BYTES,
+    optimize_window_schedule: bool = False,
 ) -> dict[str, Any]:
     """Build the complete topology while keeping unvalidated scales fail-closed."""
 
@@ -4374,14 +4409,36 @@ def build_structural_document(
         tensors.update(layer_tensors)
         operations.extend(layer_operations)
 
-    if cross_layer_q_prefetch_batches not in (2, 4):
+    _validate_l1_bytes(l1_bytes)
+    effective_cross_layer_batches = (
+        (4 if l1_bytes >= L1_BYTES_2M else 2)
+        if cross_layer_q_prefetch_batches is None
+        else cross_layer_q_prefetch_batches
+    )
+    if effective_cross_layer_batches not in (2, 4):
         raise Qwen25StaticFullTokenError(
             "cross-layer Q prefetch batches must be 2 or 4"
         )
     _overlap_cross_layer_q_prefetch(
-        tensors, operations, prefetch_batches=cross_layer_q_prefetch_batches
+        tensors, operations,
+        prefetch_batches=effective_cross_layer_batches,
+        l1_bytes=l1_bytes,
     )
     _merge_adjacent_parameter_dmas(tensors, operations)
+    window_schedule_reordered = 0
+    if optimize_window_schedule:
+        from compiler.traditional.npu_task_cost import CostModel
+        from compiler.traditional.npu_window_schedule import optimize_window
+        from compiler.tvm_backend.npu_schedule_screen import build_tasks
+        temp_doc = {
+            "target": {"matrix_result_transport": "private_return"},
+            "tensors": tensors,
+            "operations": operations,
+        }
+        tasks = build_tasks(temp_doc, CostModel(), for_reorder=True)
+        order, _search = optimize_window(tasks, window=8, issue_cycles=4)
+        window_schedule_reordered = sum(i != j for i, j in enumerate(order))
+        operations[:] = [operations[i] for i in order]
     _partition_reusable_event_pools(operations, "full.decoder")
     _refresh_context_loop_body_counts(operations, "full.decoder")
 
@@ -4894,6 +4951,13 @@ def build_structural_document(
             ),
             "lm_head_streaming_argmax": True,
             "prefill_entry": prefill_entry,
+            "l1_bytes": l1_bytes,
+            "l1_upper_half_isolation": l1_bytes >= L1_BYTES_2M,
+            "kv_history_pingpong_l1": (
+                list(L1_2M_KV_HISTORY_PINGPONG) if l1_bytes >= L1_BYTES_2M else [0]
+            ),
+            "cross_layer_q_prefetch_batches": effective_cross_layer_batches,
+            "window_schedule_reordered": window_schedule_reordered,
             "argmax_result_l1": ARGMAX_RESULT_L1,
             "real_npu_structure": {
                 "composition_matrix_segments": len(loaded),
@@ -4975,9 +5039,12 @@ def produce(
     reusable_context: bool = False,
     reusable_attention_chunk_tokens: int = context_contract.KV_CHUNK_TOKENS,
     batch_qk_heads: bool = False,
-    cross_layer_q_prefetch_batches: int = 2,
+    cross_layer_q_prefetch_batches: int | None = None,
     tokenizer_path: Path | None = None,
+    l1_bytes: int = L1_BYTES,
+    optimize_window_schedule: bool = False,
 ) -> dict[str, Any]:
+    _validate_l1_bytes(l1_bytes)
     if not 1 <= kv_capacity <= vertical.QWEN25_HARDWARE_CONTEXT_MAX_TOKENS:
         raise Qwen25StaticFullTokenError(
             "KV capacity must be in 1..262144 tokens"
@@ -5080,6 +5147,8 @@ def produce(
         reusable_attention_chunk_tokens=reusable_attention_chunk_tokens,
         batch_qk_heads=batch_qk_heads,
         cross_layer_q_prefetch_batches=cross_layer_q_prefetch_batches,
+        l1_bytes=l1_bytes,
+        optimize_window_schedule=optimize_window_schedule,
     )
     compiled, command_image = npu_assembler.compile_document(document)
     if reusable_context:
@@ -5126,6 +5195,8 @@ def produce(
             reusable_attention_chunk_tokens=reusable_attention_chunk_tokens,
             batch_qk_heads=batch_qk_heads,
             cross_layer_q_prefetch_batches=cross_layer_q_prefetch_batches,
+            l1_bytes=l1_bytes,
+            optimize_window_schedule=optimize_window_schedule,
         )
         compiled, command_image = npu_assembler.compile_document(document)
     if mqr4_link is not None:
@@ -5380,9 +5451,9 @@ def produce(
         collect_l1_bases(operation["fields"])
     max_l1_address = max(used_l1_addresses, default=0)
     max_l1_region_end = max(used_l1_region_ends, default=max_l1_address + 1)
-    if max_l1_address >= L1_BYTES or max_l1_region_end > L1_BYTES:
+    if max_l1_address >= l1_bytes or max_l1_region_end > l1_bytes:
         raise Qwen25StaticFullTokenError(
-            "static position graph exceeds 1 MiB L1BUF: "
+            f"static position graph exceeds {l1_bytes // (1 << 20)} MiB L1BUF: "
             f"max descriptor base 0x{max_l1_address:x}, "
             f"max declared end 0x{max_l1_region_end:x}"
         )
@@ -5413,7 +5484,7 @@ def produce(
             (kv_capacity * KV_TOKEN_BYTES + GADDR_WINDOW_BYTES - 1)
             // GADDR_WINDOW_BYTES
         ),
-        "l1_bytes": L1_BYTES,
+        "l1_bytes": l1_bytes,
         "max_l1_descriptor_base": max_l1_address,
         "max_l1_declared_region_end": max_l1_region_end,
         "composition_linear_count": len(composition["linears"]),
@@ -5510,8 +5581,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--batch-qk-heads", action="store_true",
                         help="batch GQA query heads and pipeline Matrix/DMA/Complex scores")
     parser.add_argument(
-        "--cross-layer-q-prefetch-batches", type=int, choices=(2, 4), default=2,
-        help="next-layer Q weight batches prefetched across the previous layer tail",
+        "--cross-layer-q-prefetch-batches", type=int, choices=(2, 4), default=None,
+        help="next-layer Q weight batches prefetched across the previous layer tail (default: 2 for 1 MiB L1, 4 for 2 MiB L1)",
+    )
+    parser.add_argument(
+        "--l1-bytes", type=int, choices=VALID_L1_BYTES, default=L1_BYTES,
+        help="target L1 buffer capacity in bytes (1048576 for 1 MiB default, 2097152 for VU13P 2 MiB)",
+    )
+    parser.add_argument(
+        "--optimize-window-schedule", action="store_true",
+        help="apply bounded-window independent cross-engine reordering before event pool allocation",
     )
     args = parser.parse_args(argv)
     if args.kv_capacity is not None and args.context_tokens is not None:
@@ -5534,6 +5613,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 batch_qk_heads=args.batch_qk_heads,
                 cross_layer_q_prefetch_batches=args.cross_layer_q_prefetch_batches,
                 tokenizer_path=args.tokenizer,
+                l1_bytes=args.l1_bytes,
+                optimize_window_schedule=args.optimize_window_schedule,
             ),
             sort_keys=True,
         )

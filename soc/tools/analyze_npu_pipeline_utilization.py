@@ -104,11 +104,21 @@ def analyze(end: dict[str, int], begin: dict[str, int] | None = None,
                   active_slots_per_window=ratio('matrix_active_pe_slots', 'matrix_available_pe_slots'),
                   active_step_fraction=fraction('matrix_active_step_cycles'),
                   compute_window_fraction=fraction('matrix_compute_window_cycles'))
+    any_active = engines.get('npu_any_active')
+    m_busy, c_busy = engines.get('matrix_active'), engines.get('complex_active')
+    mc_ov = overlap.get('matrix_complex_fraction')
+    bubbles = {
+        'all_engines_idle_fraction': None if any_active is None else max(0.0, 1.0 - any_active),
+        'matrix_complex_both_idle_fraction': (
+            None if (m_busy is None or c_busy is None or mc_ov is None)
+            else max(0.0, 1.0 - (m_busy + c_busy - mc_ov))
+        ),
+    }
     return {
         'schema': 'transformer_npu.pipeline_utilization.v1',
         'start_cycles': start.get('sim_cycles', 0), 'end_cycles': end['sim_cycles'],
         'observation_cycles': cycles, 'clock_hz': clock_hz,
-        'engine_busy_fraction': engines, 'overlap': overlap,
+        'engine_busy_fraction': engines, 'overlap': overlap, 'bubbles': bubbles,
         'stage_fraction_of_total': stages, 'bandwidth': bandwidth, 'pe': pe,
         'l1_stall_fraction': {key: fraction(key) for key in
                               ('dma_l1_stalls', 'matrix_l1_stalls', 'complex_l1_stalls')},

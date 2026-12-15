@@ -52,6 +52,8 @@ _POSITION_WORKER_STATE: tuple[
     Mapping[str, Any],
     Sequence[tuple[list[dict[str, Any]], dict[str, int]]],
     int,
+    int,
+    bool,
 ] | None = None
 
 
@@ -171,6 +173,8 @@ def _initialize_position_worker(
     mqr4_link: Mapping[str, Any],
     layouts: Sequence[tuple[list[dict[str, Any]], dict[str, int]]],
     kv_capacity: int,
+    prompt_token_count: int = 0,
+    skip_intermediate_prefill_lm_head: bool = True,
 ) -> None:
     global _POSITION_WORKER_STATE
     _POSITION_WORKER_STATE = (
@@ -181,6 +185,8 @@ def _initialize_position_worker(
         mqr4_link,
         layouts,
         kv_capacity,
+        prompt_token_count,
+        skip_intermediate_prefill_lm_head,
     )
 
 
@@ -202,6 +208,8 @@ def _compile_position_worker(job: tuple[int, int]) -> dict[str, Any]:
         mqr4_link,
         layouts,
         kv_capacity,
+        prompt_token_count,
+        skip_intermediate_prefill_lm_head,
     ) = _POSITION_WORKER_STATE
     position, input_token = job
     layer_layouts, final_layout = layouts[position]
@@ -217,6 +225,21 @@ def _compile_position_worker(job: tuple[int, int]) -> dict[str, Any]:
         kv_capacity=kv_capacity,
         mqr4_decoder_link=mqr4_link,
     )
+    full_command_count = len(document["operations"])
+    prefill_lm_head_skipped = False
+    if skip_intermediate_prefill_lm_head and prompt_token_count > 1 and position < prompt_token_count - 1:
+        from compiler.tvm_backend.npu_program_entrypoints import insert_prefill_barrier
+        prefill_ops, prefill_entry = insert_prefill_barrier(
+            document["operations"],
+            before_operation="full.final_norm.parameters",
+            scope="full.prefill",
+        )
+        prefix_count = int(prefill_entry["prefill_command_count"])
+        truncated = prefill_ops[:prefix_count]
+        for idx, op in enumerate(truncated):
+            op["command_id"] = idx % (npu_assembler.MAX_COMMAND_ID + 1)
+        document = dict(document, operations=truncated)
+        prefill_lm_head_skipped = True
     compiled, commands = npu_assembler.compile_document(document)
     try:
         relocation = full_token.mqr4_relocation.relocate_external_descriptors(
@@ -246,6 +269,8 @@ def _compile_position_worker(job: tuple[int, int]) -> dict[str, Any]:
         "input_token": input_token,
         "commands": commands,
         "command_count": len(compiled),
+        "full_command_count": full_command_count,
+        "prefill_lm_head_skipped": prefill_lm_head_skipped,
         "final_checkpoints": [
             names.index(f"full.layer{layer}.ffn.residual.768")
             for layer in range(full_token.vertical.QWEN25_LAYERS)
@@ -267,6 +292,7 @@ def produce(
     decode_positions: int = 0,
     jobs: int = 1,
     kv_capacity: int = KV_CAPACITY,
+    skip_intermediate_prefill_lm_head: bool = True,
 ) -> dict[str, Any]:
     if jobs < 1:
         raise Qwen25StaticFullPromptError("jobs must be positive")
@@ -371,6 +397,8 @@ def produce(
         mqr4_link,
         layouts,
         kv_capacity,
+        len(prompt_tokens),
+        skip_intermediate_prefill_lm_head,
     )
     if jobs == 1 or position_count == 1:
         _initialize_position_worker(*worker_args)
@@ -411,6 +439,8 @@ def produce(
                 "input_from_previous_output": input_token == DYNAMIC_INPUT_TOKEN,
                 "command_offset": command_offset,
                 "command_count": command_count,
+                "full_command_count": int(result.get("full_command_count", command_count)),
+                "prefill_lm_head_skipped": bool(result.get("prefill_lm_head_skipped", False)),
                 "command_sha256": _sha256(commands),
             }
         )
@@ -504,6 +534,10 @@ def produce(
         "release_sampling_executable": False,
         "main_graph_mqr4_v2": last_metadata["main_graph_mqr4_v2"],
         "command_count": sum(row["command_count"] for row in position_rows),
+        "prefill_lm_head_skip_enabled": bool(skip_intermediate_prefill_lm_head),
+        "prefill_lm_head_skipped_positions": sum(
+            bool(row.get("prefill_lm_head_skipped")) for row in position_rows
+        ),
         "position_programs": position_rows,
         "kv_capacity_tokens": kv_capacity,
         "kv_layout": "layer_major_token_interleaved_kv",
@@ -570,6 +604,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             "graph still has its independent attention tile limit"
         ),
     )
+    parser.add_argument(
+        "--skip-intermediate-prefill-lm-head",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="skip final RMSNorm/LM Head/Argmax on intermediate prompt tokens (only last prompt token and decode tokens run LM Head)",
+    )
     args = parser.parse_args(argv)
     print(
         json.dumps(
@@ -584,6 +624,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 decode_positions=args.decode_positions,
                 jobs=args.jobs,
                 kv_capacity=args.kv_capacity,
+                skip_intermediate_prefill_lm_head=args.skip_intermediate_prefill_lm_head,
             ),
             ensure_ascii=False,
             sort_keys=True,

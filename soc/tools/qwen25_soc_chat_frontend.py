@@ -44,6 +44,8 @@ Q25FUL1_FLAG_REUSABLE_CONTEXT = 1 << 2
 Q25FUL1_FLAG_ONLINE_SOFTMAX_PV = 1 << 3
 Q25FUL2_DESCRIPTOR_MAGIC = b"Q25CTX2\0"
 Q25FUL2_DESCRIPTOR_BYTES = 256
+Q25FUL2_PREFILL_ENTRY_MAGIC = b"NPUPRF1\0"
+Q25FUL2_PREFILL_ENTRY_OFFSET = 136
 Q25FUL2_DESCRIPTOR_CONTEXT_PATCHED = 1 << 0
 Q25FUL2_DESCRIPTOR_KV_RING = 1 << 1
 Q25FUL2_DESCRIPTOR_ONLINE = 1 << 2
@@ -306,9 +308,22 @@ def inspect_q25ful1_details(path: Path) -> dict[str, int]:
         raise SocChatError(
             "Q25FUL2 command graph must contain CONTEXT_PATCH and ONLINE_SOFTMAX_PV"
         )
+    prefill_ext = descriptor[Q25FUL2_PREFILL_ENTRY_OFFSET:Q25FUL2_PREFILL_ENTRY_OFFSET + 32]
+    prefill_command_count = 0
+    if any(prefill_ext):
+        pmagic, pversion, prefill_command_count = struct.unpack_from("<8sII", prefill_ext, 0)
+        if (
+            pmagic != Q25FUL2_PREFILL_ENTRY_MAGIC
+            or pversion != 1
+            or any(prefill_ext[16:])
+            or not (3 <= prefill_command_count < command_count_int)
+        ):
+            raise SocChatError("Q25FUL2 descriptor has malformed prefill entry extension")
     details["reusable_command_graph"] = 1
     details["context_patch_count"] = patch_count
     details["online_softmax_pv_count"] = online_count
+    details["prefill_command_count"] = prefill_command_count
+    details["prefill_lm_head_skip_supported"] = int(prefill_command_count > 0)
     return details
 
 
