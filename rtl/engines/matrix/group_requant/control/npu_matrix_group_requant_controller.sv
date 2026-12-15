@@ -129,7 +129,12 @@ module npu_matrix_group_requant_controller #(
   logic fin_active_q,fin_mul_start,fin_rne_start,fin_commit,fin_done,fin_error;
   logic [3:0] fin_select,fin_commit_column,fin_align_amount;
   logic signed [63:0] fin_align_value,fin_mul_value;
-  wire fin_start=control_q.state_q==FIN_ALIGN_PREP;
+  // FIN_WIDE0 末拍无错返回当拍即启动 u_final_pipeline，消除 1 拍 FIN_ALIGN_PREP 气泡。
+  wire fin_wide_last_clean = (control_q.state_q == FIN_WIDE0) && final_wide_rsp_fire &&
+      !control_q.final_wide_error_q && (l1_rsp_status_i == 3'd0) &&
+      !final_wide_high_invalid &&
+      (control_q.final_wide_rsp_q + 6'd1 >= final_wide_beat_count);
+  wire fin_start = (control_q.state_q == FIN_ALIGN_PREP) || fin_wide_last_clean;
   always_ff @(posedge clk_i or negedge reset_n)
     if(!reset_n)fin_active_q<=0;
     else if(fin_start)fin_active_q<=1;
@@ -193,6 +198,19 @@ module npu_matrix_group_requant_controller #(
       control_q.final_wide_req_q < final_wide_beat_count;
   wire accum_meta_req_valid = control_q.state_q == SHIFT_WR && !control_q.accum_meta_error_q &&
       control_q.accum_meta_req_q < accum_meta_beat_count;
+  // REDUCE/FINAL 流式 L1 读写握手信号：消除单拍 MEM_REQ/MEM_WAIT 往返气泡。
+  wire red_read_req_valid = (control_q.state_q == RED0) && !control_q.state_error_q &&
+      ({16'd0, control_q.red_req_tile_q} < {17'd0, desc_total_tiles}) &&
+      (control_q.accum_meta_req_q < 4'd8);
+  wire red_wr_req_valid = (control_q.state_q == RED_MAX1) && !control_q.accum_meta_error_q &&
+      (control_q.accum_meta_req_q < 4'd7);
+  wire [3:0] fin_shift_beats = (desc_tile_cols > 5'd8) ? 4'd2 : 4'd1;
+  wire fin_shift_req_valid = (control_q.state_q == FIN_SHIFT) && !control_q.accum_meta_error_q &&
+      (control_q.accum_meta_req_q < fin_shift_beats);
+  wire [3:0] fin_store_data_beats = 4'(({1'b0, desc_tile_cols} + 6'd3) >> 2);
+  wire [3:0] fin_store_total_beats = fin_store_data_beats + 4'd1;
+  wire fin_store_req_valid = (control_q.state_q == FIN_STORE) && !control_q.accum_meta_error_q &&
+      (control_q.accum_meta_req_q < fin_store_total_beats);
 
   wire profile_req_fire = profile_req_valid && l1_req_ready_i;
   wire profile_rsp_fire = profile_active && l1_rsp_valid_i;
@@ -210,6 +228,14 @@ module npu_matrix_group_requant_controller #(
   wire final_wide_rsp_fire = control_q.state_q == FIN_WIDE0 && l1_rsp_valid_i;
   wire accum_meta_req_fire = accum_meta_req_valid && l1_req_ready_i;
   wire accum_meta_rsp_fire = control_q.state_q == SHIFT_WR && l1_rsp_valid_i;
+  wire red_read_req_fire = red_read_req_valid && l1_req_ready_i;
+  wire red_read_rsp_fire = (control_q.state_q == RED0) && l1_rsp_valid_i;
+  wire red_wr_req_fire = red_wr_req_valid && l1_req_ready_i;
+  wire red_wr_rsp_fire = (control_q.state_q == RED_MAX1) && l1_rsp_valid_i;
+  wire fin_shift_req_fire = fin_shift_req_valid && l1_req_ready_i;
+  wire fin_shift_rsp_fire = (control_q.state_q == FIN_SHIFT) && l1_rsp_valid_i;
+  wire fin_store_req_fire = fin_store_req_valid && l1_req_ready_i;
+  wire fin_store_rsp_fire = (control_q.state_q == FIN_STORE) && l1_rsp_valid_i;
   /* Walk profile groups with a registered base.  Recomputing
    * (group * beats_per_group + request) * 8 on every request put a variable
    * multiplier and six carry blocks directly in the L1 address path. */
@@ -390,6 +416,7 @@ module npu_matrix_group_requant_controller #(
   );
 
   logic tile_scan_done,tile_scan_error;
+  logic tile_scan_done_q,tile_scan_error_q;
   logic [63:0] tile_scan_maximum;
   npu_matrix_group_requant_tile_max_pipeline u_tile_max_pipeline (
     .clk_i,.reset_n,.start_i(control_q.state_q==TILE_MAX_SHIFT_PREP),
@@ -397,6 +424,19 @@ module npu_matrix_group_requant_controller #(
     .common_shift_i(control_q.common_shift_q),.wide_i(wide_q),
     .done_o(tile_scan_done),.error_o(tile_scan_error),.maximum_o(tile_scan_maximum)
   );
+  // 锁存幅值扫描完成标志，支持与 WIDE_LO 写回并行重叠且兼容任意列宽完成顺序。
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      tile_scan_done_q <= 1'b0;
+      tile_scan_error_q <= 1'b0;
+    end else if (control_q.state_q == TILE_MAX_SHIFT_PREP) begin
+      tile_scan_done_q <= 1'b0;
+      tile_scan_error_q <= 1'b0;
+    end else if (tile_scan_done) begin
+      tile_scan_done_q <= 1'b1;
+      tile_scan_error_q <= tile_scan_error;
+    end
+  end
 
   npu_matrix_group_requant_final_pipeline u_final_pipeline(
     .clk_i,.reset_n,.start_i(fin_start),.columns_i(desc_tile_cols),
@@ -435,7 +475,7 @@ module npu_matrix_group_requant_controller #(
   always_comb begin
     store_pack_req = '0;
     store_pack_req.tile_columns = desc_tile_cols;
-    store_pack_req.beat = control_q.beat_q;
+    store_pack_req.beat = (control_q.state_q == FIN_STORE) ? control_q.accum_meta_req_q : control_q.beat_q;
     for (integer lane = 0; lane < 16; lane++) begin
       store_pack_req.output_codes[lane*16 +: 16] = control_q.output_code_q[lane];
       store_pack_req.common_shifts[lane*8 +: 8] = control_q.common_shift_q[lane];
@@ -478,16 +518,89 @@ module npu_matrix_group_requant_controller #(
    * retain multiple accepted requests, so keep requests flowing while the
    * preceding responses fill the 16-entry register file.  All other controller
    * traffic keeps the conservative single-outstanding MEM_REQ/MEM_WAIT path. */
+  // RED_MAX1 7 拍状态与 output_scale 流式写回的地址/数据/掩码生成器。
+  logic [20:0] red_wr_req_addr, red_wr_rsp_addr;
+  logic [63:0] red_wr_req_data;
+  logic [7:0]  red_wr_req_strobe;
+  always_comb begin
+    red_wr_req_addr = state_addr + 21'd32;
+    red_wr_req_data = control_q.scaled_max_q[63:0];
+    red_wr_req_strobe = 8'hff;
+    case (control_q.accum_meta_req_q[2:0])
+      3'd0: begin
+        red_wr_req_addr = state_addr + 21'd32;
+        red_wr_req_data = control_q.scaled_max_q[63:0];
+      end
+      3'd1: begin
+        red_wr_req_addr = state_addr + 21'd40;
+        red_wr_req_data = {{33{1'b0}}, control_q.scaled_max_q[94:64]};
+      end
+      3'd2: begin
+        red_wr_req_addr = state_addr + 21'd24;
+        red_wr_req_data = (control_q.control_beat_q & 64'hff00_00ff_ffff_ffff) |
+                          ({56'd0, control_q.global_shift_q} << 40) |
+                          ({56'd0, control_q.output_shift_q} << 48);
+      end
+      3'd3: begin
+        red_wr_req_addr = state_addr + 21'd48;
+        red_wr_req_data = {17'd0, desc_total_tiles, control_q.accum_count_q};
+      end
+      3'd4: begin
+        red_wr_req_addr = state_addr + 21'd8;
+        red_wr_req_data = {control_q.state_total_q, control_q.state_flags_q | M4TS_REDUCED};
+      end
+      3'd5: begin
+        red_wr_req_addr = state_addr + 21'd56;
+        red_wr_req_data = {control_q.output_scale_bits_q, control_q.final_count_q};
+      end
+      default: begin
+        red_wr_req_addr = {output_scale_addr[20:3], 3'd0};
+        red_wr_req_data = 64'(control_q.output_scale_bits_q) << (output_scale_addr[2:0] * 8);
+        red_wr_req_strobe = 8'h0f << output_scale_addr[2:0];
+      end
+    endcase
+    case (control_q.accum_meta_rsp_q[2:0])
+      3'd0: red_wr_rsp_addr = state_addr + 21'd32;
+      3'd1: red_wr_rsp_addr = state_addr + 21'd40;
+      3'd2: red_wr_rsp_addr = state_addr + 21'd24;
+      3'd3: red_wr_rsp_addr = state_addr + 21'd48;
+      3'd4: red_wr_rsp_addr = state_addr + 21'd8;
+      3'd5: red_wr_rsp_addr = state_addr + 21'd56;
+      default: red_wr_rsp_addr = {output_scale_addr[20:3], 3'd0};
+    endcase
+  end
+
+  // FIN_STORE 流式输出与 final_count 写回的地址/数据/掩码生成器。
+  wire fin_store_is_data = control_q.accum_meta_req_q < fin_store_data_beats;
+  wire [20:0] fin_store_req_addr = fin_store_is_data
+      ? (output_addr + ({17'd0, control_q.accum_meta_req_q} << 3))
+      : (state_addr + 21'd56);
+  wire [63:0] fin_store_req_data = fin_store_is_data
+      ? store_data
+      : {control_q.output_scale_bits_q, tile_index + 32'd1};
+  wire [7:0] fin_store_req_strobe = fin_store_is_data ? store_strobe : 8'hff;
+
+  // SHIFT_WR、RED_MAX1 与 FIN_STORE 状态互斥，共享 u_l1_port 的 shift 写端口。
+  wire [20:0] meta_wr_addr = (control_q.state_q == RED_MAX1) ? red_wr_req_addr
+      : (control_q.state_q == FIN_STORE) ? fin_store_req_addr : accum_meta_req_addr;
+  wire [63:0] meta_wr_data = (control_q.state_q == RED_MAX1) ? red_wr_req_data
+      : (control_q.state_q == FIN_STORE) ? fin_store_req_data : accum_meta_req_data;
+  wire [7:0] meta_wr_strobe = (control_q.state_q == RED_MAX1) ? red_wr_req_strobe
+      : (control_q.state_q == FIN_STORE) ? fin_store_req_strobe : accum_meta_req_strobe;
+
   assign l1_req_valid_o = control_q.state_q == MEM_REQ || state_req_valid ||
       profile_header_req_valid || profile_req_valid || scratch_req_valid ||
-      activation_req_valid || wide_req_valid || final_wide_req_valid || accum_meta_req_valid;
+      activation_req_valid || wide_req_valid || final_wide_req_valid || accum_meta_req_valid ||
+      red_read_req_valid || red_wr_req_valid || fin_shift_req_valid || fin_store_req_valid;
 `ifndef SYNTHESIS
-  // 预取 profile 只在 ACC_PIPE 生效，不与 scratch/wide/final 等流争用端口。
+  // 预取 profile 只在 ACC_PIPE 生效，不与 scratch/wide/final/reduce 等流争用端口。
   always_ff @(posedge clk_i) if (reset_n)
     assert ($onehot0({control_q.state_q == MEM_REQ, control_q.state_q == STATE0,
       control_q.state_q == PROF_HEAD, profile_active, control_q.state_q == SCRATCH,
       control_q.state_q == ACT_SUM, control_q.state_q == WIDE_LO,
-      control_q.state_q == FIN_WIDE0, control_q.state_q == SHIFT_WR}))
+      control_q.state_q == FIN_WIDE0, control_q.state_q == SHIFT_WR,
+      control_q.state_q == RED0, control_q.state_q == RED_MAX1,
+      control_q.state_q == FIN_SHIFT, control_q.state_q == FIN_STORE}))
       else $fatal(1,"GROUP_REQUANT L1 owners overlap");
 `endif
   wire sel_state0 = control_q.state_q == STATE0;
@@ -497,7 +610,8 @@ module npu_matrix_group_requant_controller #(
   wire sel_act_sum = control_q.state_q == ACT_SUM;
   wire sel_wide_lo = control_q.state_q == WIDE_LO;
   wire sel_final_wide = control_q.state_q == FIN_WIDE0;
-  wire sel_shift_wr = control_q.state_q == SHIFT_WR;
+  wire sel_shift_wr = (control_q.state_q == SHIFT_WR) ||
+      (control_q.state_q == RED_MAX1) || (control_q.state_q == FIN_STORE);
   npu_matrix_group_requant_l1_port u_l1_port (
     .sel_state_i(sel_state0),
     .sel_profile_header_i(sel_prof_head),
@@ -515,17 +629,19 @@ module npu_matrix_group_requant_controller #(
     .scratch_addr_i(scratch_stream_addr),
     .activation_sum_addr_i(activation_stream_addr),
     .wide_addr_i(wide_stream_addr), .final_wide_addr_i(final_wide_stream_addr),
-    .shift_addr_i(accum_meta_req_addr), .wide_wdata_i(wide_stream_data),
-    .shift_wdata_i(accum_meta_req_data),
-    .shift_wstrb_i(accum_meta_req_strobe),
-    .state_rsp_ready_i(control_q.state_q == MEM_WAIT || control_q.state_q == STATE0),
+    .shift_addr_i(meta_wr_addr), .wide_wdata_i(wide_stream_data),
+    .shift_wdata_i(meta_wr_data),
+    .shift_wstrb_i(meta_wr_strobe),
+    .state_rsp_ready_i(control_q.state_q == MEM_WAIT || control_q.state_q == STATE0 ||
+        control_q.state_q == RED0 || control_q.state_q == FIN_SHIFT),
     .profile_header_rsp_ready_i(control_q.state_q == PROF_HEAD),
     .profile_entry_rsp_ready_i(profile_active),
     .scratch_rsp_ready_i(control_q.state_q == SCRATCH),
     .activation_sum_rsp_ready_i(control_q.state_q == ACT_SUM),
     .wide_rsp_ready_i(control_q.state_q == WIDE_LO),
     .final_wide_rsp_ready_i(control_q.state_q == FIN_WIDE0),
-    .shift_rsp_ready_i(control_q.state_q == SHIFT_WR),
+    .shift_rsp_ready_i(control_q.state_q == SHIFT_WR ||
+        control_q.state_q == RED_MAX1 || control_q.state_q == FIN_STORE),
     .req_write_o(l1_req_write_o), .req_addr_o(l1_req_addr_o),
     .req_wdata_o(l1_req_wdata_o), .req_wstrb_o(l1_req_wstrb_o),
     .rsp_ready_o(l1_rsp_ready_o)
@@ -626,8 +742,8 @@ module npu_matrix_group_requant_controller #(
   npu_matrix_group_requant_setup_step u_setup_step (.req_i(setup_req), .base_i(control_base), .rsp_o(setup_rsp));
   group_requant_accum_step_req_t accum_req;
   group_requant_accum_step_rsp_t accum_rsp;
-  assign accum_req.tile_scan_done = tile_scan_done;
-  assign accum_req.tile_scan_error = tile_scan_error;
+  assign accum_req.tile_scan_done = tile_scan_done || tile_scan_done_q;
+  assign accum_req.tile_scan_error = tile_scan_done ? tile_scan_error : tile_scan_error_q;
   assign accum_req.tile_scan_maximum = tile_scan_maximum;
   assign accum_req.acc_commit_column = acc_commit_column;
   assign accum_req.acc_commit_shift = acc_commit_shift;
@@ -770,6 +886,20 @@ module npu_matrix_group_requant_controller #(
   assign reduce_req.summary_addr = summary_addr;
   assign reduce_req.summary_shift_q = control_q.summary_shift_q;
   assign reduce_req.summary_value_q = control_q.summary_value_q;
+  assign reduce_req.accum_meta_error_q = control_q.accum_meta_error_q;
+  assign reduce_req.accum_meta_req_q = control_q.accum_meta_req_q;
+  assign reduce_req.accum_meta_rsp_q = control_q.accum_meta_rsp_q;
+  assign reduce_req.beat_q = control_q.beat_q;
+  assign reduce_req.l1_rsp_rdata_i = l1_rsp_rdata_i;
+  assign reduce_req.l1_rsp_status_i = l1_rsp_status_i;
+  assign reduce_req.red_read_req_fire = red_read_req_fire;
+  assign reduce_req.red_read_rsp_fire = red_read_rsp_fire;
+  assign reduce_req.red_req_beat_q = control_q.red_req_beat_q;
+  assign reduce_req.red_req_tile_q = control_q.red_req_tile_q;
+  assign reduce_req.red_wr_req_fire = red_wr_req_fire;
+  assign reduce_req.red_wr_rsp_addr = red_wr_rsp_addr;
+  assign reduce_req.red_wr_rsp_fire = red_wr_rsp_fire;
+  assign reduce_req.state_error_q = control_q.state_error_q;
   npu_matrix_group_requant_reduce_step u_reduce_step (.req_i(reduce_req), .base_i(control_base), .rsp_o(reduce_rsp));
   group_requant_final_step_req_t final_req;
   group_requant_final_step_rsp_t final_rsp;
@@ -820,6 +950,16 @@ module npu_matrix_group_requant_controller #(
   assign final_req.store_strobe = store_strobe;
   assign final_req.tile_index = tile_index;
   assign final_req.wide_addr = wide_addr;
+  assign final_req.accum_meta_error_q = control_q.accum_meta_error_q;
+  assign final_req.accum_meta_req_q = control_q.accum_meta_req_q;
+  assign final_req.accum_meta_rsp_q = control_q.accum_meta_rsp_q;
+  assign final_req.fin_shift_req_fire = fin_shift_req_fire;
+  assign final_req.fin_shift_rsp_fire = fin_shift_rsp_fire;
+  assign final_req.fin_store_data_beats = fin_store_data_beats;
+  assign final_req.fin_store_req_fire = fin_store_req_fire;
+  assign final_req.fin_store_rsp_fire = fin_store_rsp_fire;
+  assign final_req.fin_store_total_beats = fin_store_total_beats;
+  assign final_req.l1_rsp_rdata_i = l1_rsp_rdata_i;
   npu_matrix_group_requant_final_step u_final_step (.req_i(final_req), .base_i(control_base), .rsp_o(final_rsp));
 
   // 并行响应捕获先计算 base；阶段状态机在同拍覆盖自身更新，保持原优先级。
@@ -830,7 +970,9 @@ module npu_matrix_group_requant_controller #(
        * registers. Alignment retires during the next memory request, cutting
        * the state/column-select -> shift -> overflow path without another
        * shifter or an added reduction cycle. */
-      capture_base.red_alignment_pending_q = control_q.state_q == RED2;
+      capture_base.red_alignment_pending_q = (control_q.state_q == RED2) ||
+          (red_read_rsp_fire && !control_q.state_error_q &&
+           (l1_rsp_status_i == 3'd0) && (control_q.beat_q[1:0] == 2'd2));
       if (control_q.red_alignment_pending_q) begin
         if (control_q.red_align_existing_q) capture_base.red_existing_q = scale_align_rsp.shifted[63:0];
         else capture_base.red_incoming_q = scale_align_rsp.shifted[63:0];
@@ -976,9 +1118,15 @@ module npu_matrix_group_requant_controller #(
         control_d.tile_align_operand_q = accum_rsp.tile_align_operand_q;
       end
       RED_CHECK, RED0, RED1, RED2, RED3, RED_MUL_REQ, RED_MUL_WAIT, RED_MAX0, RED_MAX1, RED_CONTROL, RED_COUNTS, RED_FLAGS, RED_STATE_SCALE, RED_OUTPUT_SCALE, RED_FINISH: begin
+        control_d.accum_meta_error_q = reduce_rsp.accum_meta_error_q;
+        control_d.accum_meta_req_q = reduce_rsp.accum_meta_req_q;
+        control_d.accum_meta_rsp_q = reduce_rsp.accum_meta_rsp_q;
         control_d.activation_sum_cache_valid_q = reduce_rsp.activation_sum_cache_valid_q;
         control_d.batch_row_q = reduce_rsp.batch_row_q;
         control_d.beat_q = reduce_rsp.beat_q;
+        control_d.fault_q = reduce_rsp.fault_q;
+        control_d.red_req_beat_q = reduce_rsp.red_req_beat_q;
+        control_d.red_req_tile_q = reduce_rsp.red_req_tile_q;
         control_d.mem_addr_q = reduce_rsp.mem_addr_q;
         control_d.mem_resume_q = reduce_rsp.mem_resume_q;
         control_d.mem_wdata_q = reduce_rsp.mem_wdata_q;
@@ -998,6 +1146,9 @@ module npu_matrix_group_requant_controller #(
         control_d.tile_align_operand_q = reduce_rsp.tile_align_operand_q;
       end
       FIN_ALIGN_PREP, FIN_CHECK, FIN_SHIFT, FIN_WIDE0, FIN_ALIGN, FIN_MUL_REQ, FIN_MUL_WAIT, FIN_RNE_REQ, FIN_RNE_WAIT, FIN_STORE_PREP, FIN_STORE, FIN_COUNT_WR, FIN_FINISH, DONE: begin
+        control_d.accum_meta_error_q = final_rsp.accum_meta_error_q;
+        control_d.accum_meta_req_q = final_rsp.accum_meta_req_q;
+        control_d.accum_meta_rsp_q = final_rsp.accum_meta_rsp_q;
         control_d.activation_sum_cache_valid_q = final_rsp.activation_sum_cache_valid_q;
         control_d.batch_row_q = final_rsp.batch_row_q;
         control_d.beat_q = final_rsp.beat_q;
@@ -1023,7 +1174,14 @@ module npu_matrix_group_requant_controller #(
       control_d.state_q=FIN_ALIGN;
       if(fin_done)begin
         if(fin_error)begin control_d.status_q=NPU_STATUS_NUMERIC_EXCEPTION;control_d.state_q=DONE;end
-        else begin control_d.beat_q=0;control_d.mem_write_q=1;control_d.state_q=FIN_STORE_PREP;end
+        else begin
+          control_d.beat_q = 4'd0;
+          control_d.accum_meta_req_q = 4'd0;
+          control_d.accum_meta_rsp_q = 4'd0;
+          control_d.accum_meta_error_q = 1'b0;
+          control_d.mem_write_q = 1'b1;
+          control_d.state_q = FIN_STORE;
+        end
       end
     end
   end

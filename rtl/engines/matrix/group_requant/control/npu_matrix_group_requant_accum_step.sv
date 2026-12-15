@@ -123,6 +123,13 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
               rsp_comb.profile_beat_count_q = req_i.profile_compact_q
                 ? ((req_i.profile_tile_cols_q+5'd1)>>1) : req_i.profile_tile_cols_q;
               rsp_comb.profile_group_addr_q = req_i.profile_addr_q+20'd64;
+              // 旁路模式下在首组 profile 读开始时同步发起 Group 0 Direct，消除首组串行等待气泡。
+              if (DIRECT_RESULT_BYPASS && req_i.direct_activation_sum_capable_i) begin
+                rsp_comb.direct_group_q = 6'd0;
+                rsp_comb.pipe_direct_pending_q = 1'b1;
+                rsp_comb.pipe_direct_done_q = 1'b0;
+                rsp_comb.context_before_scratch_q = 1'b1;
+              end
               rsp_comb.state_q = PROF_ENTRY;
             end
           end
@@ -306,7 +313,22 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
                     (req_i.profile_rsp_fire && req_i.profile_rsp_q+5'd1 >= req_i.profile_beat_count_q)) begin
                   rsp_comb.beat_q = 0;
                   if(req_i.direct_activation_sum_capable_i)begin
-                    rsp_comb.context_before_scratch_q=0;rsp_comb.state_q=PIPE_WAIT;
+                    rsp_comb.context_before_scratch_q=0;
+                    // 若下一组 Direct 已就绪且无错误，直接捕获结果并进入 ACC_PREP，省去 1 拍 PIPE_WAIT 气泡。
+                    if (DIRECT_RESULT_BYPASS && req_i.pipe_direct_done_q &&
+                        req_i.pipe_direct_status_q == NPU_STATUS_SUCCESS) begin
+                      rsp_comb.activation_sum_q = req_i.pipe_direct_activation_sum_q;
+                      if (req_i.direct_group_q+1'b1 < req_i.group_count_q) begin
+                        rsp_comb.direct_group_q = req_i.direct_group_q+1'b1;
+                        rsp_comb.pipe_direct_pending_q = 1'b1;
+                      end
+                      rsp_comb.mem_write_q = 0;
+                      rsp_comb.pipe_direct_done_q = 1'b0;
+                      for (integer lane=0; lane<16; lane=lane+1)
+                        rsp_comb.partial_q[lane] =
+                          $signed(req_i.pipe_direct_result_q[lane*32 +: 32]);
+                      rsp_comb.state_q = ACC_PREP;
+                    end else rsp_comb.state_q=PIPE_WAIT;
                   end else if (req_i.activation_sum_cache_hit_q) rsp_comb.state_q = CACHE_SUM;
                   else begin
                     rsp_comb.activation_sum_q = 0;
@@ -363,9 +385,17 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
             rsp_comb.state_q = DONE;
           end
         end
-        // 扫描模块每拍接收一列；FSM 仅启动、等待、处理完成状态。
-        TILE_MAX_SHIFT_PREP: rsp_comb.state_q = TILE_MAX_PREP;
+        // 触发 u_tile_max_pipeline 后直接进入 WIDE_LO，使宽结果写回与幅值扫描完全并行重叠。
+        TILE_MAX_SHIFT_PREP: begin
+          rsp_comb.column_q = 0;
+          rsp_comb.mem_write_q = 1;
+          rsp_comb.wide_req_q = 0;
+          rsp_comb.wide_rsp_q = 0;
+          rsp_comb.wide_error_q = 1'b0;
+          rsp_comb.state_q = WIDE_LO;
+        end
         TILE_MAX_PREP: rsp_comb.state_q = TILE_MAX_COMMIT;
+        // 若窄列 tile 下 WIDE_LO 先于幅值扫描完成，在此等待扫描退休后再进入 SHIFT_WR。
         TILE_MAX_COMMIT: if (req_i.tile_scan_done) begin
           if (req_i.tile_scan_error) begin
             rsp_comb.status_q = NPU_STATUS_NUMERIC_EXCEPTION;
@@ -373,11 +403,10 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
           end else begin
             rsp_comb.tile_max_q = req_i.tile_scan_maximum;
             rsp_comb.column_q = 0;
-            rsp_comb.mem_write_q = 1;
-            rsp_comb.wide_req_q = 0;
-            rsp_comb.wide_rsp_q = 0;
-            rsp_comb.wide_error_q = 1'b0;
-            rsp_comb.state_q = WIDE_LO;
+            rsp_comb.accum_meta_req_q = 0;
+            rsp_comb.accum_meta_rsp_q = 0;
+            rsp_comb.accum_meta_error_q = 1'b0;
+            rsp_comb.state_q = SHIFT_WR;
           end
         end
         WIDE_LO: begin
@@ -399,11 +428,19 @@ module npu_matrix_group_requant_accum_step #(parameter bit DIRECT_RESULT_BYPASS 
                 end else rsp_comb.state_q = DONE;
               end
             end else if (req_i.wide_rsp_q+1'b1 >= req_i.wide_beat_count) begin
-              rsp_comb.column_q = 0;
-              rsp_comb.accum_meta_req_q = 0;
-              rsp_comb.accum_meta_rsp_q = 0;
-              rsp_comb.accum_meta_error_q = 1'b0;
-              rsp_comb.state_q = SHIFT_WR;
+              if (req_i.tile_scan_done) begin
+                if (req_i.tile_scan_error) begin
+                  rsp_comb.status_q = NPU_STATUS_NUMERIC_EXCEPTION;
+                  rsp_comb.state_q = DONE;
+                end else begin
+                  rsp_comb.tile_max_q = req_i.tile_scan_maximum;
+                  rsp_comb.column_q = 0;
+                  rsp_comb.accum_meta_req_q = 0;
+                  rsp_comb.accum_meta_rsp_q = 0;
+                  rsp_comb.accum_meta_error_q = 1'b0;
+                  rsp_comb.state_q = SHIFT_WR;
+                end
+              end else rsp_comb.state_q = TILE_MAX_COMMIT;
             end
           end
         end

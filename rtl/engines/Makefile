@@ -198,7 +198,7 @@ COMPLEX_SRCS := \
 	complex/memory/npu_complex_l1_fabric.sv \
 	complex/npu_complex_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-group-requant-scale matrix-group-requant-scale-align matrix-group-requant-exec matrix-group-requant-final-stream matrix-group-requant-profile matrix-group-requant-group-pipeline matrix-group-requant-accum-pipeline matrix-group-requant-scale-stream matrix-group-requant-long-group matrix-group-requant-supply-profile matrix-pe-seed-accum matrix-group-requant-desc \
+.PHONY: all test lint dma dma-engine dma-stream dma-stream-prefetch matrix matrix-direct-array matrix-requant matrix-group-requant-scale matrix-group-requant-scale-align matrix-group-requant-exec matrix-group-requant-final-stream matrix-group-requant-profile matrix-group-requant-group-pipeline matrix-group-requant-bubble-bench matrix-group-requant-accum-pipeline matrix-group-requant-scale-stream matrix-group-requant-long-group matrix-group-requant-supply-profile matrix-pe-seed-accum matrix-group-requant-desc \
 	matrix-cache-credit matrix-array-context matrix-direct-array-verilator \
 	outer-pe-packed outer-pe-w4a8-compact matrix-w4a8-lane-width matrix-width-contract matrix-quant-output-width matrix-segmented-adder vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
@@ -603,6 +603,18 @@ matrix-group-requant-profile:
   matrix/group_requant/control/npu_matrix_group_requant_controller.sv \
 		tb/tb_npu_matrix_group_requant_profile_stream.sv
 	$(OBJ_ROOT)/matrix-group-requant-profile/Vtb_npu_matrix_group_requant_profile_stream
+
+matrix-group-requant-bubble-bench:
+	mkdir -p $(OBJ_ROOT)/matrix-group-requant-bubble-bench
+	$(VERILATOR) $(VFLAGS) -j 1 --top-module tb_npu_matrix_group_requant_bubble_bench \
+		--Mdir $(OBJ_ROOT)/matrix-group-requant-bubble-bench \
+		../npu_rtl_pkg.sv $(PKG) \
+		$(MATRIX_SRCS) \
+		tb/npu_pipelined_memory_model.sv \
+		tb/npu_matrix_group_requant_final_pipeline_monitor.sv \
+		tb/tb_npu_matrix_group_requant_bubble_bench.sv
+	$(OBJ_ROOT)/matrix-group-requant-bubble-bench/Vtb_npu_matrix_group_requant_bubble_bench
+	$(OBJ_ROOT)/matrix-group-requant-bubble-bench/Vtb_npu_matrix_group_requant_bubble_bench +l1_stalls
 
 matrix-group-requant-group-pipeline:
 	mkdir -p $(OBJ_ROOT)/matrix-group-requant-group-pipeline
