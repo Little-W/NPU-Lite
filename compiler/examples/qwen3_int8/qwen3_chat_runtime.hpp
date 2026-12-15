@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace qwen3 {
@@ -84,6 +85,39 @@ inline bool generation_token_is_terminal(std::uint32_t token,
           (token == think_start || token == think_end));
 }
 
+inline void apply_repetition_penalty(
+    std::vector<float> &logits,
+    const std::vector<std::uint32_t> &recent_tokens,
+    double repetition_penalty,
+    std::size_t repetition_penalty_window = 64,
+    const std::function<bool(std::uint32_t)> &is_special_token = {}) {
+  if (repetition_penalty == 1.0 || recent_tokens.empty()) {
+    return;
+  }
+  const std::size_t start =
+      (repetition_penalty_window > 0U &&
+       recent_tokens.size() > repetition_penalty_window)
+          ? (recent_tokens.size() - repetition_penalty_window)
+          : 0U;
+  std::unordered_set<std::uint32_t> seen;
+  seen.reserve(recent_tokens.size() - start);
+  const float penalty = static_cast<float>(repetition_penalty);
+  for (std::size_t index = start; index < recent_tokens.size(); ++index) {
+    const std::uint32_t token = recent_tokens[index];
+    if (token >= logits.size()) {
+      continue;
+    }
+    if (is_special_token && is_special_token(token)) {
+      continue;
+    }
+    if (!seen.insert(token).second) {
+      continue;
+    }
+    float &value = logits[token];
+    value = value < 0.0F ? value * penalty : value / penalty;
+  }
+}
+
 } // namespace detail
 
 struct RuntimeOptions {
@@ -97,6 +131,7 @@ struct RuntimeOptions {
   double top_p = 1.0;
   std::size_t top_k = 0;
   double repetition_penalty = 1.0;
+  std::size_t repetition_penalty_window = 64;
   std::uint64_t seed = 42;
   bool do_sample = false;
   bool enable_thinking = false;

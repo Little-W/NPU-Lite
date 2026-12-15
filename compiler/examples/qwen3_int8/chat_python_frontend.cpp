@@ -36,6 +36,7 @@ struct Options {
   std::string top_p = "1.0";
   std::string top_k = "0";
   std::string repetition_penalty = "1.0";
+  std::string repetition_penalty_window = "64";
   std::string seed = "42";
   std::string system_prompt;
   bool local_files_only = false;
@@ -228,6 +229,8 @@ Options parse_options(int argc, char **argv) {
       options.top_p = require_value(argc, argv, &index);
     } else if (argument == "--repetition-penalty") {
       options.repetition_penalty = require_value(argc, argv, &index);
+    } else if (argument == "--repetition-penalty-window") {
+      options.repetition_penalty_window = require_value(argc, argv, &index);
     } else if (argument == "--seed") {
       options.seed = require_value(argc, argv, &index);
     } else if (argument == "--system-prompt") {
@@ -282,6 +285,8 @@ std::vector<std::string> worker_arguments(const Options &options) {
       options.top_p,
       "--repetition-penalty",
       options.repetition_penalty,
+      "--repetition-penalty-window",
+      options.repetition_penalty_window,
       "--seed",
       options.seed,
   };

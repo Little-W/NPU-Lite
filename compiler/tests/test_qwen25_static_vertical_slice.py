@@ -453,7 +453,7 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
         self.assertEqual(len(full_tile_transposes), 8 * 2)
         self.assertTrue(all(
             operation["fields"]["common"]["dst"]
-            == "full_attention_k_panel_l1"
+            in {"full_attention_k_panel_l1", "full_attention_k_panel_alt_l1"}
             for operation in full_tile_transposes
         ))
         strided_transposes = [

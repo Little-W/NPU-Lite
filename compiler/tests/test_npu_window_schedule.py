@@ -300,5 +300,34 @@ class WindowScheduleTests(unittest.TestCase):
         self.assertIn('dma_matrix_overlap_cycles', opt)
         self.assertEqual(len(order), len(tasks))
 
+
+    def test_window_aware_scheduler_feeds_idle_engines_within_bounded_window(self):
+        # A 6-task DMA+Matrix chain followed by independent Complex work:
+        # window_aware/window_mc must keep both Matrix and Complex fed inside window=4.
+        tasks = [
+            ScheduleTask('d0', 'dma', 20),
+            ScheduleTask('m0', 'matrix', 50, dependencies=('d0',)),
+            ScheduleTask('m1', 'matrix', 50, dependencies=('m0',)),
+            ScheduleTask('m2', 'matrix', 50, dependencies=('m1',)),
+            ScheduleTask('m3', 'matrix', 50, dependencies=('m2',)),
+            ScheduleTask('c0', 'complex', 50),
+            ScheduleTask('c1', 'complex', 50, dependencies=('c0',)),
+            ScheduleTask('c2', 'complex', 50, dependencies=('c1',)),
+            ScheduleTask('c3', 'complex', 50, dependencies=('c2',)),
+        ]
+        order, search = optimize_window(tasks, window=4, issue_cycles=1)
+        priorities = {item['priority'] for item in search['trials']}
+        self.assertIn('window_aware', priorities)
+        self.assertIn('window_mc', priorities)
+        self.assertLess(
+            search['optimized']['estimated_cycles'],
+            search['baseline']['estimated_cycles'],
+        )
+        self.assertGreater(
+            search['optimized']['matrix_complex_overlap_cycles'],
+            search['baseline']['matrix_complex_overlap_cycles'],
+        )
+        self.assertEqual(len(order), len(tasks))
+
 if __name__ == '__main__':
     unittest.main()

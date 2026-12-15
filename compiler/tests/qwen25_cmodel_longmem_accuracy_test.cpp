@@ -1,6 +1,7 @@
 #define _Static_assert static_assert
 #include "npu_cmodel.h"
 #include "qwen_hardware_float_ops.hpp"
+#include "qwen3_chat_runtime.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1023,6 +1024,33 @@ void verify_repetition_penalty_ablation() {
   if (!(p_gen[kFactVals[0]] > p_gen[kTokRefusal])) {
     throw std::runtime_error("expected generated-only rep_pen=1.1 to preserve Turn-1 entity top-1");
   }
+
+  // Exercise production qwen3::detail::apply_repetition_penalty directly:
+  // (a) special tokens (<|im_start|>, <|im_end|>) are never penalized even if present,
+  // (b) older generated tokens outside repetition_penalty_window are not penalized,
+  // (c) recent generated loop token inside the window IS penalized below alternative.
+  std::vector<float> prod_logits = base_logits;
+  prod_logits[70U] = 9.9F;   // old token outside window=3
+  prod_logits[72U] = 9.9F;   // recent loop token inside window=3
+  prod_logits[74U] = 9.4F;   // healthy next token (unseen)
+  const std::vector<std::uint32_t> generated_seq = {70U, 71U, kTokImEnd, 72U, 73U};
+  const auto is_special = [](std::uint32_t tok) {
+    return tok == kTokImEnd || tok == kTokImStart;
+  };
+  qwen3::detail::apply_repetition_penalty(prod_logits, generated_seq, 1.1, 3U, is_special);
+  if (prod_logits[kFactVals[0]] != base_logits[kFactVals[0]]) {
+    throw std::runtime_error("production apply_repetition_penalty must not penalize Turn-1 entity");
+  }
+  if (prod_logits[kTokImEnd] != base_logits[kTokImEnd]) {
+    throw std::runtime_error("production apply_repetition_penalty must not penalize <|im_end|>");
+  }
+  if (prod_logits[70U] != 9.9F) {
+    throw std::runtime_error("production apply_repetition_penalty must not penalize tokens outside window");
+  }
+  if (!(prod_logits[72U] < prod_logits[74U])) {
+    throw std::runtime_error("production apply_repetition_penalty must suppress recent loop token");
+  }
+
   std::cout << std::fixed << std::setprecision(4)
             << "[PASS] Sampling rep_pen=1.1 Ablation (T=0.7): "
             << "rep_pen=1.0 P(entity)=" << p_none[kFactVals[0]]

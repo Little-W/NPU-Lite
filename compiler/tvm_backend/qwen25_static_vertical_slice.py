@@ -1046,11 +1046,12 @@ def _append_reusable_attention(
                 }},
             )
         )
+        value_pack_ops: list[dict[str, Any]] = []
         for kv_head in range(QWEN25_KV_HEADS):
             # PACK's segment counter is six bits in the current DMA ABI;
             # split the 128-row value panel into two 64-row bursts.
             for value_half in range(0, chunk_tokens, 64):
-                body.append(
+                value_pack_ops.append(
                     command(
                         f"{prefix}.kv{kv_head}.values{value_half}", "dma", "PACK",
                         {"common": {
@@ -1072,13 +1073,41 @@ def _append_reusable_attention(
                     )
                 )
         if batched_qk is not None:
+            body.extend(value_pack_ops)
             body.extend(batched_qk)
         else:
-            for tile in range(0, chunk_tokens, 16):
+            # Keep the first value PACK ordered as the loop-iteration entry
+            # fence (draining any prior iteration's prefetch_next & PV).
+            # Interleave the remaining value PACKs (ordered=False) and ping-pong
+            # K-panel / Matrix-C slots with explicit <=2-wait event edges so
+            # DMA (transpose + value PACK), Matrix (DIRECT_GEMM), and Complex
+            # (score REQUANTIZE) overlap across tiles and heads.
+            body.append(value_pack_ops[0])
+            deferred_values = value_pack_ops[1:]
+            for vop in deferred_values:
+                vop.pop("flags", None)
+            k_panel_names = ("full_attention_k_panel_l1", "full_attention_k_panel_alt_l1")
+            c_slot_names = ("full_attention_matrix_c_l1", "full_attention_matrix_c_alt_l1")
+            last_k_reader: list[str | None] = [None, None]
+            last_c_reader: list[str | None] = [None, None]
+            kv_step = 0
+            c_step = 0
+            tiles = list(range(0, chunk_tokens, 16))
+            use_event_pipeline = fuse_strided_kv_transpose and all(
+                min(16, chunk_tokens - t) == 16 for t in tiles
+            )
+            if not use_event_pipeline:
+                for vop in deferred_values:
+                    vop["flags"] = {"ordered": True}
+                    body.append(vop)
+            for tile_idx, tile in enumerate(tiles):
                 tile_count = min(16, chunk_tokens - tile)
                 for kv_head in range(QWEN25_KV_HEADS):
                     panel_is_dense = tile_count == 16
                     fuse_dense_tile = panel_is_dense and fuse_strided_kv_transpose
+                    k_bank = kv_step % 2
+                    k_panel_name = k_panel_names[k_bank] if use_event_pipeline else "full_attention_k_panel_l1"
+                    transpose_name = f"{prefix}.qk.t{tile}.kv{kv_head}.transpose"
                     if not fuse_dense_tile:
                         body.append(
                             command(
@@ -1096,28 +1125,30 @@ def _append_reusable_attention(
                                 }},
                             )
                         )
-                    body.append(
-                        command(
-                            f"{prefix}.qk.t{tile}.kv{kv_head}.transpose",
-                            "dma", "TRANSPOSE_2D", {"common": {
-                                "src0": ({"addr": ATTENTION_KV_HISTORY_L1
-                                          + tile * 2 * KV_RECORD_BYTES
-                                          + kv_head * QWEN25_HEAD_DIM * 2,
-                                          "space": "l1", "dtype": "int16"}
-                                         if fuse_dense_tile else
-                                         "full_attention_online_kv_stage_l1"),
-                                # A full 16-token tile already transposes to the
-                                # Direct B-panel's 32-byte row stride.  Write it
-                                # there directly and omit the redundant SPLIT.
-                                "dst": ("full_attention_k_panel_l1" if panel_is_dense
-                                        else "full_attention_online_kv_transpose_l1"),
-                            }, "dma": {
-                                "shape": [tile_count, QWEN25_HEAD_DIM],
-                                **({"src_stride_bytes": 2 * KV_RECORD_BYTES}
-                                   if fuse_dense_tile else {}),
-                            }},
-                        )
+                    transpose_op = command(
+                        transpose_name,
+                        "dma", "TRANSPOSE_2D", {"common": {
+                            "src0": ({"addr": ATTENTION_KV_HISTORY_L1
+                                      + tile * 2 * KV_RECORD_BYTES
+                                      + kv_head * QWEN25_HEAD_DIM * 2,
+                                      "space": "l1", "dtype": "int16"}
+                                     if fuse_dense_tile else
+                                     "full_attention_online_kv_stage_l1"),
+                            # A full 16-token tile already transposes to the
+                            # Direct B-panel's 32-byte row stride.  Write it
+                            # there directly and omit the redundant SPLIT.
+                            "dst": (k_panel_name if panel_is_dense
+                                    else "full_attention_online_kv_transpose_l1"),
+                        }, "dma": {
+                            "shape": [tile_count, QWEN25_HEAD_DIM],
+                            **({"src_stride_bytes": 2 * KV_RECORD_BYTES}
+                               if fuse_dense_tile else {}),
+                        }},
+                        ordered=not use_event_pipeline,
                     )
+                    if use_event_pipeline and last_k_reader[k_bank] is not None:
+                        transpose_op["depends_on"] = [last_k_reader[k_bank]]
+                    body.append(transpose_op)
                     if not panel_is_dense:
                         body.append(
                             command(
@@ -1134,38 +1165,71 @@ def _append_reusable_attention(
                         )
                     for subhead in range(QWEN25_QUERY_HEADS // QWEN25_KV_HEADS):
                         qhead = kv_head * (QWEN25_QUERY_HEADS // QWEN25_KV_HEADS) + subhead
-                        body.extend(
-                            [
-                                command(
-                                    f"{prefix}.qk.t{tile}.q{qhead}.gemm",
-                                    "matrix", "DIRECT_GEMM", {"common": {
-                                        "src0": f"full_attention_q_panel_head{qhead}_l1",
-                                        "src1": "full_attention_k_panel_l1",
-                                        "dst": "full_attention_matrix_c_l1",
-                                    }, "matrix": {
-                                        "m": 1, "n": tile_count,
-                                        "k": QWEN25_HEAD_DIM,
-                                        "requant_shift": 0,
-                                        "accumulate_c": False,
-                                        "compact_a": True, "compact_c": True,
-                                        "final_output": True,
-                                        "overflow_mode": "saturate",
-                                    }},
-                                ),
-                                command(
-                                    f"{prefix}.qk.t{tile}.q{qhead}.score_requant",
-                                    "complex", "REQUANTIZE", {"common": {
-                                        "src0": "full_attention_matrix_c_l1",
-                                        "dst": {"addr": ONLINE_SCORES_L1
-                                                + qhead * ONLINE_SCORE_ROW_BYTES
-                                                + tile * 2,
-                                                "space": "l1", "dtype": "int16",
-                                                "row_stride_bytes": ONLINE_SCORE_ROW_BYTES},
-                                        "quant_params": "full_attention_score_requant_l1",
-                                    }, "complex": {"rows": 1, "length": tile_count}},
-                                ),
-                            ]
+                        c_bank = c_step % 2
+                        c_slot_name = c_slot_names[c_bank] if use_event_pipeline else "full_attention_matrix_c_l1"
+                        gemm_name = f"{prefix}.qk.t{tile}.q{qhead}.gemm"
+                        requant_name = f"{prefix}.qk.t{tile}.q{qhead}.score_requant"
+                        gemm_op = command(
+                            gemm_name,
+                            "matrix", "DIRECT_GEMM", {"common": {
+                                "src0": f"full_attention_q_panel_head{qhead}_l1",
+                                "src1": k_panel_name,
+                                "dst": c_slot_name,
+                            }, "matrix": {
+                                "m": 1, "n": tile_count,
+                                "k": QWEN25_HEAD_DIM,
+                                "requant_shift": 0,
+                                "accumulate_c": False,
+                                "compact_a": True, "compact_c": True,
+                                "final_output": True,
+                                "overflow_mode": "saturate",
+                            }},
+                            ordered=not use_event_pipeline,
                         )
+                        if use_event_pipeline:
+                            gemm_deps = [transpose_name]
+                            if last_c_reader[c_bank] is not None:
+                                gemm_deps.append(last_c_reader[c_bank])
+                            gemm_op["depends_on"] = gemm_deps
+                        requant_op = command(
+                            requant_name,
+                            "complex", "REQUANTIZE", {"common": {
+                                "src0": c_slot_name,
+                                "dst": {"addr": ONLINE_SCORES_L1
+                                        + qhead * ONLINE_SCORE_ROW_BYTES
+                                        + tile * 2,
+                                        "space": "l1", "dtype": "int16",
+                                        "row_stride_bytes": ONLINE_SCORE_ROW_BYTES},
+                                "quant_params": "full_attention_score_requant_l1",
+                            }, "complex": {"rows": 1, "length": tile_count}},
+                            ordered=not use_event_pipeline,
+                        )
+                        if use_event_pipeline:
+                            requant_op["depends_on"] = [gemm_name]
+                        body.append(gemm_op)
+                        body.append(requant_op)
+                        last_k_reader[k_bank] = gemm_name
+                        last_c_reader[c_bank] = requant_name
+                        c_step += 1
+                    if use_event_pipeline and kv_step < len(deferred_values):
+                        body.append(deferred_values[kv_step])
+                    kv_step += 1
+            if use_event_pipeline:
+                # Emit any remaining deferred value PACKs before the QK exit fence.
+                while kv_step < len(deferred_values):
+                    body.append(deferred_values[kv_step])
+                    kv_step += 1
+                # Final ordered fence on the last score_requant drains all QK
+                # and value PACK operations before kv_history.prefetch_guard.
+                last_req_idx = next(
+                    i for i in range(len(body) - 1, -1, -1)
+                    if body[i]["opcode"] == "REQUANTIZE"
+                )
+                if last_req_idx != len(body) - 1:
+                    last_req = body.pop(last_req_idx)
+                    body.append(last_req)
+                body[-1]["flags"] = {"ordered": True}
+                body[-1].pop("depends_on", None)
         # All QK commands above are ordered, so reaching this point means the
         # final score row is complete and ATTENTION_KV_HISTORY_L1 is no longer
         # being read. Fetch the next ring chunk while Complex performs the
@@ -1647,8 +1711,20 @@ def build_document(
                         "dtype": "int16",
                         "region_bytes": QWEN25_HEAD_DIM * 32,
                     },
+                    "full_attention_k_panel_alt_l1": {
+                        "addr": ATTENTION_PROBABILITY_PANEL_L1,
+                        "space": "l1",
+                        "dtype": "int16",
+                        "region_bytes": QWEN25_HEAD_DIM * 32,
+                    },
                     "full_attention_matrix_c_l1": {
                         "addr": ATTENTION_MATRIX_C_L1,
+                        "space": "l1",
+                        "dtype": "int32",
+                        "region_bytes": 64,
+                    },
+                    "full_attention_matrix_c_alt_l1": {
+                        "addr": ATTENTION_MATRIX_C_L1 + 64,
                         "space": "l1",
                         "dtype": "int32",
                         "region_bytes": 64,

@@ -202,25 +202,18 @@ public:
 
   void reset(std::uint64_t seed) { random_.seed(seed); }
 
-  std::uint32_t select(const std::vector<float> &input,
-                       const std::vector<std::uint32_t> &history,
-                       const RuntimeOptions &options) {
+  std::uint32_t select(
+      const std::vector<float> &input,
+      const std::vector<std::uint32_t> &history,
+      const RuntimeOptions &options,
+      const std::function<bool(std::uint32_t)> &is_special_token = {}) {
     if (input.empty()) {
       fail("sampling input must not be empty");
     }
     std::vector<float> logits = input;
-    if (options.repetition_penalty != 1.0) {
-      std::unordered_set<std::uint32_t> seen;
-      seen.reserve(history.size());
-      const float penalty = static_cast<float>(options.repetition_penalty);
-      for (const std::uint32_t token : history) {
-        if (token >= logits.size() || !seen.insert(token).second) {
-          continue;
-        }
-        float &value = logits[token];
-        value = value < 0.0F ? value * penalty : value / penalty;
-      }
-    }
+    detail::apply_repetition_penalty(
+        logits, history, options.repetition_penalty,
+        options.repetition_penalty_window, is_special_token);
     const float inverse_temperature =
         1.0F / static_cast<float>(options.temperature);
     for (float &value : logits) {
@@ -5680,12 +5673,26 @@ public:
           ? package_.token_id("<think>") : 0U;
       const std::uint32_t think_end = package_.config().has_thinking_tokens
           ? package_.token_id("</think>") : 0U;
+      const auto is_special_token = [this, think_start, think_end](std::uint32_t tok) -> bool {
+        if (tok < package_.vocab().size() && package_.vocab()[tok].special) {
+          return true;
+        }
+        const auto &cfg = package_.config();
+        if (tok == cfg.im_start || tok == cfg.im_end ||
+            tok == cfg.stop_ids[0] || tok == cfg.stop_ids[1]) {
+          return true;
+        }
+        if (cfg.has_thinking_tokens && (tok == think_start || tok == think_end)) {
+          return true;
+        }
+        return false;
+      };
       for (std::size_t index = 0; index < generation_limit; ++index) {
         trace_logit_topk(logits, index, cached_tokens_.size());
         const std::uint32_t token = !teacher_force_ids.empty()
             ? teacher_force_ids[index]
             : options_.do_sample
-                  ? sampler_.select(logits, cached_tokens_, options_)
+                  ? sampler_.select(logits, generated, options_, is_special_token)
                   : linear_.argmax(logits);
         if (token >= logits.size()) {
           fail("teacher-forced token ID exceeds vocabulary");

@@ -107,6 +107,9 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
     } else if (argument == "--repetition-penalty") {
       options.repetition_penalty =
           parse_double(require_value(argc, argv, &index), argument);
+    } else if (argument == "--repetition-penalty-window") {
+      options.repetition_penalty_window =
+          parse_size(require_value(argc, argv, &index), argument);
     } else if (argument == "--seed") {
       options.seed = parse_size(require_value(argc, argv, &index), argument);
     } else if (argument == "--system-prompt") {

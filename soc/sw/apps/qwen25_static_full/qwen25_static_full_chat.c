@@ -4,6 +4,7 @@
 #include "npu_token_bytes.h"
 #include "npu_token_uart.h"
 #include "npu_soc_platform.h"
+#include "qwen25_rep_guard.h"
 #include "qwen25_static_full_runtime.h"
 #ifndef QWEN25_SOC_INTERACTIVE
 #include "qwen25_three_turn_oracle.h"
@@ -920,7 +921,17 @@ int main(void)
     const void *package = (const void *)(uintptr_t)QWEN25_PACKAGE_BASE;
     qwen25_full_platform_t platform;
     qwen25_full_session_t session;
+    qwen25_rep_guard_t rep_guard;
     uint32_t result;
+
+#ifndef QWEN25_CHAT_REP_GUARD_WINDOW
+#define QWEN25_CHAT_REP_GUARD_WINDOW UINT32_C(0)
+#endif
+#ifndef QWEN25_CHAT_REP_GUARD_MAX_REPEAT
+#define QWEN25_CHAT_REP_GUARD_MAX_REPEAT QWEN25_REP_GUARD_DEFAULT_MAX_REPEAT
+#endif
+    qwen25_rep_guard_init(&rep_guard, QWEN25_CHAT_REP_GUARD_WINDOW,
+                          QWEN25_CHAT_REP_GUARD_MAX_REPEAT);
 
     (void)uart_init((UART_TypeDef *)(uintptr_t)UART0_BASE, 12500000u);
     npu_soc_platform_init(&device.soc, &device.driver, QWEN25_POLL_LIMIT);
@@ -948,7 +959,23 @@ int main(void)
         if (command == (uint8_t)'C') {
             result = interactive_session_init(&session, package, &platform);
             if (result != QWEN25_FULL_OK) fail(3u, result);
+            qwen25_rep_guard_reset_turn(&rep_guard);
             puts_uart("SOC_QWEN25_CHAT_CLEARED\n");
+            continue;
+        }
+        if (command == (uint8_t)'R') {
+            uint32_t window = 0u;
+            uint32_t max_repeat = 0u;
+            if (uart_read_u32(&window) != 0u ||
+                uart_read_u32(&max_repeat) != 0u) {
+                fail(19u, QWEN25_FULL_EINVAL);
+            }
+            qwen25_rep_guard_init(&rep_guard, window, max_repeat);
+            puts_uart("SOC_QWEN25_CHAT_REP_GUARD_SET window=");
+            put_u64(rep_guard.window);
+            puts_uart(" max_repeat=");
+            put_u64(rep_guard.max_repeat);
+            puts_uart("\n");
             continue;
         }
         if (command == (uint8_t)'T') {
@@ -979,6 +1006,7 @@ int main(void)
             }
             result = qwen25_full_begin_turn(&session);
             if (result != QWEN25_FULL_OK) fail(11u, result);
+            qwen25_rep_guard_reset_turn(&rep_guard);
             turn_started = cycle_counter();
             puts_uart("SOC_QWEN25_CHAT_TURN_BEGIN turn=");
             put_u64(session.turn_index);
@@ -1047,9 +1075,13 @@ int main(void)
                 }
             }
 
+            if (generated > 0u && output != QWEN25_CHAT_EOS_TOKEN) {
+                (void)qwen25_rep_guard_observe(&rep_guard, output);
+            }
             while (generated < maximum_new_tokens &&
                    output != QWEN25_CHAT_EOS_TOKEN) {
                 uint64_t program_started = session.turn_cycles;
+                uint32_t rep_period;
                 result = qwen25_full_run_token(
                     &session, output, 1u, &output);
                 if (result != QWEN25_FULL_OK) fail(14u, result);
@@ -1057,6 +1089,17 @@ int main(void)
                            session.absolute_position,
                            session.turn_cycles - program_started);
                 generated++;
+                rep_period = qwen25_rep_guard_observe(&rep_guard, output);
+                if (rep_period != 0u) {
+                    puts_uart("SOC_QWEN25_CHAT_REP_GUARD_STOP turn=");
+                    put_u64(session.turn_index);
+                    puts_uart(" generated=");
+                    put_u64(generated);
+                    puts_uart(" period=");
+                    put_u64(rep_period);
+                    puts_uart("\n");
+                    break;
+                }
             }
             flush_pending_uart(&device, 0u);
             if (device.token_text_error != 0u) fail(16u, QWEN25_FULL_ETOKEN);

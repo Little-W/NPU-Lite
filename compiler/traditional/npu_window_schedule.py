@@ -5,6 +5,7 @@ not just arithmetic. Memory conflicts and stateful/ordered barriers stay intact.
 """
 from __future__ import annotations
 
+from collections import Counter, deque
 from dataclasses import dataclass
 from bisect import bisect_right
 import heapq
@@ -212,7 +213,7 @@ def simulate_window(tasks: Sequence[ScheduleTask], *, window: int = 8,
                 dispatch_cycles=dispatch_cycles)
 
 
-def reorder_independent(tasks: Sequence[ScheduleTask], *, priority='critical', _graph=None) -> list[int]:
+def reorder_independent(tasks: Sequence[ScheduleTask], *, priority='critical', window: int = 8, issue_cycles: int = 4, _graph=None) -> list[int]:
     """List scheduling with a proof graph; move only independent cross-engine tasks."""
     deps = dependency_graph(tasks) if _graph is None else _graph
     successors = [[] for _ in tasks]
@@ -223,10 +224,25 @@ def reorder_independent(tasks: Sequence[ScheduleTask], *, priority='critical', _
     critical = [t.cycles for t in tasks]
     for i in reversed(range(len(tasks))):
         critical[i] += max((critical[j] for j in successors[i]), default=0)
+    unlocks_compute = [
+        any(tasks[j].engine in ('matrix', 'complex') for j in successors[i])
+        for i in range(len(tasks))
+    ]
     ready = {i for i, count in enumerate(counts) if count == 0}
     order, ends, free = [], {}, {}
     last_engine = None
+    win_fifo: deque[tuple[int, str]] = deque()
+    inflight: Counter[str] = Counter()
+    issue_tick = 0
     while ready:
+        if priority in ('window_aware', 'window_mc'):
+            if len(win_fifo) >= window:
+                head_end, _ = win_fifo[0]
+                if head_end > issue_tick:
+                    issue_tick = head_end
+            while win_fifo and win_fifo[0][0] <= issue_tick:
+                _, done_engine = win_fifo.popleft()
+                inflight[done_engine] -= 1
         if priority == 'overlap':
             # Prefer exposing a ready task on a different engine before issuing
             # a long same-engine burst that can starve the 8-entry RTL window.
@@ -253,6 +269,29 @@ def reorder_independent(tasks: Sequence[ScheduleTask], *, priority='critical', _
                     eng_pref = 0 if engine in ('matrix', 'complex') else 1
                 within_horizon = 0 if start <= horizon else 1
                 return within_horizon, eng_pref, start, -critical[i], i
+        elif priority == 'window_aware':
+            # Model the bounded FIFO admission window: prefer earliest-start tasks
+            # on engines with no queued work in the active window so long same-engine
+            # bursts do not starve idle cross-engine units.
+            def rank(i):
+                engine = tasks[i].engine
+                dep_ready = max((ends[j] for j in deps[i]), default=0)
+                start = max(free.get(engine, 0), dep_ready, issue_tick + 1)
+                idle_eng = 0 if inflight[engine] == 0 else 1
+                return start, idle_eng, -critical[i], i
+        elif priority == 'window_mc':
+            # Prioritize feeding idle engines inside the bounded window, giving
+            # compute-unlocking DMA prefetches and Matrix/Complex tasks priority.
+            def rank(i):
+                engine = tasks[i].engine
+                dep_ready = max((ends[j] for j in deps[i]), default=0)
+                start = max(free.get(engine, 0), dep_ready, issue_tick + 1)
+                idle_eng = 0 if inflight[engine] == 0 else 1
+                eng_prio = (
+                    0 if (engine == 'dma' and unlocks_compute[i])
+                    else (1 if engine in ('matrix', 'complex') else 2)
+                )
+                return idle_eng, start, eng_prio, -critical[i], i
         else:
             def rank(i):
                 start = max(free.get(tasks[i].engine, 0),
@@ -262,11 +301,17 @@ def reorder_independent(tasks: Sequence[ScheduleTask], *, priority='critical', _
                 return start, prefer, i
         i = min(ready, key=rank)
         ready.remove(i)
-        start = max(free.get(tasks[i].engine, 0),
-                    max((ends[j] for j in deps[i]), default=0))
+        dep_ready = max((ends[j] for j in deps[i]), default=0)
+        start = max(free.get(tasks[i].engine, 0), dep_ready)
+        if priority in ('window_aware', 'window_mc'):
+            start = max(start, issue_tick + 1)
         ends[i] = start + tasks[i].cycles
         free[tasks[i].engine] = ends[i]
         last_engine = tasks[i].engine
+        if priority in ('window_aware', 'window_mc'):
+            win_fifo.append((ends[i], tasks[i].engine))
+            inflight[tasks[i].engine] += 1
+            issue_tick += issue_cycles
         order.append(i)
         for j in successors[i]:
             counts[j] -= 1
@@ -288,8 +333,10 @@ def optimize_window(tasks: Sequence[ScheduleTask], *, _graph=None, **kwargs) -> 
     best_order = list(range(len(tasks)))
     best = baseline
     trials = []
-    for priority in ('critical', 'matrix', 'complex', 'dma', 'overlap', 'interleave_mc'):
-        order = reorder_independent(tasks, priority=priority, _graph=graph)
+    win = int(kwargs.get('window', 8))
+    iss = int(kwargs.get('issue_cycles', 4))
+    for priority in ('critical', 'matrix', 'complex', 'dma', 'overlap', 'interleave_mc', 'window_aware', 'window_mc'):
+        order = reorder_independent(tasks, priority=priority, window=win, issue_cycles=iss, _graph=graph)
         positions = {old: new for new, old in enumerate(order)}
         remapped = [{positions[parent] for parent in graph[i]} for i in order]
         result = simulate_window([tasks[i] for i in order], _graph=remapped, **kwargs)

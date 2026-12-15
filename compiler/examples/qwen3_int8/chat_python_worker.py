@@ -194,6 +194,7 @@ class CudaConversationEngine:
         top_k: int = 0,
         top_p: float = 1.0,
         repetition_penalty: float = 1.0,
+        repetition_penalty_window: int = 64,
         seed: int = 42,
     ) -> None:
         self.tokenizer = tokenizer
@@ -218,6 +219,27 @@ class CudaConversationEngine:
         self.top_k = top_k
         self.top_p = top_p
         self.repetition_penalty = repetition_penalty
+        self.repetition_penalty_window = repetition_penalty_window
+        self.special_tokens: set[int] = set(self.stop_tokens)
+        for attr in ("all_special_ids",):
+            raw_ids = getattr(tokenizer, attr, None)
+            if isinstance(raw_ids, (list, tuple, set, frozenset)):
+                for item in raw_ids:
+                    if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+                        self.special_tokens.add(int(item))
+        for attr in ("bos_token_id", "pad_token_id", "unk_token_id"):
+            val = getattr(tokenizer, attr, None)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                self.special_tokens.add(int(val))
+        convert_fn = getattr(tokenizer, "convert_tokens_to_ids", None)
+        if callable(convert_fn):
+            for tok_str in ("<|im_start|>", "<|im_end|>", "<|endoftext|>", "<think>", "</think>"):
+                try:
+                    tid = convert_fn(tok_str)
+                except Exception:  # noqa: BLE001
+                    tid = None
+                if isinstance(tid, int) and not isinstance(tid, bool) and tid >= 0:
+                    self.special_tokens.add(int(tid))
         self.seed = seed
         self.random = random.Random(seed)
         self.teacher_force_ids = requested_teacher_force_ids()
@@ -233,15 +255,24 @@ class CudaConversationEngine:
         if not self.do_sample:
             return int(self.torch.argmax(logits, dim=-1).item())
         adjusted = logits.clone()
-        if self.repetition_penalty != 1.0:
-            unique = sorted(set(int(token) for token in history))
-            indices = self.torch.tensor(unique, dtype=self.torch.long, device=self.device)
-            scores = adjusted[0, indices]
-            adjusted[0, indices] = self.torch.where(
-                scores < 0,
-                scores * self.repetition_penalty,
-                scores / self.repetition_penalty,
-            )
+        if self.repetition_penalty != 1.0 and history:
+            window = self.repetition_penalty_window
+            scoped = history[-window:] if window > 0 else history
+            vocab_size = int(adjusted.shape[-1])
+            unique = sorted({
+                int(token)
+                for token in scoped
+                if 0 <= int(token) < vocab_size
+                and int(token) not in self.special_tokens
+            })
+            if unique:
+                indices = self.torch.tensor(unique, dtype=self.torch.long, device=self.device)
+                scores = adjusted[0, indices]
+                adjusted[0, indices] = self.torch.where(
+                    scores < 0,
+                    scores * self.repetition_penalty,
+                    scores / self.repetition_penalty,
+                )
         adjusted = adjusted / self.temperature
         candidate_count = int(adjusted.shape[-1])
         if self.top_k > 0:
@@ -331,7 +362,7 @@ class CudaConversationEngine:
                     token_id = (
                         self.teacher_force_ids[token_index]
                         if self.teacher_force_ids
-                        else self._select_token(logits, prompt_ids + generated)
+                        else self._select_token(logits, generated)
                     )
                     if token_id >= int(logits.shape[-1]):
                         raise QwenInt8Error(
@@ -414,6 +445,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--top-k", type=int, default=0)
     parser.add_argument("--top-p", type=float, default=1.0)
     parser.add_argument("--repetition-penalty", type=float, default=1.0)
+    parser.add_argument("--repetition-penalty-window", type=int, default=64)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--system-prompt")
     parser.add_argument("--enable-thinking", action="store_true")
@@ -433,6 +465,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if (not math.isfinite(args.repetition_penalty)
             or args.repetition_penalty < 1.0):
         parser.error("--repetition-penalty must be at least 1")
+    if args.repetition_penalty_window < 0:
+        parser.error("--repetition-penalty-window must be non-negative")
     if args.seed < 0:
         parser.error("--seed must be non-negative")
     return args
@@ -554,6 +588,7 @@ def run_worker(args: argparse.Namespace) -> int:
             top_k=args.top_k,
             top_p=args.top_p,
             repetition_penalty=args.repetition_penalty,
+            repetition_penalty_window=args.repetition_penalty_window,
             seed=args.seed,
         )
 
