@@ -102,6 +102,27 @@ class Qwen25Mqr4SocRelocationTests(unittest.TestCase):
                                      GUARD_BASE + GUARD_BYTES)
         self.assertEqual(changed, {1, 2, 3})
 
+    def test_relocates_declared_final_norm_descriptor(self) -> None:
+        document = _document()
+        document["main_graph_mqr4_v2"]["additional_external_descriptors"] = [
+            {"offset": 1024, "bytes": 256}
+        ]
+        commands = b"".join((
+            _command(50, SOURCE_BASE + 1024, command_id=1),
+            _command(48, SOURCE_BASE + 64, command_id=2),
+            _command(48, SOURCE_BASE + 512, command_id=3),
+            _command(48, SOURCE_BASE + 768, command_id=4),
+        ))
+        result = _relocate(
+            commands, document, source_parameter_bytes=1536,
+            target_parameter_bytes=1536,
+        )
+        self.assertEqual(result.relocated_commands, 4)
+        self.assertEqual(
+            struct.unpack_from("<Q", result.commands, 0)[0],
+            TARGET_BASE + 1024,
+        )
+
     def test_non_mqr4_image_is_byte_exact_passthrough(self) -> None:
         commands = _command(0, 123, dtype=1)
         result = _relocate(commands, {})

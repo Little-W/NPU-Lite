@@ -793,6 +793,15 @@ class AwqW4A8LoweringTests(unittest.TestCase):
         )
         self.assertEqual(struct.unpack_from("<f", fixed_state, 16)[0], 0.03125)
         self.assertAlmostEqual(struct.unpack_from("<f", fixed_state, 20)[0], 0.95)
+        static_state = pack_m4ts_v2_initial_state(
+            total_tiles=1, clipping_ratio=1.0, flags=2
+        )
+        self.assertEqual(struct.unpack_from("<IIII", static_state),
+                         (0x5354344D, 2, 2, 1))
+        with self.assertRaisesRegex(QuantizationContractError, "flags"):
+            pack_m4ts_v2_initial_state(
+                total_tiles=1, clipping_ratio=1.0, flags=4
+            )
         with self.assertRaisesRegex(QuantizationContractError, "source_scale"):
             pack_m4ts_v2_initial_state(
                 total_tiles=2, clipping_ratio=1.0, source_scale=0.0

@@ -289,6 +289,7 @@ typedef enum {
 #define NPU_DRV_MQR4_PHASE_FULL 0u
 #define NPU_DRV_MQR4_DESC_VERSION_TILED 2u
 #define NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE 3u
+#define NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH 4u
 #define NPU_DRV_MQR4_COMPACT_PROFILE_ENTRY_BYTES 4u
 #define NPU_DRV_MQR4_COMPACT_WIDE_BYTES 8u
 #define NPU_DRV_MQR4_PHASE_PREP 0u
@@ -328,6 +329,7 @@ typedef struct {
     uint32_t bias_bytes;
     uint32_t output_scale_bytes;
     uint32_t n;
+    uint32_t rows;
     uint32_t k;
     uint32_t tile_column_base;
     uint32_t tile_columns;

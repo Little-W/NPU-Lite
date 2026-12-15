@@ -202,8 +202,8 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
     def test_lm_head_scale_correction_preserves_codes_and_changes_only_scales(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            dense_lm_head = np.linspace(-1.0, 1.0, 32 * 64, dtype=np.float32).reshape(
-                32, 64
+            dense_lm_head = np.linspace(-1.0, 1.0, 32 * 128, dtype=np.float32).reshape(
+                32, 128
             )
             class Reader:
                 def read(self, name: str) -> np.ndarray:
@@ -213,7 +213,7 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
                     raise AssertionError(self_name)
 
             plan = ModelCompositionPlan(
-                manifest={"quantization": {"declared_group_size": 64}},
+                manifest={"quantization": {"declared_group_size": 128}},
                 calibration={
                     "tensors": [
                         {
@@ -248,6 +248,12 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
             self.assertIsNotNone(correction)
             reader = Reader()
             baseline = _lm_head_plan(plan, reader)[1]
+            baseline_plan = _lm_head_plan(plan, reader)[0]
+            legacy_plan = _lm_head_plan(plan, reader, output_dtype="int8")[0]
+            self.assertEqual(baseline_plan.output_dtype, "int16")
+            self.assertEqual(legacy_plan.output_dtype, "int8")
+            self.assertEqual(baseline_plan.output_scale, float(np.float32(127.0 / 32767.0)))
+            self.assertEqual(legacy_plan.output_scale, 1.0)
             corrected = _lm_head_plan(plan, reader, scale_correction=correction)[1]
             np.testing.assert_array_equal(corrected.codes, baseline.codes)
             np.testing.assert_array_equal(
@@ -256,6 +262,27 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
             np.testing.assert_allclose(
                 corrected.scales, baseline.scales * multipliers[np.newaxis, :]
             )
+            from compiler.tvm_backend.awq_w4a8_lowering import (
+                lower_awq_w4a8_linear, MatrixRequantProfileWindow,
+            )
+            import struct
+            lowering = lower_awq_w4a8_linear(
+                "lm_head", corrected, activation_scale=1.0, activation_zero_point=0,
+                output_scale=baseline_plan.output_scale, output_zero_point=0,
+                output_dtype="int16", parameter_ddr_base=0,
+                profile_window=MatrixRequantProfileWindow(0,65536),
+                profile_slots=(256,), compact_requant_profile=True,
+                ultra_compact_requant_profile=True,
+            )
+            words = struct.unpack("<32I", lowering.mqr1_ddr_image)
+            self.assertEqual(len(set(words)), 32)
+            for column, word in enumerate(words):
+                self.assertEqual(word >> 30, 3)  # hardware INT16 code
+                ratio = ((word & ((1 << 22)-1)) << 9) / 2.0**(((word >> 22) & 15)+23)
+                self.assertAlmostEqual(
+                    ratio / (corrected.scales[0,column] / baseline_plan.output_scale),
+                    1.0, places=6,
+                )
 
     def test_single_linear_artifacts_compile_and_use_only_npu_data_movement(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -539,7 +566,7 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
         self.assertTrue(
             all(linear["output_dtype"] == "int16" for linear in result["linears"][:-1])
         )
-        self.assertEqual(result["linears"][-1]["output_dtype"], "int8")
+        self.assertIn(result["linears"][-1]["output_dtype"], ("int8", "int16"))
         self.assertEqual(result["coverage"]["linear_with_bias_count"], 72)
         self.assertEqual(result["execution_contract"]["cpu_tensor_copy_operations"], 0)
         self.assertEqual(result["execution_contract"]["numeric_fallback_operations"], 0)

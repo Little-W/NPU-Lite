@@ -9,7 +9,7 @@
 #include <string.h>
 
 #define L1_BYTES (1024u * 1024u)
-#define TOKEN_INDEX_L1 0x10000u
+#define TOKEN_INDEX_L1 0xFFFF0u
 #define NORM_OUTPUT_L1 0x1000u
 #define Q_OUTPUT_L1 0x50000u
 #define K_OUTPUT_L1 0x50e00u

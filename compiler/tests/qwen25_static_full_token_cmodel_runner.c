@@ -12,7 +12,6 @@
 
 /* 与当前 RTL/CModel 公共配置使用相同物理容量，禁止诊断工具另设容量。 */
 #define L1_BYTES NPU_REF_L1_BYTES
-#define TOKEN_INDEX_L1 0x10000u
 #define LAYER_OUTPUT_L1 0xd7c00u
 #define ARGMAX_RESULT_L1 0xe0000u
 #define HIDDEN 896u
@@ -546,6 +545,51 @@ static uint16_t command_id_field(const uint8_t *command)
     return (uint16_t)((load_u64(command + 8u) >> 48u) & UINT64_C(0x3ff));
 }
 
+/* The scalar input-token L1 address is part of the compiled embedding
+ * GATHER, not a permanent runner ABI constant.  Older Q25FUL2 exports used
+ * 0x10000 while newer exports place it near the top of L1; derive it from the
+ * same source command the NPU will execute so a runner/package version skew
+ * cannot silently feed a stale or unrelated token ID. */
+static int find_token_index_l1(const uint8_t *commands, uint32_t command_count,
+                               uint32_t *address_out)
+{
+    uint32_t index;
+
+    if (commands == NULL || address_out == NULL) return -1;
+    for (index = 0u; index < command_count; ++index) {
+        const uint8_t *command = commands + (size_t)index * CMD_BYTES;
+        uint64_t low = load_u64(command);
+        uint64_t high = load_u64(command + 8u);
+        uint32_t opcode = opcode_field(command);
+        uint32_t source_ref;
+        uint32_t index_ref;
+        uint32_t destination_ref;
+        uint32_t block_count;
+        uint32_t block_bytes;
+        uint32_t address;
+
+        if (opcode != 11u) continue; /* GATHER_ND */
+        source_ref = (uint32_t)((low >> 52u) & UINT64_C(0x0fff)) |
+                     (uint32_t)(high & UINT64_C(0xffff)) << 12u;
+        index_ref = (uint32_t)((low >> 36u) & UINT64_C(0xffff));
+        destination_ref = (uint32_t)((low >> 20u) & UINT64_C(0xffff));
+        block_count = (uint32_t)((low >> 12u) & UINT64_C(0xff)) + 1u;
+        block_bytes = (uint32_t)(low & UINT64_C(0xfff)) + 1u;
+        /* Embedding weights are the selector-1 DDR image at byte offset zero;
+         * the single hidden-width block is gathered into the low L1 panel. */
+        if (source_ref != UINT32_C(0x09000000) || block_count != 1u ||
+            block_bytes != HIDDEN || destination_ref != 0x600u) {
+            continue;
+        }
+        address = index_ref << 4u;
+        if ((address & 3u) != 0u || address > L1_BYTES - sizeof(uint32_t))
+            return -1;
+        *address_out = address;
+        return 0;
+    }
+    return -1;
+}
+
 static size_t align64(size_t value) { return (value + 63u) & ~(size_t)63u; }
 
 static size_t align_window(size_t value)
@@ -703,9 +747,13 @@ static int run_streaming_range(npu_model_t *model, const uint8_t *commands,
                         fprintf(stderr, "cannot save failed-task L1 diagnostic\n");
                     }
                     fprintf(stderr,
-                            "task failed command=%u id=%u query=%u status=%u "
+                            "task failed command=%u id=%u opcode=0x%02x "
+                            "wire_lo=0x%016" PRIx64 " wire_hi=0x%016" PRIx64 " "
+                            "query=%u status=%u "
                             "fault=0x%" PRIx64 " error=0x%" PRIx32 "\n",
-                            absolute, (unsigned)command_id, (unsigned)status,
+                            absolute, (unsigned)command_id,
+                            opcode_field(command), load_u64(command),
+                            load_u64(command + 8u), (unsigned)status,
                             (unsigned)result.status, result.fault_addr,
                             result.error_info);
                     return 1;
@@ -802,7 +850,14 @@ static int run_token_sequence(
     opcode_profile_entry_t profile[NPU_ENGINE_COUNT][256] = {{{0u}}};
     uint32_t position;
     uint32_t token_count;
+    uint32_t token_index_l1;
     int result = -1;
+
+    if (find_token_index_l1(source_commands, source_count,
+                            &token_index_l1) != 0) {
+        fprintf(stderr, "cannot derive token-index L1 address from embedding GATHER\n");
+        goto done;
+    }
 
     if (prompt_token_count == 0u || generated_token_count == 0u ||
         prompt_token_count > UINT32_MAX - generated_token_count + 1u ||
@@ -874,7 +929,7 @@ static int run_token_sequence(
         memcpy(checkpoint, checkpoint_template, LAYERS * 4u);
         input_token = position < prompt_token_count
             ? tokens[position] : outputs[position - 1u];
-        memcpy(l1 + TOKEN_INDEX_L1, &input_token, sizeof(input_token));
+        memcpy(l1 + token_index_l1, &input_token, sizeof(input_token));
         if (materialize_context_commands(
                 source_commands, source_count, position, position + 1u,
                 source_base, parameter_base, parameter_bytes, &commands,
@@ -924,11 +979,27 @@ static int run_token_sequence(
         printf("QWEN25_STATIC_FULL_CMODEL_SEQUENCE position=%u input=%u "
                "output=%u commands=%u cycles=%" PRIu64
                " delta_cycles=%" PRIu64 " delta_dma=%" PRIu64
-               " delta_matrix_mac=%" PRIu64 "\n", position, input_token,
+               " delta_matrix_mac=%" PRIu64
+               " ddr_read_bytes=%" PRIu64
+               " ddr_read_transactions=%" PRIu64
+               " dma_compute_overlap=%" PRIu64
+               " matrix_complex_overlap=%" PRIu64
+               " matrix_hazard_stall=%" PRIu64
+               " matrix_operand_stall=%" PRIu64
+               " complex_active=%" PRIu64
+               " l1_bank_stall=%" PRIu64 "\n", position, input_token,
                outputs[position], command_count, model.cycle,
                model.cycle - previous_layer_cycle,
                model.perf.dma_active_cycles - previous_layer_dma,
-               model.perf.matrix_mac_active_cycles - previous_layer_matrix);
+               model.perf.matrix_mac_active_cycles - previous_layer_matrix,
+               model.perf.dma_stream_read_bytes,
+               model.perf.dma_stream_read_transactions,
+               model.perf.dma_compute_overlap_cycles,
+               model.perf.matrix_complex_overlap_cycles,
+               model.perf.matrix_hazard_stall_cycles,
+               model.perf.matrix_operand_stall_cycles,
+               model.perf.cme_fp_active_cycles,
+               model.perf.l1_bank_stall_cycles);
         if (position + 1u >= prompt_token_count) {
             printf("QWEN25_STATIC_FULL_CMODEL_GENERATED index=%u token=%u\n",
                    position + 1u - prompt_token_count, outputs[position]);
@@ -980,6 +1051,7 @@ int main(int argc, char **argv)
     npu_model_t model;
     opcode_profile_entry_t opcode_profile[NPU_ENGINE_COUNT][256] = {{{0u}}};
     uint32_t token_id, command_count, command_start, index;
+    uint32_t token_index_l1 = 0u;
     uint32_t next_checkpoint = 0u;
     uint32_t debug_stop = UINT32_MAX;
     uint64_t previous_layer_cycle = 0u;
@@ -1020,6 +1092,11 @@ int main(int argc, char **argv)
     runtime_parameter_bytes = kv_runtime_offset +
         (parameter_bytes - kv_file_offset);
     command_count = (uint32_t)(command_bytes / CMD_BYTES);
+    if (find_token_index_l1(source_commands, command_count,
+                            &token_index_l1) != 0) {
+        fprintf(stderr, "cannot derive token-index L1 address from embedding GATHER\n");
+        goto cleanup;
+    }
     /* The reusable package places the command image before the shared
      * embedding/weight/constants sections.  Do not freeze the constants
      * physical offset here: changing the command graph changes the aligned
@@ -1106,7 +1183,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "cannot place Q25FUL2 constants/KV image\n");
         goto cleanup;
     }
-    memcpy(l1 + TOKEN_INDEX_L1, &token_id, sizeof(token_id));
+    memcpy(l1 + token_index_l1, &token_id, sizeof(token_id));
     bases[1] = 0u;
     bases[2] = (uint64_t)weight_base;
     /* Q25FUL2 roots selector 3 at the constants/parameter image.  The SoC

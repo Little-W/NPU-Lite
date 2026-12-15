@@ -285,7 +285,8 @@ def _scan_tensor_records(source: _CheckpointSource) -> tuple[TensorRecord, ...]:
     for file_path in source.files:
         relative = _relative_file(source.root, file_path, "safetensors shard")
         try:
-            handle_context = safe_open(str(file_path), framework="pt", device="cpu")
+            # 只读取 safetensors 元信息，不能为扫描形状而依赖 PyTorch。
+            handle_context = safe_open(str(file_path), framework="np")
             with handle_context as handle:
                 keys = sorted(str(key) for key in handle.keys())
                 for name in keys:

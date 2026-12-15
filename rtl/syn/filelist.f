@@ -157,7 +157,7 @@ rtl_snapshot/engines/complex/streams/npu_complex_rms_a8_stream.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_rope_pipeline.sv
 rtl_snapshot/engines/complex/streams/npu_complex_rope_stream.sv
 rtl_snapshot/engines/complex/streams/npu_complex_int8_lut_stream.sv
-rtl_snapshot/engines/complex/streams/npu_complex_int8_argmax_stream.sv
+rtl_snapshot/engines/complex/streams/npu_complex_integer_argmax_stream.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_quant_pair_pkg.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_quant_pair_pipeline.sv
 rtl_snapshot/engines/complex/streams/npu_complex_quant_stream.sv

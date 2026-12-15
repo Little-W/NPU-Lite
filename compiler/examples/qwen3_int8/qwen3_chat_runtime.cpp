@@ -4719,6 +4719,9 @@ public:
       linear_.requantize_static(
           values, package_.quant_global(0U), package_.quant_layer(0U, 0U),
           8, 16);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_EMBEDDING_DUMP", values, rows,
+          config.hidden_size, 0U, package_.quant_layer(0U, 0U), 16);
     }
     const char *profile_setting = std::getenv("QWEN3_PROFILE_LAYERS");
     const bool profile_layers = profile_setting != nullptr &&

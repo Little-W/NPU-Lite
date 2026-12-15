@@ -1273,6 +1273,30 @@ numeric-lsc-test:
 		$(CONTROL_SYSTEM_SRCS) control/tb/system/tb_lsc_crg_wdt_smoke.sv
 	$(BUILD_DIR)/numeric_lsc/Vtb_lsc_crg_wdt_smoke
 
+.PHONY: integer-argmax-test
+integer-argmax-test:
+	mkdir -p $(BUILD_DIR)/integer_argmax_inline
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_integer_argmax_inline \
+		--Mdir $(BUILD_DIR)/integer_argmax_inline -j 8 npu_rtl_pkg.sv \
+		control/frontend/npu_inline_desc_decode_pkg.sv control/frontend/npu_inline_complex_desc_decode.sv \
+		engines/tb/tb_npu_integer_argmax_inline.sv
+	$(BUILD_DIR)/integer_argmax_inline/Vtb_npu_integer_argmax_inline
+	mkdir -p $(BUILD_DIR)/integer_argmax_engine
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_complex_engine \
+		-DCOMPLEX_PIPELINED_TEST -Iengines/tb --Mdir $(BUILD_DIR)/integer_argmax_engine -j 8 $(RTL_SRCS) \
+		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_complex_engine.sv
+	$(BUILD_DIR)/integer_argmax_engine/Vtb_npu_complex_engine +argmax16_only
+	$(BUILD_DIR)/integer_argmax_engine/Vtb_npu_complex_engine +argmax16_only +stall
+
+.PHONY: matrix-int16-requant-test
+matrix-int16-requant-test:
+	mkdir -p $(BUILD_DIR)/matrix_int16_requant
+	$(VERILATOR) --binary $(VERILATOR_SIM) --top-module tb_npu_matrix_direct_array_engine \
+		--Mdir $(BUILD_DIR)/matrix_int16_requant -j 8 $(RTL_SRCS) \
+		engines/tb/npu_pipelined_memory_model.sv engines/tb/tb_npu_matrix_direct_array_engine.sv
+	$(BUILD_DIR)/matrix_int16_requant/Vtb_npu_matrix_direct_array_engine +only_int16_requant
+	$(BUILD_DIR)/matrix_int16_requant/Vtb_npu_matrix_direct_array_engine +only_int16_requant +panel_gaps
+
 .PHONY: inline-dma-credit-test
 inline-dma-credit-test:
 	mkdir -p $(BUILD_DIR)/inline_dma_credit

@@ -112,6 +112,13 @@ class Mqr4BiasEpilogueTests(unittest.TestCase):
             operations["q_proj_bias_epilogue_load_ones"]["fields"]["dma"],
             {"shape": [256], "count": 256},
         )
+        self.assertNotIn(
+            "depends_on", operations["q_proj_bias_epilogue_load_ones"]
+        )
+        self.assertIn(
+            "q_proj_bias_epilogue_load_ones",
+            operations["q_proj_bias_epilogue_mac_batch_0"]["depends_on"],
+        )
         self.assertEqual(
             operations["q_proj_bias_epilogue_mac_batch_3"]["fields"]["complex"]["length"],
             128,
@@ -208,9 +215,13 @@ class Mqr4BiasEpilogueTests(unittest.TestCase):
                     ]
                 )
 
-                # Continuation/inline commands share the opcode but have no descriptor.
-                matrix = [item for item in compiled
-                          if item.engine_opcode == 0x47 and item.descriptor]
+                # MQR4_GEMM, CONTINUE and INLINE share one wire opcode. Only
+                # the descriptor-bearing GEMM entry has a descriptor image;
+                # continuation/inline entries intentionally carry none.
+                matrix = [
+                    item for item in compiled
+                    if item.engine_opcode == 0x47 and item.descriptor
+                ]
                 self.assertTrue(matrix)
                 # The legacy bias address/size slots remain zero in every MQR4
                 # descriptor; the epilogue does not alter the Matrix ABI.

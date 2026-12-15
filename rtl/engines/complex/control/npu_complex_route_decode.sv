@@ -345,12 +345,13 @@ module npu_complex_route_decode (
       route_qparams_base[63:21] == 0 && route_src1_base == 0 &&
       route_src2_base == 0 && route_src0_base[2:0] == 0 &&
       route_dst_base[2:0] == 0 && route_qparams_base[5:0] == 0;
-  // The LM-head epilogue exposes sixteen packed INT8 columns in the first
-  // sixteen bytes of each 64-byte Matrix C tile.  Eight-way compare reduction
-  // consumes two L1 beats per tile and retains the first maximum across the
-  // compiler's PARTIAL/FINAL vocabulary slices.
+  // 每个 Matrix C tile 的有效区为 16 个 INT8/INT16 元素；逐拍读满 64-bit，
+  // INT8/INT16 分别比较八/四个候选，跨片保留首个最大值的全局编号。
   wire argmax_stream_format = opcode_i == NPU_COMPLEX_ARGMAX &&
-      route_numeric_cfg == 32'h0002_1095 && route_function == 32'd20 &&
+      // 未使用的 src1/src2 dtype 不参与比较；兼容 inline 的复制字段与外部描述符的零字段。
+      ((route_numeric_cfg & 32'hffff_ffc3) == 32'h0002_1081 ||
+       (route_numeric_cfg & 32'hffff_ffc3) == 32'h0002_1083) &&
+      route_function == 32'd20 &&
       route_rows == 32'd1 && route_length >= 1 && route_length <= 256 &&
       route_valid_length == route_length &&
       route_src1_stride == 0 && route_src2_stride == 0 &&

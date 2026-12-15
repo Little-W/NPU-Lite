@@ -117,7 +117,7 @@ rtl/engines/complex/streams/npu_complex_rms_a8_stream.sv
 rtl/engines/complex/arithmetic/npu_complex_rope_pipeline.sv
 rtl/engines/complex/streams/npu_complex_rope_stream.sv
 rtl/engines/complex/streams/npu_complex_int8_lut_stream.sv
-rtl/engines/complex/streams/npu_complex_int8_argmax_stream.sv
+rtl/engines/complex/streams/npu_complex_integer_argmax_stream.sv
 rtl/engines/complex/arithmetic/npu_complex_quant_pair_pkg.sv
 rtl/engines/complex/arithmetic/npu_complex_quant_pair_pipeline.sv
 rtl/engines/complex/streams/npu_complex_quant_stream.sv
@@ -244,7 +244,8 @@ rtl/common/npu_axi_pair_arbiter.sv
 rtl/common/npu_axi_region_router.sv
 rtl/memory/npu_mif_narrow_adapter.sv
 rtl/top/interconnect/npu_l1_wide_port.sv
-rtl/top/interconnect/npu_core_memory_path.sv
 rtl/engines/dma/descriptor/npu_dma_wide_decode.sv
 rtl/engines/dma/npu_dma_dispatch.sv
 rtl/engines/dma/streams/npu_dma_burst_copy.sv
+
+rtl/top/interconnect/npu_core_memory_path.sv

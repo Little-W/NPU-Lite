@@ -533,6 +533,28 @@ class TaskDependencyReductionTests(unittest.TestCase):
             ["load0", "matrix0", "load1", "matrix1", "store0"],
         )
 
+    def test_ready_future_prefetch_precedes_unrelated_compute(self) -> None:
+        unrelated_matrix = replace(self.task("unrelated_matrix"), engine="matrix")
+        future_load = replace(
+            self.task("future_load"),
+            engine="dma",
+            planning={
+                "runtime_load_chain": True,
+                "prefetch_first_compute_use": 8,
+            },
+        )
+        tasks = [unrelated_matrix, future_load]
+        dependencies = {task.name: () for task in tasks}
+
+        ordered = compiler.schedule_parallel_admission(tasks, dependencies)
+
+        # The load has eight compute tasks of slack before first use.  Issue
+        # it first so a finite Task Table can start filling the next window
+        # while the current/independent compute work runs.
+        self.assertEqual(
+            [task.name for task in ordered],
+            ["future_load", "unrelated_matrix"],
+        )
 
     def test_wide_dependency_join_releases_events_during_admission(self) -> None:
         producers = [self.task(f"producer_{index}") for index in range(300)]

@@ -51,7 +51,7 @@ from compiler.tvm_backend.quantization_contract import (
 
 FORMAT = "transformer_npu.qwen25_awq_w4a8_composition.v1"
 FORMAT_VERSION = 1
-TOOL_VERSION = "1.0.0"
+TOOL_VERSION = "1.1.0"
 EXPECTED_LINEAR_COUNT = 168
 EXPECTED_LAYER_COUNT = 24
 PARAM_L1_BASE = 0x0000
@@ -601,7 +601,10 @@ def _lm_head_plan(
     reader: _CheckpointReader,
     *,
     scale_correction: np.ndarray | None = None,
+    output_dtype: str = "int16",
 ) -> tuple[LinearPlan, AwqGemmWeights]:
+    if output_dtype not in ("int8", "int16"):
+        raise Qwen25AwqCompositionError("LM Head output dtype must be int8 or int16")
     group_size = _int_value(
         plan.manifest.get("quantization", {}).get("declared_group_size"),
         "manifest.quantization.declared_group_size",
@@ -638,9 +641,14 @@ def _lm_head_plan(
                 plan.calibration, "model.norm.output"
             ),
             activation_zero_point=0,
-            output_scale=_calibrated_scale(plan.calibration, "lm_head.output"),
+            # Match the public CPU package's INT16 logit scale. Keep the
+            # calibrated physical range while resolving close vocabulary ties.
+            output_scale=float(np.float32(
+                _calibrated_scale(plan.calibration, "lm_head.output")
+                * (127.0 / 32767.0 if output_dtype == "int16" else 1.0)
+            )),
             output_zero_point=0,
-            output_dtype="int8",
+            output_dtype=output_dtype,
         ),
         weights,
     )
@@ -1359,6 +1367,7 @@ def compose_model(
     expected_layer_count: int = EXPECTED_LAYER_COUNT,
     include_lm_head: bool = False,
     lm_head_scale_correction: str | Path | None = None,
+    lm_head_output_dtype: str = "int16",
     replace_existing: bool = False,
 ) -> dict[str, Any]:
     """Write deterministic segmented images and assembler documents."""
@@ -1385,7 +1394,7 @@ def compose_model(
         )
         correction_sha256 = _sha256_file(Path(lm_head_scale_correction).resolve())
     lm_head = (
-        _lm_head_plan(plan, reader, scale_correction=correction)
+        _lm_head_plan(plan, reader, scale_correction=correction, output_dtype=lm_head_output_dtype)
         if include_lm_head
         else None
     )
@@ -1731,6 +1740,10 @@ def _parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="offline-quantize the dense tied LM Head into native W4A8",
     )
     parser.add_argument(
+        "--lm-head-output-dtype", choices=("int8", "int16"), default="int16",
+        help="native LM Head logit codes; INT16 preserves the calibrated range with a finer step",
+    )
+    parser.add_argument(
         "--lm-head-scale-correction",
         type=Path,
         help=(
@@ -1756,6 +1769,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.output_dir,
             include_lm_head=arguments.include_lm_head,
             lm_head_scale_correction=arguments.lm_head_scale_correction,
+            lm_head_output_dtype=arguments.lm_head_output_dtype,
             replace_existing=arguments.replace_existing,
         )
     except Qwen25AwqCompositionError as error:

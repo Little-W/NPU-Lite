@@ -193,7 +193,8 @@ module npu_complex_descriptor_validation #(
                     (internal_fp32_enable &&
                      src0_dtype != NPU_DTYPE_INT32) ||
                     (matrix_tiled_c_input &&
-                     (src0_dtype != NPU_DTYPE_INT8 || req_i.desc.rows != 1))))
+                     ((src0_dtype != NPU_DTYPE_INT8 && src0_dtype != NPU_DTYPE_INT16) ||
+                      req_i.desc.rows != 1))))
             begin rsp_o.fail = 1'b1; rsp_o.status = NPU_STATUS_BAD_DESC; rsp_o.fault_addr = 48'd0; end
           else if (req_i.opcode == NPU_COMPLEX_ROPE &&
                    (src0_dtype != NPU_DTYPE_INT16 ||

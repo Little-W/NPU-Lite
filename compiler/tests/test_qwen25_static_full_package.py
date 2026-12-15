@@ -210,11 +210,18 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             output = root / "qwen25-reusable.bin"
             result = package.build_reusable_context_package(
                 command_path, output, command_count=2, capacity_tokens=1,
-                shared_artifacts=shared, max_cycles=100,
+                shared_artifacts=shared,
+                scalar_interface={
+                    "input_token_l1": 0xFFFF0,
+                    "output_token_l1": package.REUSABLE_OUTPUT_TOKEN_L1,
+                },
+                max_cycles=100,
             )
             raw = output.read_bytes()
             header = package.HEADER.unpack_from(raw)
+            self.assertEqual(header[13], 0xFFFF0)
             self.assertEqual(header[14], package.REUSABLE_OUTPUT_TOKEN_L1)
+            self.assertEqual(result["scalar_interface"]["input_token_l1"], 0xFFFF0)
             self.assertEqual(result["scalar_interface"]["output_token_l1"],
                              package.REUSABLE_OUTPUT_TOKEN_L1)
 

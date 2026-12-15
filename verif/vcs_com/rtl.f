@@ -82,7 +82,7 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_rope_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_rope_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_int8_lut_stream.sv
-/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_int8_argmax_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_integer_argmax_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_quant_pair_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/arithmetic/npu_complex_quant_pair_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/streams/npu_complex_quant_stream.sv

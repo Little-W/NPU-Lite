@@ -101,6 +101,7 @@ QWEN25_EMBEDDING_DTYPE ?= int8
 QWEN25_LM_HEAD_BITS ?= 4
 QWEN25_ACTIVATION_RESIDUAL_PASSES ?= 1
 QWEN25_LM_HEAD_GROUP_PROFILE ?=
+QWEN25_LM_HEAD_OUTPUT_DTYPE ?= int16
 QWEN25_CHANNEL_SMOOTH_ALPHA ?= 0.5
 QWEN25_CHANNEL_SMOOTH_MAX_FACTOR ?= 8.0
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v8_perchannel_head
@@ -149,6 +150,7 @@ QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
 QWEN25_STATIC_REUSABLE_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_q25ful2_32k
 QWEN25_STATIC_REUSABLE_PACKAGE ?= $(QWEN25_STATIC_REUSABLE_DIR)/qwen25_static_full_q25ful2.bin
 QWEN25_STATIC_ATTENTION_CHUNK_TOKENS ?= 128
+QWEN25_CROSS_LAYER_Q_PREFETCH_BATCHES ?= 2
 QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_runner
 QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
 QWEN25_32K_PROMPT_TOKENS ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_nihao_chatml.tokens
@@ -403,6 +405,7 @@ $(QWEN25_NPU_COMPOSITION)/composition.json: \
 			--awq-manifest "$(QWEN25_AWQ_MANIFEST)" \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
 			$(QWEN25_ACTIVE_LM_HEAD_SCALE_CORRECTION) \
+			--lm-head-output-dtype "$(QWEN25_LM_HEAD_OUTPUT_DTYPE)" \
 			--output-dir "$(QWEN25_NPU_COMPOSITION)" --include-lm-head --replace-existing
 
 $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
@@ -759,6 +762,7 @@ $(QWEN25_STATIC_REUSABLE_PACKAGE): Makefile \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
 			--output "$(QWEN25_STATIC_REUSABLE_DIR)" \
 			--kv-capacity "$(QWEN25_STATIC_KV_CAPACITY)" \
+			--cross-layer-q-prefetch-batches "$(QWEN25_CROSS_LAYER_Q_PREFETCH_BATCHES)" \
 			--reusable-context --tokenizer "$(QWEN25_TOKENIZER)" \
 			--attention-chunk-tokens "$(QWEN25_STATIC_ATTENTION_CHUNK_TOKENS)"
 

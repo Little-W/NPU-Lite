@@ -368,7 +368,8 @@ module npu_inline_complex_desc_decode (
                       (!payload[13] ||
                        src_dtype == NPU_DTYPE_INT32) &&
                       (!payload[12] ||
-                       (src_dtype == NPU_DTYPE_INT8 && rows == 32'd1)) &&
+                       ((src_dtype == NPU_DTYPE_INT8 || src_dtype == NPU_DTYPE_INT16) &&
+                        rows == 32'd1)) &&
                       (payload[63:48] == 16'd0) &&
                       npu_dtype_valid(src_dtype);
           end

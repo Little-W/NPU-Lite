@@ -56,6 +56,7 @@ MQR4_V2_ENTRY_BYTES = 8
 MQR4_V3_PROFILE_VERSION = 3
 MQR4_V3_ENTRY_BYTES = 4
 MQR4_V2_STATE_BYTES = 64
+M4TS_STATIC_OUTPUT_SCALE = 1 << 1
 MQR4_V2_SUMMARY_BYTES = 32
 # Two 64-byte compact-C banks let the Direct producer for group g+1 overlap
 # the MQR4 consumer of group g.  Hardware keeps accepting legacy 64-byte
@@ -279,8 +280,13 @@ def mqr4_v2_l1_capacity(k: int, n: int) -> dict[str, int]:
 def pack_m4ts_v2_initial_state(
     *, total_tiles: int, clipping_ratio: float,
     source_scale: float | None = None,
+    flags: int = 0,
 ) -> bytes:
-    """Build the 64-byte pre-DYNAMIC_A8 M4TS image."""
+    """Build the 64-byte pre-DYNAMIC_A8 M4TS image.
+
+    ``flags`` is normally zero. Specialized fused producers may reserve a
+    documented mode bit while still publishing A8_READY on completion.
+    """
 
     clip = float(clipping_ratio)
     if isinstance(total_tiles, bool) or not isinstance(total_tiles, int) or total_tiles <= 0:
@@ -291,8 +297,13 @@ def pack_m4ts_v2_initial_state(
         not math.isfinite(float(source_scale)) or float(source_scale) <= 0.0
     ):
         raise QuantizationContractError("M4TS source_scale must be positive and finite")
+    if (isinstance(flags, bool) or not isinstance(flags, int) or
+            flags not in (0, M4TS_STATIC_OUTPUT_SCALE)):
+        raise QuantizationContractError(
+            "M4TS flags must be zero or STATIC_OUTPUT_SCALE"
+        )
     state = bytearray(MQR4_V2_STATE_BYTES)
-    struct.pack_into("<IIII", state, 0, 0x5354344D, 2, 0, total_tiles)
+    struct.pack_into("<IIII", state, 0, 0x5354344D, 2, flags, total_tiles)
     if source_scale is not None:
         struct.pack_into("<f", state, 16, float(source_scale))
     struct.pack_into("<f", state, 20, clip)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import struct
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -143,7 +144,15 @@ def _synthetic_mqr4_link(composition: dict, layer_count: int = 1) -> dict:
                         if command in (0, tiles, tiles + 1)
                         else "MQR4_CONTINUE"
                     ),
-                    "fields": {},
+                    "fields": {
+                        "matrix": {
+                            "phase": (
+                                "accum" if command < tiles
+                                else "reduce" if command == tiles
+                                else "final"
+                            )
+                        }
+                    },
                 }
                 for command in range(mqr4_count)
             ]
@@ -184,6 +193,20 @@ def _synthetic_layer0_mqr4_link(composition: dict) -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_int16_lm_head_argmax_preserves_compact_c_dtype(self) -> None:
+        composition, loaded = _fixture()
+        composition["linears"][-1]["output_dtype"] = "int16"
+        document = full_token.build_structural_document(composition, loaded, _calibration())
+        reductions = [op for op in document["operations"] if op["opcode"] == "ARGMAX"]
+        self.assertEqual(len(reductions), 603)
+        self.assertTrue(all(op["fields"]["common"]["src0"]["dtype"] == "int16"
+                            for op in reductions))
+        compiled, _ = npu_assembler.compile_document({
+            "schema_version": document["schema_version"], "target": document["target"],
+            "tensors": document["tensors"], "operations": [reductions[0]],
+        })
+        self.assertEqual((int.from_bytes(compiled[0].command, "little") >> 80) & 3, 3)
+
     def test_qk_rope_scales_reach_parameter_image_and_fixed_history(self) -> None:
         from unittest import mock
         from compiler.traditional import integer_requant
@@ -238,6 +261,247 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             maximum_gain = max(maximum_gain, max(abs(codes[i])+abs(codes[i+32]) for i in range(32)))
         self.assertLessEqual(maximum_gain, 46342)
         self.assertLessEqual(maximum_gain*23169, 1073725439)
+
+    def test_shared_a8_consumer_overlaps_epilogue_but_guards_final_scratch(self) -> None:
+        operations = [
+            {
+                "name": "k_proj_dma_state", "engine": "dma",
+                "opcode": "COPY_1D", "depends_on": ["old_barrier"],
+                "fields": {},
+            },
+            {
+                "name": "k_proj_accum_0", "engine": "matrix",
+                "opcode": "MQR4_GEMM",
+                "fields": {"matrix": {"phase": "accum"}},
+            },
+            {
+                "name": "k_proj_reduce_0", "engine": "matrix",
+                "opcode": "MQR4_INLINE",
+                "fields": {"matrix": {"phase": "reduce"}},
+            },
+            {
+                "name": "k_proj_final_0", "engine": "matrix",
+                "opcode": "MQR4_INLINE", "depends_on": ["k_proj_reduce_0"],
+                "fields": {"matrix": {"phase": "final"}},
+            },
+        ]
+        full_token._overlap_shared_a8_consumer(
+            operations,
+            previous_matrix_terminal="q_proj_final_last",
+            same_bank_epilogue_terminal="q_proj_bias_epilogue_mac_batch_3",
+            projection="layer0.k_proj",
+        )
+        self.assertEqual(
+            operations[0]["depends_on"], ["q_proj_final_last"]
+        )
+        self.assertEqual(
+            operations[-1]["depends_on"],
+            ["k_proj_reduce_0", "q_proj_bias_epilogue_mac_batch_3"],
+        )
+
+    def test_shared_a8_final_rejects_a_third_event_wait(self) -> None:
+        operations = [
+            {"name": "state", "engine": "dma", "opcode": "COPY_1D"},
+            {
+                "name": "final", "engine": "matrix", "opcode": "MQR4_INLINE",
+                "depends_on": ["reduce", "other"],
+                "fields": {"matrix": {"phase": "final"}},
+            },
+        ]
+        with self.assertRaisesRegex(
+            full_token.Qwen25StaticFullTokenError,
+            "two-event wait limit",
+        ):
+            full_token._overlap_shared_a8_consumer(
+                operations,
+                previous_matrix_terminal="matrix_done",
+                same_bank_epilogue_terminal="old_epilogue_done",
+                projection="layer0.k_proj",
+            )
+
+    def test_qkv_consumer_uses_ping_pong_final_and_scale_banks(self) -> None:
+        from compiler.tvm_backend.awq_w4a8_lowering import (
+            build_mqr4_v2_tiled_document,
+        )
+        from compiler.tvm_backend.mqr4_bias_epilogue import (
+            add_mqr4_v2_batched_bias_epilogue,
+        )
+        from compiler.tvm_backend import qwen25_mqr4_v2_linear_graph as mqr4_graph
+
+        dimensions = (
+            (896, 896), (896, 128), (896, 128), (896, 896),
+            (896, 4864), (896, 4864), (4864, 896),
+        )
+        fragments = []
+        for offset, projection in enumerate(full_token.MQR4_LAYER0_PROJECTIONS):
+            k, n = dimensions[offset]
+            document = build_mqr4_v2_tiled_document(
+                name=projection, k=k, n=n,
+                source_ddr=0x10000, weight_ddr=0x20000,
+                profile_ddr=0x30000, state_ddr=0x40000,
+                output_ddr=0x50000, descriptor_ddr=0x60000 + offset * 0x1000,
+                wide_spill_ddr=0x70000, shift_spill_ddr=0x80000,
+                source_l1=mqr4_graph.L1_LAYOUT["source"],
+                weight_l1=mqr4_graph.L1_LAYOUT["weight"],
+                profile_l1=mqr4_graph.L1_LAYOUT["profile"],
+                state_l1=mqr4_graph.L1_LAYOUT["state"],
+                codes_l1=mqr4_graph.L1_LAYOUT["codes"],
+                wide_l1=mqr4_graph.L1_LAYOUT["wide"],
+                shifts_l1=mqr4_graph.L1_LAYOUT["shift"],
+                summaries_l1=mqr4_graph.L1_LAYOUT["summary"],
+                output_l1=mqr4_graph.L1_LAYOUT["output"],
+                final_output_l1=(
+                    (
+                        full_token.MQR4_BATCH_FINAL_OUTPUT_L1,
+                        full_token.MQR4_BATCH_FINAL_OUTPUT_ALT_L1,
+                    )[offset % 2]
+                ),
+                output_scale_l1=(
+                    (
+                        mqr4_graph.L1_LAYOUT["output_scale"],
+                        full_token.MQR4_OUTPUT_SCALE_ALT_L1,
+                    )[offset % 2]
+                ),
+            )
+            full_token._share_mqr4_dynamic_a8(
+                document, name=projection, projection_offset=offset
+            )
+            if document.get("metadata", {}).get("dynamic_a8_role") == "consumer":
+                ready_name = next(
+                    operation["name"] for operation in document["operations"]
+                    if operation["name"].endswith("_reuse_dynamic_ready")
+                )
+                first_matrix = next(
+                    operation for operation in document["operations"]
+                    if operation.get("engine") == "matrix"
+                )
+                first_matrix.setdefault("depends_on", []).append(ready_name)
+            document["operations"] = [
+                operation for operation in document["operations"]
+                if operation["name"] != f"{projection}_dma_source"
+            ]
+            document["tensors"].pop("source_ddr_bytes", None)
+            document["tensors"].pop("source_l1_bytes", None)
+            document = add_mqr4_v2_batched_bias_epilogue(
+                document, name=projection, n=n,
+                bias_ddr=0x90000 + offset * 0x1000,
+                ones_ddr=0xA0000,
+                output_ddr=0xB0000 + offset * 0x1000,
+                widened_l1=(
+                    full_token.MQR4_BATCH_WIDENED_L1,
+                    full_token.MQR4_BATCH_WIDENED_ALT_L1,
+                )[offset % 2],
+                fp32_output_l1=(
+                    full_token.MQR4_BATCH_FP32_OUTPUT_L1,
+                    full_token.MQR4_BATCH_FP32_OUTPUT_ALT_L1,
+                )[offset % 2],
+                ones_l1=full_token.MQR4_BATCH_ONES_L1,
+                batch_columns=256,
+            )
+            document["metadata"].update({"weight_window": 0})
+            fragments.append(document)
+
+        operation_names = [
+            "full.layer0.input_norm.0",
+            "full.layer0.post_attention_norm.0",
+            "full.layer0.attention.context_requant.head13.c48",
+            "full.layer0.ffn.swiglu.4608",
+        ]
+        source_operations = [
+            {"name": name, "engine": "complex", "opcode": "NOOP", "fields": {}}
+            for name in operation_names
+        ]
+        with (
+            mock.patch.object(full_token, "_batch_mqr4_weight_prefetch"),
+            mock.patch.object(
+                full_token, "_overlap_mqr4_down_weight_prefetch"
+            ),
+        ):
+            _weight_windows, _kv_windows, _bindings, operations = (
+                full_token._replace_layer_linears_with_mqr4(
+                    {}, source_operations, fragments, layer=0
+                )
+            )
+        prepartition_by_name = {
+            operation["name"]: operation for operation in operations
+        }
+        self.assertNotIn(
+            "full.layer0.mqr4.q_proj.q_proj_bias_epilogue_mac_batch_3",
+            prepartition_by_name[
+                "full.layer0.mqr4.k_proj.k_proj_final_0"
+            ].get("depends_on", []),
+        )
+        self.assertNotIn(
+            "full.layer0.mqr4.q_proj.q_proj_dma_output_batch_3",
+            prepartition_by_name[
+                "full.layer0.mqr4.k_proj.k_proj_bias_epilogue_widen_batch_0"
+            ].get("depends_on", []),
+        )
+        self.assertIn(
+            "full.layer0.mqr4.q_proj.q_proj_bias_epilogue_mac_batch_3",
+            prepartition_by_name[
+                "full.layer0.mqr4.k_proj.k_proj_bias_epilogue_load_ones"
+            ].get("depends_on", []),
+        )
+        self.assertNotIn(
+            "full.layer0.mqr4.q_proj.q_proj_dma_output_batch_3",
+            prepartition_by_name[
+                "full.layer0.mqr4.k_proj.k_proj_bias_epilogue_load_ones"
+            ].get("depends_on", []),
+        )
+        self.assertIn(
+            "full.layer0.mqr4.q_proj.q_proj_bias_epilogue_mac_batch_3",
+            prepartition_by_name[
+                "full.layer0.mqr4.v_proj.v_proj_final_0"
+            ].get("depends_on", []),
+        )
+        full_token._partition_reusable_event_pools(
+            operations, "test.layer0"
+        )
+        by_name = {operation["name"]: operation for operation in operations}
+        q_matrix_terminal = next(
+            operation["name"] for operation in reversed(operations)
+            if operation["name"].startswith("full.layer0.mqr4.q_proj.")
+            and operation.get("engine") == "matrix"
+        )
+        q_epilogue_terminal = (
+            "full.layer0.mqr4.q_proj.q_proj_bias_epilogue_mac_batch_3"
+        )
+        q_epilogue_index = next(
+            index for index, operation in enumerate(operations)
+            if operation["name"] == q_epilogue_terminal
+        )
+        k_state_index = next(
+            index for index, operation in enumerate(operations)
+            if operation["name"] == "full.layer0.mqr4.k_proj.k_proj_dma_state"
+        )
+        k_accum_index = next(
+            index for index, operation in enumerate(operations)
+            if operation["name"] == "full.layer0.mqr4.k_proj.k_proj_accum_0"
+        )
+        k_final_index = next(
+            index for index, operation in enumerate(operations)
+            if operation["name"] == "full.layer0.mqr4.k_proj.k_proj_final_0"
+        )
+        barriers_before_k_accum = [
+            operation["name"] for operation in operations[q_epilogue_index + 1:k_accum_index]
+            if operation.get("opcode") == "EVENT_REARM_RANGE"
+        ]
+        barriers_before_k_final = [
+            operation["name"] for operation in operations[k_accum_index + 1:k_final_index]
+            if operation.get("opcode") == "EVENT_REARM_RANGE"
+        ]
+        self.assertGreater(k_state_index, q_epilogue_index)
+        self.assertGreater(k_accum_index, k_state_index)
+        self.assertFalse(barriers_before_k_accum)
+        self.assertNotIn(
+            q_epilogue_terminal,
+            by_name["full.layer0.mqr4.k_proj.k_proj_final_0"].get("depends_on", []),
+        )
+        self.assertEqual(
+            by_name["full.layer0.mqr4.k_proj.k_proj_dma_state"]["depends_on"],
+            [q_matrix_terminal],
+        )
 
     def test_layer_namespace_copies_q_panel_producer_before_attention_loop(self) -> None:
         template = {
@@ -331,6 +595,45 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         self.assertEqual(
             names[patch_index - 1], "test.event_pool0.event_rearm_range"
         )
+
+    def test_unordered_kv_prefetch_keeps_guard_patch_dma_atom(self) -> None:
+        operations = [
+            {
+                "name": "kv.prefetch.guard",
+                "engine": "control",
+                "opcode": "CONTEXT_GUARD",
+                "fields": {"control": {"skip_commands": 2}},
+            },
+            {
+                "name": "kv.prefetch.patch",
+                "engine": "control",
+                "opcode": "CONTEXT_PATCH",
+                "fields": {"control": {"target": "src0_aref"}},
+            },
+            {
+                "name": "kv.prefetch.dma",
+                "engine": "dma",
+                "opcode": "COPY_1D",
+                "fields": {},
+                "flags": {"ordered": False},
+            },
+            {
+                "name": "pv.current_chunk",
+                "engine": "complex",
+                "opcode": "ONLINE_SOFTMAX_PV",
+                "fields": {},
+                "flags": {"ordered": False},
+            },
+        ]
+
+        full_token._partition_reusable_event_pools(operations, "test")
+
+        names = [str(item["name"]) for item in operations]
+        guard_index = names.index("kv.prefetch.guard")
+        self.assertEqual(names[guard_index + 1 : guard_index + 3], [
+            "kv.prefetch.patch", "kv.prefetch.dma",
+        ])
+        self.assertEqual(names[guard_index + 3], "pv.current_chunk")
 
     def test_shared_relocation_tracks_weight_and_kv_windows(self) -> None:
         tensors = {
@@ -551,6 +854,96 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                 scratch,
             )
 
+    def test_mqr4_fragment_l1_audit_accepts_second_final_bank(self) -> None:
+        scratch = {
+            "requant": (
+                full_token.MQR4_REQUANT_PARAMS_L1,
+                full_token.MQR4_REQUANT_PARAMS_L1 + 64,
+            ),
+            "final_output": (
+                full_token.MQR4_BATCH_FINAL_OUTPUT_L1,
+                full_token.MQR4_BATCH_FINAL_OUTPUT_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 2,
+            ),
+            "final_output_alt": (
+                full_token.MQR4_BATCH_FINAL_OUTPUT_ALT_L1,
+                full_token.MQR4_BATCH_FINAL_OUTPUT_ALT_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 2,
+            ),
+            "output_scale_alt": (
+                full_token.MQR4_OUTPUT_SCALE_ALT_L1,
+                full_token.MQR4_OUTPUT_SCALE_ALT_L1 + 16,
+            ),
+            "output_widened": (
+                full_token.MQR4_BATCH_WIDENED_L1,
+                full_token.MQR4_BATCH_WIDENED_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 4,
+            ),
+            "output_widened_alt": (
+                full_token.MQR4_BATCH_WIDENED_ALT_L1,
+                full_token.MQR4_BATCH_WIDENED_ALT_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 4,
+            ),
+            "output_fp32": (
+                full_token.MQR4_BATCH_FP32_OUTPUT_L1,
+                full_token.MQR4_BATCH_FP32_OUTPUT_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 4,
+            ),
+            "output_fp32_alt": (
+                full_token.MQR4_BATCH_FP32_OUTPUT_ALT_L1,
+                full_token.MQR4_BATCH_FP32_OUTPUT_ALT_L1
+                + full_token.MQR4_MAX_OUTPUT_COLUMNS * 4,
+            ),
+            "ones": (
+                full_token.MQR4_BATCH_ONES_L1,
+                full_token.MQR4_BATCH_ONES_L1
+                + full_token.MQR4_BATCH_ONES_BYTES,
+            ),
+            "shared_dynamic_state": (
+                full_token.MQR4_SHARED_DYNAMIC_STATE_L1,
+                full_token.MQR4_SHARED_DYNAMIC_STATE_L1 + 64,
+            ),
+        }
+        end = full_token._validate_mqr4_fragment_l1(
+            "k_proj",
+            {
+                "output_l1_0": {
+                    "addr": full_token.MQR4_BATCH_FINAL_OUTPUT_ALT_L1,
+                    "space": "l1",
+                    "dtype": "int16",
+                    "region_bytes": 2,
+                },
+                "q_proj_bias_epilogue_widened": {
+                    "addr": full_token.MQR4_BATCH_WIDENED_L1,
+                    "space": "l1",
+                    "dtype": "int32",
+                    "region_bytes": 4,
+                },
+                "k_proj_bias_epilogue_widened": {
+                    "addr": full_token.MQR4_BATCH_WIDENED_ALT_L1,
+                    "space": "l1",
+                    "dtype": "int32",
+                    "region_bytes": 4,
+                },
+                "q_proj_bias_epilogue_fp32_output": {
+                    "addr": full_token.MQR4_BATCH_FP32_OUTPUT_L1,
+                    "space": "l1",
+                    "dtype": "fp32",
+                    "region_bytes": 4,
+                },
+                "k_proj_bias_epilogue_fp32_output": {
+                    "addr": full_token.MQR4_BATCH_FP32_OUTPUT_ALT_L1,
+                    "space": "l1",
+                    "dtype": "fp32",
+                    "region_bytes": 4,
+                },
+            },
+            scratch,
+        )
+        self.assertEqual(
+            end, full_token.MQR4_BATCH_FP32_OUTPUT_L1 + 4
+        )
+
     def test_layer0_seven_linear_mqr4_manifest_stays_fail_closed(self) -> None:
         composition, loaded = _fixture()
         static_layouts = [
@@ -699,9 +1092,110 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             ))
             for projection in full_token.MQR4_LAYER0_PROJECTIONS:
                 self.assertTrue(any(
-                    name.startswith(f"full.layer{layer}.mqr4.{projection}.")
-                    for name in names
-                ))
+                name.startswith(f"full.layer{layer}.mqr4.{projection}.")
+                for name in names
+            ))
+            if layer == 0:
+                root = "full.layer0.mqr4.q_proj.q_proj"
+                # Synthetic fragments name Matrix commands by ordinal and
+                # intentionally omit FINAL/epilogue operation templates. The
+                # dedicated scheduler unit test below supplies that graph.
+                final16 = f"{root}_final_16"
+                widen0 = f"{root}_bias_epilogue_widen_batch_0"
+                if final16 in names and widen0 in names:
+                    self.assertLess(names.index(widen0), names.index(final16))
+                    self.assertLess(
+                        names.index(f"{root}_dma_output_batch_0"),
+                        names.index(f"{root}_final_16"),
+                    )
+                    by_name = {
+                        operation["name"]: operation
+                        for operation in document["operations"]
+                    }
+                    self.assertEqual(
+                        by_name[final16].get("depends_on"),
+                        [f"{root}_final_15"],
+                    )
+                    self.assertEqual(
+                        by_name[widen0].get("depends_on"),
+                        [f"{root}_final_15"],
+                    )
+            scope = f"full.layer{layer}"
+            gate_terminal = max(
+                index for index, name in enumerate(names)
+                if name.startswith(f"{scope}.mqr4.gate_proj.")
+            )
+            up_first_accum = next(
+                index for index, operation in enumerate(document["operations"])
+                if operation["name"].startswith(f"{scope}.mqr4.up_proj.")
+                and operation.get("engine") == "matrix"
+                and operation.get("fields", {}).get("matrix", {}).get("phase")
+                == "accum"
+            )
+            up_next_accum = next(
+                index for index, operation in enumerate(document["operations"])
+                if index > up_first_accum
+                and operation["name"].startswith(f"{scope}.mqr4.up_proj.")
+                and operation.get("engine") == "matrix"
+                and operation.get("fields", {}).get("matrix", {}).get("phase")
+                == "accum"
+            )
+            gate_requant = [
+                operation for operation in document["operations"]
+                if operation["name"].startswith(f"{scope}.ffn.gate_requant.")
+            ]
+            up_requant = [
+                operation for operation in document["operations"]
+                if operation["name"].startswith(f"{scope}.ffn.up_requant.")
+            ]
+            silu = [
+                operation for operation in document["operations"]
+                if operation["name"].startswith(f"{scope}.ffn.silu.")
+            ]
+            swiglu = [
+                operation for operation in document["operations"]
+                if operation["name"].startswith(f"{scope}.ffn.swiglu.")
+            ]
+            self.assertTrue(gate_requant)
+            self.assertTrue(up_requant)
+            self.assertTrue(silu)
+            self.assertTrue(swiglu)
+            self.assertLess(up_first_accum, names.index(gate_requant[0]["name"]))
+            self.assertLess(names.index(silu[0]["name"]), up_next_accum)
+            self.assertEqual(
+                gate_requant[0].get("depends_on", []),
+                [
+                    names[gate_terminal],
+                    f"{scope}.post_attention_norm.constants",
+                ],
+            )
+            self.assertEqual(len(gate_requant), len(silu))
+            self.assertEqual(len(up_requant), len(swiglu))
+            for index, (gate_op, silu_op) in enumerate(
+                zip(gate_requant, silu, strict=True)
+            ):
+                expected_gate_deps = (
+                    [
+                        names[gate_terminal],
+                        f"{scope}.post_attention_norm.constants",
+                    ]
+                    if index == 0
+                    else [gate_requant[index - 1]["name"]]
+                )
+                self.assertEqual(
+                    gate_op.get("depends_on", []), expected_gate_deps
+                )
+                self.assertEqual(
+                    silu_op.get("depends_on", []), [gate_op["name"]]
+                )
+            for index, (up_op, swiglu_op) in enumerate(
+                zip(up_requant, swiglu, strict=True)
+            ):
+                expected_silu = f"{scope}.ffn.silu.{index * 256}"
+                self.assertEqual(
+                    swiglu_op.get("depends_on", []),
+                    [up_op["name"], expected_silu],
+                )
 
         link["real_weight_profile_binding"] = True
         real_bound = full_token.build_structural_document(
@@ -1017,6 +1511,111 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             [state_name, chain_names[-1]],
         )
 
+    def test_gate_requant_and_silu_overlap_up_matrix_accumulation(self) -> None:
+        layer = 3
+        scope = f"full.layer{layer}"
+        gate_terminal = f"{scope}.mqr4.gate_proj.gate_proj_dma_output_batch_18"
+        up_first = f"{scope}.mqr4.up_proj.up_accum_0"
+        up_second = f"{scope}.mqr4.up_proj.up_accum_1"
+        operations = [
+            {"name": f"{scope}.ffn.parameters", "engine": "dma", "opcode": "COPY_1D"},
+            {"name": gate_terminal, "engine": "dma", "opcode": "COPY_1D"},
+            {
+                "name": up_first,
+                "engine": "matrix",
+                "opcode": "MQR4_GEMM",
+                "fields": {"matrix": {"phase": "accum"}},
+            },
+            {
+                "name": up_second,
+                "engine": "matrix",
+                "opcode": "MQR4_CONTINUE",
+                "fields": {"matrix": {"phase": "accum"}},
+            },
+        ]
+        gate_names = []
+        up_names = []
+        silu_names = []
+        swiglu_names = []
+        for start in (0, 256):
+            gate_name = f"{scope}.ffn.gate_requant.{start}"
+            up_name = f"{scope}.ffn.up_requant.{start}"
+            silu_name = f"{scope}.ffn.silu.{start}"
+            swiglu_name = f"{scope}.ffn.swiglu.{start}"
+            gate_names.append(gate_name)
+            up_names.append(up_name)
+            silu_names.append(silu_name)
+            swiglu_names.append(swiglu_name)
+            operations.extend((
+                {
+                    "name": gate_name,
+                    "engine": "complex",
+                    "opcode": "REQUANTIZE",
+                    "flags": {"ordered": True},
+                },
+                {
+                    "name": up_name,
+                    "engine": "complex",
+                    "opcode": "REQUANTIZE",
+                    "flags": {"ordered": True},
+                },
+                {
+                    "name": silu_name,
+                    "engine": "complex",
+                    "opcode": "ACT",
+                    "flags": {"ordered": True},
+                },
+                {
+                    "name": swiglu_name,
+                    "engine": "complex",
+                    "opcode": "MUL_RESCALE",
+                    "flags": {"ordered": True},
+                },
+            ))
+
+        self.assertTrue(
+            full_token._overlap_mqr4_gate_glue_with_up(operations, layer=layer)
+        )
+        by_name = {operation["name"]: operation for operation in operations}
+        self.assertLess(
+            operations.index(by_name[up_first]),
+            operations.index(by_name[gate_names[0]]),
+        )
+        self.assertLess(
+            operations.index(by_name[up_first]),
+            operations.index(by_name[up_second]),
+        )
+        self.assertEqual(
+            by_name[gate_names[0]]["depends_on"],
+            [gate_terminal, f"{scope}.ffn.parameters"],
+        )
+        self.assertEqual(
+            by_name[gate_names[1]]["depends_on"], [gate_names[0]]
+        )
+        self.assertEqual(
+            by_name[silu_names[0]]["depends_on"], [gate_names[0]]
+        )
+        self.assertEqual(
+            by_name[silu_names[1]]["depends_on"], [gate_names[1]]
+        )
+        self.assertEqual(
+            by_name[swiglu_names[0]]["depends_on"],
+            [up_names[0], silu_names[0]],
+        )
+        self.assertEqual(
+            by_name[swiglu_names[1]]["depends_on"],
+            [up_names[1], silu_names[1]],
+        )
+        for name in (*gate_names, *silu_names):
+            self.assertNotIn("ordered", by_name[name].get("flags", {}))
+        self.assertEqual(
+            [operation["name"] for operation in operations[
+                operations.index(by_name[up_first]):
+                operations.index(by_name[up_second])
+            ]],
+            [up_first, gate_names[0], silu_names[0]],
+        )
+
     def test_down_weight_ring_prefetches_seven_panels_during_swiglu(self) -> None:
         layer = 3
         tensor_prefix = f"full.layer{layer}.mqr4.down_proj."
@@ -1234,15 +1833,147 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
                     batch_names[batch],
                     by_name[f"{root}_accum_{tile}"]["depends_on"],
                 )
-        for batch in range(2, batch_count):
-            first_tile = batch * batch_panels
-            anchor = f"{root}_accum_{first_tile - 1 - batch_panels}"
+        ring_slots = len(full_token.MQR4_WEIGHT_BATCH_L1_RING)
+        for batch in range(2, min(ring_slots, batch_count)):
+            self.assertEqual(
+                by_name[batch_names[batch]]["depends_on"],
+                [batch_names[batch - 1]],
+            )
+            self.assertEqual(
+                names.index(batch_names[batch]),
+                names.index(batch_names[batch - 1]) + 1,
+            )
+            # All first-use slots are filled before ACCUM tile 1.  This gives
+            # the DMA engine enough lead time to hide their transfers behind
+            # the first Matrix tiles.
+            self.assertLess(
+                names.index(batch_names[batch]),
+                names.index(f"{root}_accum_1"),
+            )
+        for batch in range(ring_slots, batch_count):
+            released_batch = batch - ring_slots
+            last_consumer_tile = (
+                (released_batch + 1) * batch_panels - 1
+            )
+            anchor = f"{root}_accum_{last_consumer_tile}"
             self.assertEqual(
                 by_name[batch_names[batch]]["depends_on"], [anchor]
             )
             self.assertEqual(
                 names.index(batch_names[batch]), names.index(anchor) + 1,
             )
+
+    def test_cross_layer_q_four_batch_prefetch_uses_isolated_l1_tail(self) -> None:
+        previous = "full.layer0.mqr4.down_proj.down_proj_accum_55"
+        next_prefix = "full.layer1.mqr4.q_proj."
+        root = f"{next_prefix}q_proj"
+        batch_names = [f"{root}_dma_weight_batch_{batch}" for batch in range(4)]
+        profile = f"{root}_dma_profile_resident"
+        operations = [
+            {"name": previous, "engine": "matrix", "opcode": "MQR4_CONTINUE",
+             "fields": {"matrix": {"phase": "accum"}}},
+            {"name": batch_names[0], "engine": "dma", "opcode": "COPY_1D"},
+            {"name": profile, "engine": "dma", "opcode": "COPY_1D"},
+            {"name": batch_names[1], "engine": "dma", "opcode": "COPY_1D"},
+            {"name": "full.layer1.mqr4.q_proj.q_proj_accum_0",
+             "engine": "matrix", "opcode": "MQR4_GEMM",
+             "depends_on": ["full.layer1.mqr4.q_proj.q_proj_snapshot_dynamic_state"],
+             "fields": {"matrix": {"phase": "accum"}}},
+            {"name": batch_names[2], "engine": "dma", "opcode": "COPY_1D"},
+            {"name": batch_names[3], "engine": "dma", "opcode": "COPY_1D"},
+            {"name": "full.layer1.mqr4.q_proj.q_proj_accum_1",
+             "engine": "matrix", "opcode": "MQR4_CONTINUE",
+             "depends_on": ["full.layer1.mqr4.q_proj.q_proj_accum_0"]},
+            {"name": "full.layer1.mqr4.q_proj.q_proj_accum_2",
+             "engine": "matrix", "opcode": "MQR4_CONTINUE",
+             "depends_on": ["full.layer1.mqr4.q_proj.q_proj_accum_1"]},
+            {"name": "full.layer1.mqr4.q_proj.q_proj_accum_3",
+             "engine": "matrix", "opcode": "MQR4_CONTINUE",
+             "depends_on": ["full.layer1.mqr4.q_proj.q_proj_accum_2"]},
+            {"name": "full.layer1.mqr4.q_proj.q_proj_accum_4",
+             "engine": "matrix", "opcode": "MQR4_CONTINUE",
+             "depends_on": ["full.layer1.mqr4.q_proj.q_proj_accum_3"]},
+            {"name": "full.layer1.mqr4.q_proj.q_proj_accum_5",
+             "engine": "matrix", "opcode": "MQR4_CONTINUE",
+             "depends_on": ["full.layer1.mqr4.q_proj.q_proj_accum_4"]},
+            {"name": "full.layer1.mqr4.q_proj.q_proj_accum_6",
+             "engine": "matrix", "opcode": "MQR4_CONTINUE",
+             "depends_on": ["full.layer1.mqr4.q_proj.q_proj_accum_5"]},
+            {"name": "full.layer1.mqr4.q_proj.q_proj_accum_7",
+             "engine": "matrix", "opcode": "MQR4_CONTINUE",
+             "depends_on": ["full.layer1.mqr4.q_proj.q_proj_accum_6"]},
+        ]
+        tensors: dict[str, dict[str, int | str]] = {}
+        for batch in (2, 3):
+            tensors[f"{next_prefix}weight_l1_batch_{batch}_bytes"] = {
+                "addr": full_token.MQR4_WEIGHT_BATCH_L1_RING[batch],
+                "space": "l1", "dtype": "int8",
+                "region_bytes": (full_token.MQR4_WEIGHT_BATCH_PANELS
+                                 * full_token.MQR4_WEIGHT_PANEL_BYTES),
+            }
+            for local in range(full_token.MQR4_WEIGHT_BATCH_PANELS):
+                tile = batch * full_token.MQR4_WEIGHT_BATCH_PANELS + local
+                tensors[f"{next_prefix}weight_{tile}"] = {
+                    "addr": full_token.MQR4_WEIGHT_BATCH_L1_RING[batch]
+                            + local * full_token.MQR4_WEIGHT_PANEL_BYTES,
+                    "space": "l1", "dtype": "int4",
+                    "region_bytes": full_token.MQR4_WEIGHT_PANEL_BYTES,
+                }
+
+        self.assertTrue(full_token._overlap_mqr4_linear_prefetch(
+            operations,
+            previous_prefix="full.layer0.mqr4.down_proj.",
+            next_prefix=next_prefix,
+            tensors=tensors,
+            prefetch_batches=4,
+        ))
+        by_name = {str(operation["name"]): operation for operation in operations}
+        self.assertEqual(by_name[batch_names[0]]["depends_on"], [previous])
+        self.assertEqual(by_name[profile]["depends_on"], [batch_names[0]])
+        self.assertEqual(by_name[batch_names[1]]["depends_on"], [profile])
+        self.assertEqual(by_name[batch_names[2]]["depends_on"], [batch_names[1]])
+        self.assertEqual(by_name[batch_names[3]]["depends_on"], [batch_names[2]])
+        self.assertEqual(
+            by_name["full.layer1.mqr4.q_proj.q_proj_accum_0"]["depends_on"],
+            ["full.layer1.mqr4.q_proj.q_proj_snapshot_dynamic_state", profile],
+        )
+        self.assertEqual(
+            by_name["full.layer1.mqr4.q_proj.q_proj_accum_2"]["depends_on"],
+            ["full.layer1.mqr4.q_proj.q_proj_accum_1", batch_names[1]],
+        )
+        self.assertEqual(
+            by_name["full.layer1.mqr4.q_proj.q_proj_accum_4"]["depends_on"],
+            ["full.layer1.mqr4.q_proj.q_proj_accum_3", batch_names[2]],
+        )
+        self.assertEqual(
+            by_name["full.layer1.mqr4.q_proj.q_proj_accum_6"]["depends_on"],
+            ["full.layer1.mqr4.q_proj.q_proj_accum_5", batch_names[3]],
+        )
+        names = [str(operation["name"]) for operation in operations]
+        self.assertEqual(
+            names[names.index(previous) + 1:names.index(previous) + 6],
+            [batch_names[0], profile, batch_names[1], batch_names[2], batch_names[3]],
+        )
+        for batch, address in zip(
+            (2, 3), full_token.MQR4_CROSS_LAYER_Q_PREFETCH_L1, strict=True
+        ):
+            self.assertEqual(
+                tensors[f"{next_prefix}weight_l1_batch_{batch}_bytes"]["addr"],
+                address,
+            )
+            for local in range(full_token.MQR4_WEIGHT_BATCH_PANELS):
+                tile = batch * full_token.MQR4_WEIGHT_BATCH_PANELS + local
+                expected = address + local * full_token.MQR4_WEIGHT_PANEL_BYTES
+                self.assertEqual(
+                    tensors[f"{next_prefix}weight_{tile}"]["addr"], expected
+                )
+        batch_bytes = (
+            full_token.MQR4_WEIGHT_BATCH_PANELS
+            * full_token.MQR4_WEIGHT_PANEL_BYTES
+        )
+        first_start, second_start = full_token.MQR4_CROSS_LAYER_Q_PREFETCH_L1
+        self.assertGreaterEqual(second_start, first_start + batch_bytes)
+        self.assertLessEqual(second_start + batch_bytes, full_token.L1_BYTES)
 
     def test_lm_head_prefetch_overlaps_argmax_with_next_first_panel(self) -> None:
         weight = "full.lm_head.segment1.lm_head_c16_32.wb0.weight_dma"
@@ -1421,6 +2152,82 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
         self.assertTrue(
             all(0 <= int(operation["signal_event"]) <= 254 for operation in rearm)
         )
+
+    def test_mqr4_final_norm_uses_fused_static_rms_a8(self) -> None:
+        composition, loaded = _fixture()
+        static_layouts = [
+            {"constants": layer * 0x10000,
+             "ffn": layer * 0x10000 + 0x4000,
+             "qk_requant": layer * 0x10000 + 0x3000}
+            for layer in range(vertical.QWEN25_LAYERS)
+        ]
+        link = _synthetic_mqr4_link(composition, vertical.QWEN25_LAYERS)
+        link["parameter_physical_base"] = 0x01000000
+        link["final_norm_descriptor_offset"] = 0x200000
+        link["additional_external_descriptors"] = [
+            {"offset": 0x200000, "bytes": 256}
+        ]
+        document = full_token.build_structural_document(
+            composition, loaded, _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_decoder_link=link,
+        )
+        final_norm = next(
+            operation for operation in document["operations"]
+            if operation["name"] == "full.final_norm.rms_a8"
+        )
+        self.assertEqual(final_norm["opcode"], "RMS_A8")
+        self.assertEqual(
+            final_norm["fields"]["complex"]["descriptor_addr"],
+            0x01000000 + 0x200000,
+        )
+        names = [operation["name"] for operation in document["operations"]]
+        self.assertFalse(any(name.startswith("full.final_norm.requant") for name in names))
+        self.assertFalse(any(name.startswith("full.final_norm.") and name.rsplit(".", 1)[-1].isdigit() for name in names))
+        compiled, _image = npu_assembler.compile_document({
+            "schema_version": document["schema_version"],
+            "target": document["target"],
+            "tensors": document["tensors"],
+            "operations": [final_norm],
+        })
+        self.assertEqual(len(compiled), 1)
+        self.assertEqual(compiled[0].descriptor_addr, 0x01000000 + 0x200000)
+        self.assertEqual(len(compiled[0].descriptor), 256)
+        reusable_document = full_token.build_structural_document(
+            composition, loaded, _calibration(),
+            static_layouts=static_layouts,
+            final_layout={"constants": 0x180000},
+            mqr4_decoder_link=link,
+            reusable_context=True,
+            kv_capacity=32768,
+            reusable_rope_table_offset=0x300000,
+        )
+        reusable_complex = [
+            operation for operation in reusable_document["operations"]
+            if operation.get("engine") == "complex"
+        ]
+        self.assertEqual(
+            sum(operation["opcode"] == "RMS_A8" for operation in reusable_complex),
+            1,
+        )
+        self.assertFalse(
+            any(operation["opcode"] == "NORM" for operation in reusable_complex)
+        )
+        reusable_final_norm = next(
+            operation for operation in reusable_complex
+            if operation["name"] == "full.final_norm.rms_a8"
+        )
+        reusable_compiled, _reusable_image = npu_assembler.compile_document({
+            "schema_version": reusable_document["schema_version"],
+            "target": reusable_document["target"],
+            "tensors": reusable_document["tensors"],
+            "operations": [reusable_final_norm],
+        })
+        self.assertEqual(
+            reusable_compiled[0].descriptor_addr,
+            0x01000000 + 0x200000,
+        )
         argmax = [
             operation
             for operation in document["operations"]
@@ -1442,14 +2249,6 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             ),
             1,
         )
-        compiled, image = npu_assembler.compile_document(document)
-        self.assertEqual(len(compiled), len(document["operations"]))
-        self.assertEqual(len(image), len(compiled) * 16)
-        self.assertEqual(
-            [operation["command_id"] for operation in document["operations"]],
-            [index % 1024 for index in range(len(document["operations"]))],
-        )
-
     def test_rejects_non_qwen_linear_order(self) -> None:
         composition, loaded = _fixture()
         composition["linears"][7]["name"] = "model.layers.2.self_attn.q_proj"

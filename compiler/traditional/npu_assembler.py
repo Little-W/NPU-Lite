@@ -3006,10 +3006,10 @@ def encode_complex_payload(
         matrix_tiled_c = fields.get("matrix_tiled_c", False)
         if not isinstance(matrix_tiled_c, bool):
             raise fail(f"{location}.matrix_tiled_c", "must be true or false")
-        if matrix_tiled_c and (source_dtype != "int8" or rows != 1):
+        if matrix_tiled_c and (source_dtype not in ("int8", "int16") or rows != 1):
             raise fail(
                 f"{location}.matrix_tiled_c",
-                "requires one row of INT8 Matrix compact-C input",
+                "requires one row of INT8/INT16 Matrix compact-C input",
             )
         if (
             common.get("src1") is not None

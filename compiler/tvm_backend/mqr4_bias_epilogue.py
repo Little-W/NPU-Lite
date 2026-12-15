@@ -530,9 +530,6 @@ def add_mqr4_v2_batched_bias_epilogue(
     prefix = operations[:final0_index]
     final_stream = operations[final0_index:]
     if not ones_preloaded:
-        original_dependencies = list(
-            final_stream[0].get("depends_on", [])
-        )
         load: dict[str, Any] = {
             "name": ones_load_name,
             "engine": "dma",
@@ -542,8 +539,11 @@ def add_mqr4_v2_batched_bias_epilogue(
                 "dma": {"shape": [ones_elements], "count": ones_elements},
             },
         }
-        if original_dependencies:
-            load["depends_on"] = original_dependencies
+        # The multiplicand is a compile-time constant in a dedicated L1
+        # scratch range.  Waiting for Matrix REDUCE here made this DMA a
+        # serial bubble between FINAL and the Complex MAC.  Leave the load
+        # independent so the DMA engine can fill it while Matrix finishes;
+        # every MAC below still waits for this producer event.
         prefix.append(load)
 
     rewritten = list(prefix)

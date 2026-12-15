@@ -31,6 +31,11 @@ from compiler.tvm_backend import qwen25_32k_context as context_contract
 FORMAT = "transformer_npu.qwen25_static_qkv_vertical_slice.v1"
 L1_BYTES = 1 << 20
 GADDR_WINDOW_BYTES = 1 << 24
+# Keep the live input index out of the aggressively reused activation arena.
+# The Q25FUL2 command graph can overlap its first GATHER_ND index read with
+# later L1 traffic; placing this 4-byte index in the otherwise-unused final
+# 16-byte L1 slot prevents an activation write from corrupting the gather
+# index while preserving the 1 MiB L1 and existing gather descriptor ABI.
 TOKEN_INDEX_L1 = L1_BYTES - 16
 EMBEDDING_L1 = 0x11000
 NORM_GAMMA_L1 = 0x12000

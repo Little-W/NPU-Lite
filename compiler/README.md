@@ -141,7 +141,7 @@ manifest 的 `generated_persistent_session` 会明确为 `false`。
 
 静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
 
-`transformer_npu` 后端会自动选取静态形状、INT4、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。Direct 支持同类型 W4A4、INT8、INT16，也支持 INT8 activation 与 packed INT4 constant weight 的 W4A8，以及 LFM2 原生 Q6_K 的 W6A8 M=1 分块投影。每个 PE 的 16 个 4×4 叶乘法器在 W4A4 下独立工作，每拍完成 16 个 MAC；W4A8 用两个叶乘法器组合一个 8×4 乘积，每拍完成 8 个 MAC。4 个物理 PE 的 W4A4/W4A8 峰值分别为 64/32 MAC/cycle；W6A8、同类型 INT8 与 INT16 分别为 16/16/4 MAC/cycle。W4A4/W4A8/W6A8 的单条 K 上限分别为 511/4864/2048；模型维度超过上限时，编译器自动生成多个地址对齐的 K 段。所有被选入 Direct 的模型统一使用紧凑 A 面板。自然行布局与紧凑面板字节完全一致的 M=1 输入可直接别名为紧凑 A，并启用连续 64B 的紧凑 C，使 Matrix 结果直接进入后续 NPU 算子或 DMA。常量 B 在编译或部署包导出时完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 布局。目标 Runtime 不再整理常量权重。官方 AWQ W4A8 的最终 Linear 输出使用 Matrix `MQR1`/`MQR2` profile 完成非对称 zero-point correction、Q31 RNE 和 packed 写回；W4A4 的 M=1 最终输出复用 32-lane Matrix epilogue 和 MQR1，一次提交 16 个输出列。Qwen 的对称 W4A8 路径使用省略重复 header 的 128-byte MQR2，一般 affine 路径继续使用 192-byte MQR1。普通整数 MatMul 输出 INT32。通用静态 AOT 的旧 QDQ lowering 在尚未转换为 Matrix profile 时仍会生成独立重量化任务。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
+`transformer_npu` 后端会自动选取静态形状、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。Direct 支持同类型 INT8、INT16，INT8 activation 与 packed INT4 constant weight 的 W4A8，以及 LFM2 原生 Q6_K 的 W6A8 M=1 分块投影；W4A4 MatMul 已禁用。W4A8 每个 PE 每拍完成 8 个 MAC，4 个物理 PE 的峰值为 32 MAC/cycle；W6A8、同类型 INT8 与 INT16 分别为 16/16/4 MAC/cycle。W4A8/W6A8 的单条 K 上限分别为 4864/2048；模型维度超过上限时，编译器自动生成多个地址对齐的 K 段。所有被选入 Direct 的模型统一使用紧凑 A 面板。自然行布局与紧凑面板字节完全一致的 M=1 输入可直接别名为紧凑 A，并启用连续 64B 的紧凑 C，使 Matrix 结果直接进入后续 NPU 算子或 DMA。常量 B 在编译或部署包导出时完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 布局。目标 Runtime 不再整理常量权重。官方 AWQ W4A8 的最终 Linear 输出使用 Matrix `MQR1`/`MQR2` profile 完成非对称 zero-point correction、Q31 RNE 和 packed 写回。Qwen 的对称 W4A8 路径使用省略重复 header 的 128-byte MQR2，一般 affine 路径继续使用 192-byte MQR1。普通整数 MatMul 输出 INT32。通用静态 AOT 的旧 QDQ lowering 在尚未转换为 Matrix profile 时仍会生成独立重量化任务。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
 
 LFM2.5-350M-QAD 的 GGUF 导入遵循原生量化优先策略：Q4_0 只重排量化码并保留每 32 个权重的 block scale；Q6_K 的 signed 6-bit 量化码和每 16 个权重的原生 scale 由 `pack_q6_k_direct_w6a8()` 无损重排，并由 `plan_native_q6_w6a8_linear()` 生成固定地址计划。`DIRECT_GEMM` 的 `b_q6` 模式在 M=1 下每 16 个 K 输出一行 INT32 部分和，后继 `FP32_REDUCE_MAC` 应用原生 scale；Assembler、Driver、CModel 和 RTL 使用同一编码与限制。Q6_K 不能被隐式重量化成 Q4_0；实验性 Q6_K→Q4_0 必须由调用方显式开启，且产物携带量化来源标记。硬件映射、带宽预算和精度门禁见 [LFM2.5-350M 部署与 W4A8 设计](../docs/LFM2.5-350M部署与W4A8设计.md)。
 
@@ -557,14 +557,14 @@ PACK/SPLIT 写入 tile。这样，每个有效元素和尾部填充位置都有�
 不会依赖 L1 SRAM 的上电内容。CModel 新建内存时恰好为零，不代表硬件 L1
 在复位后自动清零。
 
-A、B 必须使用相同的数据类型。普通 GEMM/BMM 只能为 INT8 或 INT16；
-packed INT4 的同类型 W4A4 以及作为 W4A8 B 权重的模式只对 `DIRECT_GEMM` 开放。GEMM 和 BMM
+普通 GEMM/BMM 只接受同类型 INT8 或 INT16；
+`DIRECT_GEMM` 额外支持 INT8 activation 与 packed INT4 B 权重的 W4A8。W4A4 不受支持。GEMM 和 BMM
 中的保留位必须写成 0。GEMM_ZERO 的 A、B、bias、K、保留位和
 `requant_shift` 字段均为 0。
 
 `DIRECT_GEMM` 每条命令直接编码 1～16 的逻辑 M/N。兼容 C 使用固定 16×16
 物理面板；M=1 可设置 `compact_c=1`，把 16 个 INT32 结果写成连续 64 byte。
-W4A4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384。W6A8 只用于 M=1 原生 Q6_K 分块部分和。A/B 输入与 partial 的 L1 地址、stride 和 region size 均由编译器写入指令；M=1 A 流水缓存每条命令的实际装载量由 K 和数据格式确定，不使用模型相关 RTL 参数。超过单条容量时由编译器静态切 K 段。Matrix 重量化 profile 使用拆分在 M/N 高位和低标志区的 10-bit slot 编号，0 保持 INT32 输出，1～1023 选择 `PARAM_L1_BASE + profile×64`；MQR1 占 3 个 slot，W4A8 对称 MQR2 占 2 个 slot。M/N 的有效低 4 bit 仍直接编码 1～16，旧命令的高位为 0，语义保持兼容。
+W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384。W6A8 只用于 M=1 原生 Q6_K 分块部分和。A/B 输入与 partial 的 L1 地址、stride 和 region size 均由编译器写入指令；M=1 A 流水缓存每条命令的实际装载量由 K 和数据格式确定，不使用模型相关 RTL 参数。超过单条容量时由编译器静态切 K 段。Matrix 重量化 profile 使用拆分在 M/N 高位和低标志区的 10-bit slot 编号，0 保持 INT32 输出，1～1023 选择 `PARAM_L1_BASE + profile×64`；MQR1 占 3 个 slot，W4A8 对称 MQR2 占 2 个 slot。M/N 的有效低 4 bit 仍直接编码 1～16，旧命令的高位为 0，语义保持兼容。
 编译器对全部 Direct 任务设置 `compact_a=1`：每个 K group
 的 A 占用分别为 INT8 的 `8ceil(M/2)` byte 和 INT16 的
 `8ceil(M/4)` byte，每个 16 行 tile 起始地址保持 64 byte 对齐。常量 B 的无效
@@ -741,18 +741,10 @@ conda run -n tf_2_18 python compiler/traditional/npu_model_compiler.py \
 
 `kt` 和 `nt` 同时决定编译器生成的 Matrix-B 数据排列方式，也决定 RTL 读取 B 数据时的地址步长。当前硬件按 `16×8` 的小块读取，因此编译器会拒绝其他 `kt` 或 `nt` 值，避免生成能够通过编译但会被硬件按错误地址读取的模型。`mt` 只影响模型在 M 方向的任务拆分，可以按目标实例配置。
 
-外积阵列的每个 PE 含 16 个 4×4 基础乘法器。设 PE 阵列尺寸为 $R_\mathrm{pe}\times C_\mathrm{pe}$，则 PE 数与基础乘法器数为：
+外积阵列的每个 PE 复用 8 个有符号 4×8 乘法单元实现 W4A8、INT8/W6A8 与 INT16。设 PE 阵列尺寸为 $R_\mathrm{pe}\times C_\mathrm{pe}$，则 $P=R_\mathrm{pe}C_\mathrm{pe}$；当前 4 个物理 PE 每周期合计提供 32 W4A8、16 INT8/W6A8 或 4 INT16 MAC。逻辑接口仍有 16 个输出 lane，由四个物理 PE 分四相位覆盖。
 
-$$
-P=R_\mathrm{pe}C_\mathrm{pe},\qquad
-M=16P.
-$$
-
-其中，$P$ 是 PE 数，$M$ 是 4×4 基础乘法器数。当前逻辑接口有 16 个输出 lane，4 个物理 PE 分四相位覆盖它们，共使用 64 个基础乘法器。
-
-W4A4 模式下，一个 Direct Matrix PE 在一个计算周期读取 16 个 packed INT4 激活和权重并完成 16 个 MAC；W4A8 每周期读取 8 个 INT8 激活与 8 个 packed INT4 权重。packed INT4 字节的低半字节为偶数元素，高半字节为奇数元素，尾部奇数个元素时最后一个高半字节补零。同类型 INT8 每周期读取 4 个 K 元素，INT16 每周期读取 1 个 K 元素。16 个 4×4 基础乘法器分别形成 16 个 4×4、组合为 8 个 8×4、4 个 8×8 或 1 个 16×16 乘积，并进入 4×signed16、2×signed32 或 1×signed64 累加器。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。只有显式 `DIRECT_GEMM` 使用专用 Panel 布局；所有 Matrix 乘法共享这一套 4-PE、16-lane 逻辑阵列。
-
-普通 Matrix 指令仍由 Scalar 控制器负责逐元素地址生成、局部部分和、bias 和后处理，但乘法请求转换为 `array_uop`，交给同一套可重构 PE 阵列执行。BMM 和带 bias 的任务使用这条控制路径；满足 Direct 条件的矩阵和 M/N 尾块优先生成 `DIRECT_GEMM`。编译器为 A 分配紧凑面板，并在编译期对常量 B 补零和重排；Runtime 只需转换尚为行主序的动态 A，C 仅还原逻辑结果范围。packed INT4 对 `DIRECT_GEMM` 开放同类型 W4A4 和 W4A8 权重模式，普通 Scalar 控制路径继续拒绝 INT4。Vector `MUL/FMA` 使用独立 Vector Multiply Unit，可与 Matrix PE 阵列并行。`base_mul_rows` 和 `base_mul_cols` 必须是正整数且能被 4 整除，用于确定共享 Matrix PE 阵列的尺寸。大矩阵的输出块组尺寸按 L1 工作集和 A/B 复用收益选择；Task Table 容量只决定组内命令需要分为多少轮准入。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
+W4A4 模式已禁用；最低支持的矩阵乘法模式为 W4A8，一个 PE 每周期读取 8 个 INT8 激活与 8 个 packed INT4 权重。packed INT4 字节的低半字节为偶数元素，高半字节为奇数元素，尾部奇数个元素时最后一个高半字节补零。同类型 INT8/W6A8 每周期完成 4 个 K 元素乘积，INT16 每周期完成 1 个乘积。8 个 4×8 单元在 W4A8 下各处理一个 activation-byte/weight-nibble 对；INT8/W6A8 下以两个半字节部分积组合一个 8×8 乘积；INT16 下以八个分段部分积组合一个 16×16 乘积。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。只有显式 `DIRECT_GEMM` 使用专用 Panel 布局；所有 Matrix 乘法共享这一套 4-PE、16-lane 逻辑阵列。
+普通 Matrix 指令仍由 Scalar 控制器负责逐元素地址生成、局部部分和、bias 和后处理，但乘法请求转换为 `array_uop`，交给同一套可重构 PE 阵列执行。BMM 和带 bias 的任务使用这条控制路径；满足 Direct 条件的矩阵和 M/N 尾块优先生成 `DIRECT_GEMM`。编译器为 A 分配紧凑面板，并在编译期对常量 B 补零和重排；Runtime 只需转换尚为行主序的动态 A，C 仅还原逻辑结果范围。packed INT4 仅作为 `DIRECT_GEMM` 的 W4A8 权重格式开放；W4A4 和普通 Scalar INT4 MatMul 均拒绝。Vector `MUL/FMA` 使用独立 Vector Multiply Unit，可与 Matrix PE 阵列并行。`base_mul_rows` 和 `base_mul_cols` 必须是正整数且能被 4 整除，用于确定共享 Matrix PE 阵列的尺寸。大矩阵的输出块组尺寸按 L1 工作集和 A/B 复用收益选择；Task Table 容量只决定组内命令需要分为多少轮准入。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
 
 RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间，不能在保持地址不变的同时另外选择 bank。低层 JSON IR、`runtime.json` 和 `manifest.json` 的 `l1_bank_statistics` 会明确写出 `bank_count`、`word_bytes`、`words_per_bank`、`bank_select_source` 和 `compiler_selects_bank=false`。生成的 C 头文件也提供 `L1_WORD_BYTES`、`L1_WORDS_PER_BANK` 和 `L1_COMPILER_SELECTS_BANK` 宏，避免把 `l1_banks` 误解成一个尚未实现的编译器选址开关。
 

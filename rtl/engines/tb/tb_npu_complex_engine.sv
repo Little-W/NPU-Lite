@@ -552,6 +552,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter in
   `include "tb_npu_complex_l1_upper_half_cases.svh"
   `include "tb_npu_complex_f2i_numeric_cases.svh"
   `include "tb_npu_rope_numeric_cases.svh"
+  `include "tb_npu_integer_argmax_cases.svh"
 `endif
 
   initial begin
@@ -573,12 +574,15 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter in
     if($test$plusargs("f2i_numeric_only")) begin
       check_f2i_numeric_edges(); $finish;
     end
+    if($test$plusargs("l1_upper_half_only")) begin
+      check_complex_l1_upper_half(); $finish;
+    end
+    if($test$plusargs("argmax16_only")) begin
+      check_int16_tiled_argmax();$finish;
+    end
     if($test$plusargs("rope_numeric_only")) begin
       check_rope_numeric_events();
       $finish;
-    end
-    if($test$plusargs("l1_upper_half_only")) begin
-      check_complex_l1_upper_half(); $finish;
     end
     if($test$plusargs("wide_only")) begin
       check_fp16_wide_sum();
@@ -1369,6 +1373,7 @@ module tb_npu_complex_engine #(parameter bit FP16_FMA_ENABLED=1'b1, parameter in
     check_long_online_pv();
     check_fp16_wide_sum();
     check_rope_numeric_events();
+    check_int16_tiled_argmax();
 `endif
 
 

@@ -13,6 +13,7 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     ATTENTION_KV_HISTORY_L1,
     ATTENTION_PROBABILITY_PANEL_L1,
     KV_RECORD_BYTES,
+    L1_BYTES,
     LAYER0_OUTPUT_L1,
     K_PROJ_OUTPUT_L1,
     NORM_PARAMETER_BYTES,
@@ -29,6 +30,7 @@ from compiler.tvm_backend.qwen25_static_vertical_slice import (
     QWEN25_HIDDEN,
     QWEN25_KV_HEADS,
     QWEN25_QUERY_HEADS,
+    TOKEN_INDEX_L1,
     Qwen25VerticalSliceError,
     _layer0_kv_record_indices,
     _rope_coefficient_record,
@@ -119,6 +121,55 @@ def _minimal_ffn_projection(label: str, activation_dma: str | None) -> dict:
 
 
 class Qwen25StaticVerticalSliceTests(unittest.TestCase):
+    def test_full_token_gather_index_uses_reserved_l1_tail(self) -> None:
+        documents = (
+            _minimal_q_projection(),
+            _minimal_kv_projection("k"),
+            _minimal_kv_projection("v"),
+            _minimal_o_projection(),
+        )
+        segments = [
+            {"weight_image": {"offset": index * 4096},
+             "parameter_image": {"offset": index * 1024}}
+            for index in range(len(documents))
+        ]
+        document = build_document(
+            *documents,
+            projection_segments=segments,
+            constants_parameter_bytes=4096,
+            position=0,
+            kv_capacity=1129,
+        )
+
+        self.assertEqual(
+            document["tensors"]["full_token_index"]["addr"], TOKEN_INDEX_L1
+        )
+        self.assertEqual(TOKEN_INDEX_L1 % 16, 0)
+        self.assertLessEqual(TOKEN_INDEX_L1 + 4, L1_BYTES)
+        gather = next(
+            operation for operation in document["operations"]
+            if operation["name"] == "full.embedding.gather"
+        )
+        self.assertEqual(
+            gather["fields"]["common"]["aux0"], "full_token_index"
+        )
+
+        index_start = TOKEN_INDEX_L1
+        index_end = index_start + 4
+        for name, tensor in document["tensors"].items():
+            if name == "full_token_index" or tensor.get("space") != "l1":
+                continue
+            size = int(tensor.get("region_bytes", 0))
+            if size <= 0:
+                continue
+            start = int(tensor["addr"])
+            end = start + size
+            self.assertTrue(
+                index_end <= start or end <= index_start,
+                f"input token index overlaps L1 tensor {name} "
+                f"[{start:#x}, {end:#x})",
+            )
+
     def test_layer_major_history_plan_keeps_one_mib_l1_and_tiles_long_context(self) -> None:
         token_bytes = 512
         self.assertEqual(
@@ -344,6 +395,7 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             and operation["fields"]["control"]["target"] == "src0_aref"
         )
         self.assertEqual(source_patch["fields"]["control"]["stride_bytes"], 512)
+        self.assertEqual(source_patch["fields"]["control"]["position_bias"], 128)
         operations = document["operations"]
         scatter_index = next(
             index for index, operation in enumerate(operations)
@@ -571,6 +623,38 @@ class Qwen25StaticVerticalSliceTests(unittest.TestCase):
             if item["name"].endswith(".kv_history.copy_initial")
         )
         self.assertEqual(history_copy["fields"]["dma"]["count"], 32 * 512)
+        prefetch_index = next(
+            index for index, item in enumerate(operations)
+            if item["name"].endswith(".kv_history.prefetch_next")
+        )
+        prefetch_patch = operations[prefetch_index - 1]
+        self.assertEqual(prefetch_patch["opcode"], "CONTEXT_PATCH")
+        self.assertEqual(
+            prefetch_patch["fields"]["control"],
+            {"target": "src0_aref", "stride_bytes": 512,
+             "wrap_log2": 7, "position_bias": 32,
+             "position_source": "loop_chunk"},
+        )
+        prefetch_guard = operations[prefetch_index - 2]
+        self.assertEqual(prefetch_guard["opcode"], "CONTEXT_GUARD")
+        self.assertEqual(
+            prefetch_guard["fields"]["control"],
+            {"predicate": "valid_tokens_le", "compare_value": 32,
+             "skip_commands": 2},
+        )
+        last_qk_index = max(
+            index for index, item in enumerate(operations)
+            if ".reusable_attention.chunk0.qk." in item["name"]
+            and item["opcode"] == "REQUANTIZE"
+        )
+        first_pv_index = next(
+            index for index, item in enumerate(operations)
+            if item["opcode"] == "ONLINE_SOFTMAX_PV"
+        )
+        self.assertLess(last_qk_index, prefetch_index)
+        self.assertLess(prefetch_index, first_pv_index)
+        self.assertNotIn("ordered", operations[prefetch_index].get("flags", {}))
+        self.assertNotIn("ordered", operations[first_pv_index].get("flags", {}))
         self.assertEqual(
             sum(item["opcode"] == "DIRECT_GEMM" for item in operations),
             2 * QWEN25_QUERY_HEADS,

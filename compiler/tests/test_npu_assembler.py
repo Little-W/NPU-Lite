@@ -1649,6 +1649,12 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((operation.payload >> 13) & 0x1, 0)
         self.assertEqual((operation.payload >> 12) & 0x1, 1)
 
+        document["tensors"]["logits"]["dtype"] = "int16"
+        operations, _commands = npu_assembler.compile_document(document)
+        _low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 16) & 3, 3)
+        self.assertEqual((operations[0].payload >> 12) & 1, 1)
+
         document["operations"][0]["fields"]["complex"]["matrix_tiled_c"] = False
         document["tensors"]["logits"]["dtype"] = "int32"
         document["operations"][0]["fields"]["complex"][
@@ -2420,6 +2426,59 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual(operations[0].engine_opcode, 0x47)
         self.assertEqual(operations[0].descriptor, b"")
 
+    def test_mqr4_batch_v4_encodes_row_count_and_compact_ranges(self) -> None:
+        tensors = {
+            "source": {"addr": 0x1000, "space": "l1", "dtype": "int32",
+                       "region_bytes": 2048},
+            "weights": {"addr": 0x2000, "space": "l1", "dtype": "int4",
+                        "region_bytes": 2048},
+            "profile": {"addr": 0x3000, "space": "l1", "dtype": "int4",
+                        "region_bytes": 192},
+            "output": {"addr": 0x4000, "space": "l1", "dtype": "int16",
+                       "region_bytes": 64},
+            "codes": {"addr": 0x5000, "space": "l1", "dtype": "int8",
+                      "region_bytes": 512},
+            "wide": {"addr": 0x6000, "space": "l1", "dtype": "int32",
+                     "region_bytes": 256},
+            "shifts": {"addr": 0x7000, "space": "l1", "dtype": "int8",
+                       "region_bytes": 32},
+            "state": {"addr": 0x8000, "space": "l1", "dtype": "int8",
+                      "region_bytes": 128},
+            "summaries": {"addr": 0x8100, "space": "l1", "dtype": "int32",
+                          "region_bytes": 64},
+            "scale": {"addr": 0x9000, "space": "l1", "dtype": "int32",
+                      "region_bytes": 8},
+        }
+        operation = {
+            "name": "batch_accum", "engine": "matrix", "opcode": "MQR4_GEMM",
+            "fields": {
+                "common": {"src0": "source", "src1": "weights",
+                           "src2": "profile", "dst": "output",
+                           "aux0": "codes", "aux1": "wide"},
+                "matrix": {"descriptor_version": 4, "rows": 2,
+                           "phase": "accum", "n": 16, "k": 256,
+                           "tile_column_base": 0, "tile_columns": 16,
+                           "first_tile": True, "last_tile": True,
+                           "total_tiles": 1, "common_shifts": "shifts",
+                           "state": "state", "summaries": "summaries",
+                           "output_scale": "scale", "profile_entry_bytes": 4,
+                           "descriptor_addr": 0xA000},
+            },
+        }
+        document = {"schema_version": 1,
+                    "target": {"command_format": "cmd128"},
+                    "tensors": tensors, "operations": [operation]}
+        operations, _ = npu_assembler.compile_document(document)
+        descriptor = operations[0].descriptor
+        self.assertEqual(descriptor[0], 4)
+        self.assertEqual(struct.unpack_from("<III", descriptor, 0x40),
+                         (2, 16, 256))
+        self.assertEqual(struct.unpack_from("<Q", descriptor, 0x80)[0], 512)
+        self.assertEqual(struct.unpack_from("<I", descriptor, 0xC0)[0], 128)
+        operation["fields"]["matrix"]["rows"] = 1
+        with self.assertRaises(npu_assembler.CompileError):
+            npu_assembler.compile_document(document)
+
     def test_dynamic_a8_is_external_descriptor_only(self) -> None:
         document = {
             "schema_version": 1,
@@ -2647,59 +2706,6 @@ class AssemblerTests(unittest.TestCase):
             ],
         }
         with self.assertRaisesRegex(npu_assembler.CompileError, "earlier operation"):
-            npu_assembler.compile_document(document)
-
-    def test_mqr4_batch_v4_encodes_row_count_and_compact_ranges(self) -> None:
-        tensors = {
-            "source": {"addr": 0x1000, "space": "l1", "dtype": "int32",
-                       "region_bytes": 2048},
-            "weights": {"addr": 0x2000, "space": "l1", "dtype": "int4",
-                        "region_bytes": 2048},
-            "profile": {"addr": 0x3000, "space": "l1", "dtype": "int4",
-                        "region_bytes": 192},
-            "output": {"addr": 0x4000, "space": "l1", "dtype": "int16",
-                       "region_bytes": 64},
-            "codes": {"addr": 0x5000, "space": "l1", "dtype": "int8",
-                      "region_bytes": 512},
-            "wide": {"addr": 0x6000, "space": "l1", "dtype": "int32",
-                     "region_bytes": 256},
-            "shifts": {"addr": 0x7000, "space": "l1", "dtype": "int8",
-                       "region_bytes": 32},
-            "state": {"addr": 0x8000, "space": "l1", "dtype": "int8",
-                      "region_bytes": 128},
-            "summaries": {"addr": 0x8100, "space": "l1", "dtype": "int32",
-                          "region_bytes": 64},
-            "scale": {"addr": 0x9000, "space": "l1", "dtype": "int32",
-                      "region_bytes": 8},
-        }
-        operation = {
-            "name": "batch_accum", "engine": "matrix", "opcode": "MQR4_GEMM",
-            "fields": {
-                "common": {"src0": "source", "src1": "weights",
-                           "src2": "profile", "dst": "output",
-                           "aux0": "codes", "aux1": "wide"},
-                "matrix": {"descriptor_version": 4, "rows": 2,
-                           "phase": "accum", "n": 16, "k": 256,
-                           "tile_column_base": 0, "tile_columns": 16,
-                           "first_tile": True, "last_tile": True,
-                           "total_tiles": 1, "common_shifts": "shifts",
-                           "state": "state", "summaries": "summaries",
-                           "output_scale": "scale", "profile_entry_bytes": 4,
-                           "descriptor_addr": 0xA000},
-            },
-        }
-        document = {"schema_version": 1,
-                    "target": {"command_format": "cmd128"},
-                    "tensors": tensors, "operations": [operation]}
-        operations, _ = npu_assembler.compile_document(document)
-        descriptor = operations[0].descriptor
-        self.assertEqual(descriptor[0], 4)
-        self.assertEqual(struct.unpack_from("<III", descriptor, 0x40),
-                         (2, 16, 256))
-        self.assertEqual(struct.unpack_from("<Q", descriptor, 0x80)[0], 512)
-        self.assertEqual(struct.unpack_from("<I", descriptor, 0xC0)[0], 128)
-        operation["fields"]["matrix"]["rows"] = 1
-        with self.assertRaises(npu_assembler.CompileError):
             npu_assembler.compile_document(document)
 
 

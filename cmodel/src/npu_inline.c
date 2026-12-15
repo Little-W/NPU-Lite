@@ -1749,15 +1749,17 @@ static npu_status_t npu_inline_decode_complex(
             (desc->fp32_argmax_input != 0u &&
              source_dtype != NPU_DTYPE_INT32) ||
             (desc->matrix_tiled_c_input != 0u &&
-             (source_dtype != NPU_DTYPE_INT8 || desc->rows != 1u))) {
+             ((source_dtype != NPU_DTYPE_INT8 && source_dtype != NPU_DTYPE_INT16) ||
+              desc->rows != 1u))) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->matrix_tiled_c_input != 0u) {
+            uint32_t bytes = source_dtype == NPU_DTYPE_INT16 ? 2u : 1u;
             uint64_t last = (uint64_t)src_ref * 16u +
                 (uint64_t)((desc->length - 1u) / 16u) * 64u +
-                (uint64_t)((desc->length - 1u) % 16u);
+                (uint64_t)((desc->length - 1u) % 16u) * bytes;
             if (!npu_inline_address_in_range(
-                    NPU_SPACE_L1, last, 1u, limits)) {
+                    NPU_SPACE_L1, last, bytes, limits)) {
                 return NPU_STATUS_ADDR_FAULT;
             }
         }

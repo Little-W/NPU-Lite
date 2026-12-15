@@ -32,13 +32,13 @@ DMA_SRCS := \
 	dma/streams/npu_dma_axis_rx_stream.sv \
 	dma/streams/npu_dma_system_to_l1_stream.sv \
 	dma/datapath/npu_dma_l1_copy_pipeline.sv \
+	dma/datapath/npu_dma_l1_convert_admission.sv \
+	dma/datapath/npu_dma_l1_convert_pipeline.sv \
 	dma/datapath/npu_dma_l1_segment_cursor.sv \
 	dma/datapath/npu_dma_l1_segment_copy_admission.sv \
 	dma/datapath/npu_dma_l1_transpose_admission.sv \
 	dma/datapath/npu_dma_l1_transpose_cursor.sv \
 	dma/datapath/npu_dma_l1_transpose_pipeline.sv \
-	dma/datapath/npu_dma_l1_convert_admission.sv \
-	dma/datapath/npu_dma_l1_convert_pipeline.sv \
 	dma/control/npu_dma_controller.sv \
 	dma/npu_dma_engine.sv
 MATRIX_SRCS := \
@@ -162,7 +162,7 @@ COMPLEX_SRCS := \
 	complex/arithmetic/npu_complex_rope_pipeline.sv \
 	complex/streams/npu_complex_rope_stream.sv \
 	complex/streams/npu_complex_int8_lut_stream.sv \
-	complex/streams/npu_complex_int8_argmax_stream.sv \
+	complex/streams/npu_complex_integer_argmax_stream.sv \
 	complex/arithmetic/npu_complex_quant_pair_pkg.sv \
 	complex/arithmetic/npu_complex_quant_pair_pipeline.sv \
 	complex/streams/npu_complex_quant_stream.sv \

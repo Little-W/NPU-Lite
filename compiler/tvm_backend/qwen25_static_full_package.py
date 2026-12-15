@@ -695,7 +695,7 @@ def build_reusable_context_package(
     capacity_tokens: int,
     shared_artifacts: Mapping[str, Mapping[str, Any]],
     model: Mapping[str, Any] | None = None,
-    scalar_interface: Mapping[str, Any] | None = None,
+    scalar_interface: Mapping[str, Any],
     kv_element_bytes: int = 2,
     kv_layout: str = "layer-major-token-kv-head-dimension",
     manifest_path: Path | None = None,
@@ -736,10 +736,7 @@ def build_reusable_context_package(
             raise Qwen25StaticFullPackageError(
                 f"model.{name} does not match Qwen2.5-0.5B ({expected})"
             )
-    scalar = dict(scalar_interface or {
-        "input_token_l1": 0,
-        "output_token_l1": REUSABLE_OUTPUT_TOKEN_L1,
-    })
+    scalar = dict(scalar_interface)
     input_l1 = _integer(scalar.get("input_token_l1"), "scalar_interface.input_token_l1")
     output_l1 = _integer(scalar.get("output_token_l1"), "scalar_interface.output_token_l1")
 

@@ -165,6 +165,47 @@ def relocate_external_descriptors(
                 raise Qwen25Mqr4SocRelocationError("descriptor pointer violates SoC ABI")
             expected[old] = new
 
+    extra_descriptors = metadata.get("additional_external_descriptors", [])
+    if not isinstance(extra_descriptors, list):
+        raise Qwen25Mqr4SocRelocationError(
+            "additional_external_descriptors must be a list"
+        )
+    for index, record in enumerate(extra_descriptors):
+        if not isinstance(record, Mapping):
+            raise Qwen25Mqr4SocRelocationError(
+                f"additional_external_descriptors[{index}] must be an object"
+            )
+        offset = _integer(
+            record.get("offset"),
+            f"additional_external_descriptors[{index}].offset",
+        )
+        size = _integer(
+            record.get("bytes"),
+            f"additional_external_descriptors[{index}].bytes",
+            minimum=DESCRIPTOR_BYTES,
+        )
+        if offset % 64 or size % DESCRIPTOR_BYTES:
+            raise Qwen25Mqr4SocRelocationError(
+                f"additional descriptor range {index} is not ABI aligned"
+            )
+        if offset + size > source_parameter_bytes or offset + size > target_parameter_bytes:
+            raise Qwen25Mqr4SocRelocationError(
+                f"additional descriptor range {index} leaves the static parameter image"
+            )
+        if any(offset < stop and start < offset + size for start, stop in occupied):
+            raise Qwen25Mqr4SocRelocationError(
+                "additional descriptor range overlaps another descriptor range"
+            )
+        occupied.append((offset, offset + size))
+        for relative in range(offset, offset + size, DESCRIPTOR_BYTES):
+            old = source_parameter_base + relative
+            new = target_parameter_base + relative
+            if old % 64 or new % 64 or new < axi_guard_base or new >= guard_end:
+                raise Qwen25Mqr4SocRelocationError(
+                    "additional descriptor pointer violates SoC ABI"
+                )
+            expected[old] = new
+
     patched = bytearray(commands)
     seen: set[int] = set()
     relocated = 0

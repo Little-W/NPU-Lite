@@ -567,7 +567,7 @@ module npu_complex_engine #(
     .l1_rsp_status_i(l1_fabric_rsp.stream_l1_rsp_status)
   );
 
-  npu_complex_int8_argmax_stream u_int8_argmax_stream (
+  npu_complex_integer_argmax_stream u_integer_argmax_stream (
     .clk_i(clk_i),
     .reset_n(local_reset_n[6]),
     .task_valid_i(task_router_rsp.stream_task_valid && task_router_rsp.stream_argmax_q && !task_router_rsp.stream_quant_q),
@@ -576,6 +576,7 @@ module npu_complex_engine #(
     .src_base_i(task_router_rsp.launch_src0_base_q),
     .dst_base_i(task_router_rsp.launch_dst_base_q),
     .length_i(task_router_rsp.launch_length_q),
+    .input_int16_i(task_router_rsp.launch_src0_dtype_q==NPU_DTYPE_INT16),
     .slice_role_i(task_router_rsp.launch_slice_role_q),
     .done_valid_o(argmax_stream_done_valid),
     .done_ready_i(task_router_rsp.task_active_q && task_router_rsp.stream_selected_q &&

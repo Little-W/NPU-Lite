@@ -1273,6 +1273,25 @@ static int test_mqr4_descriptor(void)
         NPU_DRV_MQR4_COMPACT_WIDE_BYTES - 1u;
     CHECK(npu_drv_mqr4_descriptor_encode(
               &fields, &descriptor) == NPU_DRV_EINVAL);
+    fields.descriptor_version =
+        NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH;
+    fields.rows = 2u;
+    fields.source_bytes = 2048u;
+    fields.activation_codes_bytes = 512u;
+    fields.wide_accumulators_bytes = 272u;
+    fields.common_shifts_bytes = 48u;
+    fields.output_bytes = 80u;
+    fields.output_scale_bytes = 8u;
+    fields.state_bytes = 2u * NPU_DRV_MQR4_STATE_BYTES;
+    fields.summary_bytes = 4u * NPU_DRV_MQR4_SUMMARY_BYTES;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_OK);
+    CHECK(descriptor.bytes[0] ==
+          NPU_DRV_MQR4_DESC_VERSION_COMPACT_WIDE_BATCH);
+    CHECK(descriptor.bytes[0x40] == 2u);
+    fields.rows = 1u;
+    CHECK(npu_drv_mqr4_descriptor_encode(
+              &fields, &descriptor) == NPU_DRV_EINVAL);
     fields.descriptor_version = NPU_DRV_MQR4_DESC_VERSION_TILED;
     fields.wide_accumulators_bytes = 272u;
     fields.operand_ddr_mask = 1u;

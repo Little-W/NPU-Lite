@@ -100,7 +100,12 @@ class Qwen25ReusableContextTests(unittest.TestCase):
             output = root / "q25ful2.bin"
             result = package.build_reusable_context_package(
                 root / "command.bin", output, command_count=2,
-                capacity_tokens=4, shared_artifacts=shared, max_cycles=99,
+                capacity_tokens=4, shared_artifacts=shared,
+                scalar_interface={
+                    "input_token_l1": 0,
+                    "output_token_l1": package.REUSABLE_OUTPUT_TOKEN_L1,
+                },
+                max_cycles=99,
             )
             self.assertTrue(result["reusable_context"])
             self.assertEqual(result["context_capacity_tokens"], 4)
@@ -152,6 +157,10 @@ class Qwen25ReusableContextTests(unittest.TestCase):
                 package.build_reusable_context_package(
                     root / "command.bin", root / "bad.bin", command_count=1,
                     capacity_tokens=1, shared_artifacts=shared,
+                    scalar_interface={
+                        "input_token_l1": 0,
+                        "output_token_l1": package.REUSABLE_OUTPUT_TOKEN_L1,
+                    },
                 )
 
     def test_builder_rejects_nonzero_initial_kv(self) -> None:
@@ -181,6 +190,10 @@ class Qwen25ReusableContextTests(unittest.TestCase):
                 package.build_reusable_context_package(
                     root / "command.bin", root / "bad.bin", command_count=2,
                     capacity_tokens=4, shared_artifacts=shared,
+                    scalar_interface={
+                        "input_token_l1": 0,
+                        "output_token_l1": package.REUSABLE_OUTPUT_TOKEN_L1,
+                    },
                 )
 
 

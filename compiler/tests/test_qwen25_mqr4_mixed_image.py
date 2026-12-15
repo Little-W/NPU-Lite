@@ -68,6 +68,28 @@ def _fixture(
 
 
 class Qwen25Mqr4MixedImageTests(unittest.TestCase):
+    def test_per_column_int16_profiles_survive_parameter_window_crossing(self) -> None:
+        from compiler.tvm_backend.quantization_contract import (
+            MatrixRequantHeader, MatrixRequantEntry, pack_matrix_ultra_compact_requant_record,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);weights,parameters,legacy=_fixture(root)
+            header=MatrixRequantHeader("int16",0,0,-32768,32767,128,16,True)
+            profiles=[]
+            for tile in range(2):
+                entries=[MatrixRequantEntry((1<<30)+(tile*16+lane)*512000,
+                         31,(lane%16)-8,0) for lane in range(16)]
+                profiles.append(pack_matrix_ultra_compact_requant_record(header,entries))
+            parameters.write_bytes(b"".join(profiles))
+            with mock.patch.object(mixed.legacy_repack,"plan_repack",return_value=(legacy,weights,parameters)):
+                manifest=mixed.repack(root,root/"out",parameter_base_offset=mixed.WINDOW_BYTES-64)
+                mixed.verify(root,root/"out")
+            image=(root/"out"/mixed.PARAMETER_IMAGE_NAME).read_bytes()
+            self.assertEqual([s["parameter"]["kv_window"] for s in manifest["segments"]],[0,1])
+            for index,segment in enumerate(manifest["segments"]):
+                p=segment["parameter"];start=p["payload_offset"]
+                self.assertEqual(image[start:start+64],profiles[index])
+
     def test_decoder_source_is_already_tile_major(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

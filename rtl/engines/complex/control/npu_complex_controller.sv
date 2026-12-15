@@ -346,7 +346,8 @@ module npu_complex_controller #(
     packed_int4_dst && !control_q.col_q[0] && control_q.col_q + 1 < active_columns;
   wire [21:0] src0_addr = matrix_tiled_c_input
     ? control_q.src0_row_addr_q + {11'd0, control_q.col_q[7:4], 6'd0} +
-      {17'd0, control_q.col_q[3:0]}
+      (src0_dtype==NPU_DTYPE_INT16 ? {16'd0,control_q.col_q[3:0],1'b0}
+                                  : {17'd0,control_q.col_q[3:0]})
     : element_addr(control_q.src0_row_addr_q, {11'd0, control_q.col_q}, src0_dtype);
   wire norm_parameter_phase =
     opcode_q == NPU_COMPLEX_NORM && control_q.phase_q == PH_NORM_OUT;
