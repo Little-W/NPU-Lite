@@ -570,7 +570,6 @@ TARGETS = {
         ],
         "srcs": [
             "rtl/common/npu_sync_fifo.sv",
-            "rtl/engines/complex/memory/npu_complex_stream_l1_router.sv",
             "rtl/engines/complex/memory/npu_complex_l1_request_mux.sv",
             "rtl/engines/complex/memory/npu_complex_l1_fabric.sv",
         ],

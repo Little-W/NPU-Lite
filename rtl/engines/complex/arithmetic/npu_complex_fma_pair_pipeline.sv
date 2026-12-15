@@ -1,18 +1,18 @@
-/* 两条物理 Complex FMA 并行执行，各自使用两项响应 FIFO。 */
+// Complex 共享双通道物理 FMA 流水线封装：两条物理 FMA 并行执行，各自配备两项响应 FIFO。
 module npu_complex_fma_pair_pipeline #(
   parameter bit ENABLE_FP16 = 1'b1,
   parameter int unsigned PHYSICAL_PIPELINES = 2,
   parameter int unsigned FP16_ELEMENTS = 4,
   parameter bit NATIVE_INPUT_FAST_PATH = 1'b0
 ) (
-  input  logic clk_i,
-  input  logic reset_n,
-  input  logic clear_i,
-  input  logic fp16_i,
-  input  npu_complex_fma_lane_pkg::npu_complex_fma_lane_req_t req_i [2],
-  output logic [1:0] req_ready_o,
-  output npu_complex_fma_lane_pkg::npu_complex_fma_lane_rsp_t rsp_o [2],
-  input  logic [1:0] rsp_ready_i
+  input  wire                                                clk_i,       // 时钟
+  input  wire                                                reset_n,     // 低有效异步复位
+  input  wire                                                clear_i,     // 任务边界同步清除
+  input  wire                                                fp16_i,      // FP16 打包模式标志
+  input  wire npu_complex_fma_lane_pkg::npu_complex_fma_lane_req_t req_i [2],  // 双通道请求输入
+  output wire [1:0]                                          req_ready_o, // 双通道请求就绪
+  output wire npu_complex_fma_lane_pkg::npu_complex_fma_lane_rsp_t rsp_o [2],  // 双通道响应输出
+  input  wire [1:0]                                          rsp_ready_i  // 双通道响应就绪
 );
   import npu_complex_fma_lane_pkg::*;
   logic [1:0] pipe_valid, pipe_ready;

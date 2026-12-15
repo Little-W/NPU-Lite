@@ -75,7 +75,6 @@ rtl/engines/complex/descriptor/npu_complex_desc_decode.sv
 rtl/engines/complex/memory/npu_complex_mem_request_encode.sv
 rtl/engines/complex/arithmetic/npu_complex_i32_to_fp32_seq.sv
 rtl/engines/complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv
-rtl/engines/complex/memory/npu_complex_stream_l1_router.sv
 rtl/engines/complex/memory/npu_complex_l1_request_mux.sv
 rtl/engines/complex/descriptor/npu_complex_descriptor_validation.sv
 rtl/engines/complex/descriptor/npu_complex_qparam_validation.sv

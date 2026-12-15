@@ -1,6 +1,6 @@
 // Complex 共享 FMA 通道扩展与配对模块：
 // - PHYSICAL_PIPELINES == LOGICAL_LANES（如 8-lane/4-lane 全物理配置）：复用外部两条物理 FMA，
-//   补齐其余物理 lane，保持原子发射与退休，同时消除直连模式下 s_valid_i -> s_ready_o 组合回环。
+//   补齐其余物理 lane，保持原子发射与退休，同时将锁步附加通道的响应缓冲合并为单控制 FIFO 以压缩面积。
 // - PHYSICAL_PIPELINES == 2 && LOGICAL_LANES == 4：两拍时分复用外部双 FMA，按相位标记拼回四通道。
 module npu_complex_fma_pair_share #(
   parameter int unsigned PHYSICAL_PIPELINES = 2,
@@ -38,24 +38,31 @@ module npu_complex_fma_pair_share #(
   generate if (PHYSICAL_PIPELINES == LOGICAL_LANES) begin : g_quad
     // 复用外部两条 FMA，补齐 4/8 个物理 lane；整组原子发射和退休，
     // 不改变每个分子的逐 score 累加顺序，也不增加 L1 数据端口。
+    localparam int unsigned EXTRA_LANES = LOGICAL_LANES - 2;
     logic request_valid_q;
     logic [LOGICAL_LANES*64-1:0] a_q, b_q, c_q;
     logic [LOGICAL_LANES*6-1:0] tag_q;
-    wire [LOGICAL_LANES-3:0] extra_ready, extra_valid;
-    wire [(LOGICAL_LANES-2)*64-1:0] extra_result;
-    wire [(LOGICAL_LANES-2)*6-1:0] extra_tag;
-    // 所有附加物理 lane (g_extra[0..LOGICAL_LANES-3]) 共享同一 clear/issue/retire 且固定 FP32 模式，
-    // 严格锁步运行；仅采样 extra_ready[0]/extra_valid[0] 可消除 6 路归约门，缩短发射与退休反馈链。
+    wire [EXTRA_LANES-1:0] extra_ready;
+    wire [EXTRA_LANES-1:0] extra_raw_valid;
+    wire [EXTRA_LANES*64-1:0] extra_raw_result;
+    wire [EXTRA_LANES*6-1:0] extra_raw_tag;
+    wire extra_fifo_ready;
+    wire extra_fifo_valid;
+    wire unused_extra_fifo_empty;
+    wire [EXTRA_LANES*64-1:0] extra_result;
+    wire [EXTRA_LANES*6-1:0] extra_tag;
+    // 所有附加物理 lane (g_extra[0..EXTRA_LANES-1]) 共享同一 clear/issue/retire 且固定 FP32 模式，
+    // 严格锁步运行；合并为单个宽位锁步响应 FIFO，消除重复的 FIFO 控制寄存器与指针逻辑。
     wire all_lanes_ready = (&p_ready_i) && extra_ready[0] && !clear_i;
     wire issue = request_valid_q && all_lanes_ready;
-    wire valid = (&r_valid_i) && extra_valid[0] && !clear_i;
+    wire valid = (&r_valid_i) && extra_fifo_valid && !clear_i;
     wire all_m_ready = &m_ready_i;
     wire retire = valid && all_m_ready;
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i or negedge reset_n) if (reset_n && !clear_i) begin
-      assert (extra_ready == {(LOGICAL_LANES-2){extra_ready[0]}})
+      assert (extra_ready == {EXTRA_LANES{extra_ready[0]}})
         else $fatal(1, "extra FMA lanes ready lockstep mismatch");
-      assert (extra_valid == {(LOGICAL_LANES-2){extra_valid[0]}})
+      assert (extra_raw_valid == {EXTRA_LANES{extra_raw_valid[0]}})
         else $fatal(1, "extra FMA lanes valid lockstep mismatch");
     end
 `endif
@@ -69,25 +76,35 @@ module npu_complex_fma_pair_share #(
     assign r_ready_o = {2{retire}};
     for (genvar p = 0; p < 2; p++)
       assign p_tag_o[23*p+:23] = {17'd0, tag_q[6*p+:6]};
-    for (genvar lane = 0; lane < LOGICAL_LANES - 2; lane++) begin : g_extra
-      wire raw_valid, raw_ready;
-      wire [63:0] raw_result;
-      wire [5:0] raw_tag;
+    for (genvar lane = 0; lane < EXTRA_LANES; lane++) begin : g_extra
       npu_mixed_fma_pipeline #(.TAG_WIDTH(6), .FP16_LANES(1),
         .NATIVE_INPUT_FAST_PATH(NATIVE_INPUT_FAST_PATH)) u_fma(
-        .clk_i, .reset_n, .clear_i,
+        .clk_i(clk_i), .reset_n(reset_n), .clear_i(clear_i),
         .s_valid_i(issue), .s_ready_o(extra_ready[lane]), .s_fp16_i(1'b0),
         .s_a_i(a_q[128+64*lane+:64]), .s_b_i(b_q[128+64*lane+:64]),
         .s_c_i(c_q[128+64*lane+:64]), .s_a_i32_i(1'b0), .s_a_fraction_bits_i(5'd0),
         .s_tag_i(tag_q[12+6*lane+:6]),
-        .m_valid_o(raw_valid), .m_ready_i(raw_ready),
-        .m_result_o(raw_result), .m_tag_o(raw_tag));
-      // 与外部 pair 的响应 FIFO 对齐，避免较早返回的两条流水每隔一段便整体冻结。
-      npu_sync_fifo #(.WIDTH(70), .DEPTH(2), .CUT_READY(1'b1), .CIRCULAR_DEPTH2(1'b1)) u_result_fifo(
-        .clk_i, .reset_n, .clear_i, .s_valid_i(raw_valid), .s_ready_o(raw_ready),
-        .s_data_i({raw_tag, raw_result}), .m_valid_o(extra_valid[lane]), .m_ready_i(retire),
-        .m_data_o({extra_tag[6*lane+:6], extra_result[64*lane+:64]}), .empty_after_o());
+        .m_valid_o(extra_raw_valid[lane]), .m_ready_i(extra_fifo_ready),
+        .m_result_o(extra_raw_result[64*lane+:64]), .m_tag_o(extra_raw_tag[6*lane+:6]));
     end
+    // 单控制宽位响应 FIFO：与外部 pair 的响应 FIFO 对齐，避免较早返回的两条流水每隔一段便整体冻结。
+    npu_sync_fifo #(
+      .WIDTH(EXTRA_LANES * 70),
+      .DEPTH(2),
+      .CUT_READY(1'b1),
+      .CIRCULAR_DEPTH2(1'b1)
+    ) u_extra_result_fifo (
+      .clk_i(clk_i),
+      .reset_n(reset_n),
+      .clear_i(clear_i),
+      .s_valid_i(extra_raw_valid[0]),
+      .s_ready_o(extra_fifo_ready),
+      .s_data_i({extra_raw_tag, extra_raw_result}),
+      .m_valid_o(extra_fifo_valid),
+      .m_ready_i(retire),
+      .m_data_o({extra_tag, extra_result}),
+      .empty_after_o(unused_extra_fifo_empty)
+    );
     if (REGISTER_QUAD_REQUEST) begin : g_request_cut
       wire accept = (&s_valid_i) && s_ready_o[0];
       // 缓冲模式下，空槽或当拍可发射即接受新请求。

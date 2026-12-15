@@ -163,7 +163,6 @@ rtl_snapshot/engines/complex/arithmetic/npu_complex_quant_pair_pipeline.sv
 rtl_snapshot/engines/complex/streams/npu_complex_quant_stream.sv
 rtl_snapshot/common/npu_byte_lookup_table.sv
 rtl_snapshot/engines/complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv
-rtl_snapshot/engines/complex/memory/npu_complex_stream_l1_router.sv
 rtl_snapshot/engines/complex/memory/npu_complex_l1_request_mux.sv
 rtl_snapshot/engines/complex/control/npu_complex_register_write_pkg.sv
 rtl_snapshot/engines/complex/control/npu_complex_control_step_pkg.sv

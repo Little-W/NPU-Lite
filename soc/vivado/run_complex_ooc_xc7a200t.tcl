@@ -115,7 +115,6 @@ set sources [list \
   $root/rtl/engines/complex/memory/npu_complex_pv_value_frontend.sv \
   $root/rtl/engines/complex/streams/npu_complex_online_softmax_pv.sv \
   $root/rtl/engines/complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv \
-  $root/rtl/engines/complex/memory/npu_complex_stream_l1_router.sv \
   $root/rtl/engines/complex/memory/npu_complex_l1_request_mux.sv \
   $root/rtl/engines/complex/descriptor/npu_complex_descriptor_validation.sv \
   $root/rtl/engines/complex/descriptor/npu_complex_qparam_validation.sv \

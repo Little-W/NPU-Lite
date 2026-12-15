@@ -63,7 +63,7 @@ module npu_complex_arithmetic_fabric #(
   logic  fma0_s_ready ;
   logic [22:0] fma0_s_tag ;
   logic  fma0_s_valid ;
-  logic [5:0] fma0_vector_outstanding_q ;
+  logic [3:0] fma0_vector_outstanding_q ;
   // 局部寄存向量在途为零标志，消除 6-bit 零检测串入标量 ALU 仲裁与 FMA0 就绪路径。
   logic fma0_vector_empty_q ;
   logic  fma1_m_ready ;
@@ -80,25 +80,6 @@ module npu_complex_arithmetic_fabric #(
   logic  fma1_s_valid ;
   npu_complex_fma_lane_pkg::npu_complex_fma_lane_req_t  fma_lane_req [2];
   npu_complex_fma_lane_pkg::npu_complex_fma_lane_rsp_t  fma_lane_rsp [2];
-  logic [31:0] fp32_add0_req_lhs ;
-  logic  fp32_add0_req_ready ;
-  logic [31:0] fp32_add0_req_rhs ;
-  logic [21:0] fp32_add0_req_tag ;
-  logic  fp32_add0_req_valid ;
-  logic  fp32_add0_rsp_ready ;
-  logic [31:0] fp32_add0_rsp_result ;
-  logic [21:0] fp32_add0_rsp_tag ;
-  logic  fp32_add0_rsp_valid ;
-  logic [31:0] fp32_add1_req_lhs ;
-  logic  fp32_add1_req_ready ;
-  logic [31:0] fp32_add1_req_rhs ;
-  logic [21:0] fp32_add1_req_tag ;
-  logic  fp32_add1_req_valid ;
-  logic  fp32_add1_rsp_ready ;
-  logic [31:0] fp32_add1_rsp_result ;
-  logic [21:0] fp32_add1_rsp_tag ;
-  logic  fp32_add1_rsp_valid ;
-  logic  fp32_selected_q ;
   logic [31:0] fp_alu_operand0 ;
   logic [31:0] fp_alu_operand1 ;
   logic [1:0] fp_alu_operation ;
@@ -266,17 +247,6 @@ module npu_complex_arithmetic_fabric #(
   assign dynamic_math_rsp_ready = req_i.dynamic_math_rsp_ready;
   assign dynamic_rms_q = req_i.dynamic_rms_q;
   assign dynamic_selected_q = req_i.dynamic_selected_q;
-  assign fp32_add0_req_lhs = req_i.fp32_add0_req_lhs;
-  assign fp32_add0_req_rhs = req_i.fp32_add0_req_rhs;
-  assign fp32_add0_req_tag = req_i.fp32_add0_req_tag;
-  assign fp32_add0_req_valid = req_i.fp32_add0_req_valid;
-  assign fp32_add0_rsp_ready = req_i.fp32_add0_rsp_ready;
-  assign fp32_add1_req_lhs = req_i.fp32_add1_req_lhs;
-  assign fp32_add1_req_rhs = req_i.fp32_add1_req_rhs;
-  assign fp32_add1_req_tag = req_i.fp32_add1_req_tag;
-  assign fp32_add1_req_valid = req_i.fp32_add1_req_valid;
-  assign fp32_add1_rsp_ready = req_i.fp32_add1_rsp_ready;
-  assign fp32_selected_q = req_i.fp32_selected_q;
   assign fp_alu_operand0 = req_i.fp_alu_operand0;
   assign fp_alu_operand1 = req_i.fp_alu_operand1;
   assign fp_alu_operation = req_i.fp_alu_operation;
@@ -368,7 +338,7 @@ module npu_complex_arithmetic_fabric #(
   localparam logic [1:0] FP_ALU_SUB = 2'd1;
   localparam logic [1:0] FP_ALU_MUL = 2'd2;
   wire slow_selected = task_active_q && !stream_selected_q &&
-      !fp32_selected_q && !sum_selected_q && !mac_selected_q &&
+      !sum_selected_q && !mac_selected_q &&
       !mixed_selected_q && !dynamic_selected_q && !online_selected_q;
   wire stream_math_selected = online_selected_q || dynamic_selected_q;
   wire stream_math_req_valid = online_selected_q ? online_math_req_valid :
@@ -453,10 +423,6 @@ module npu_complex_arithmetic_fabric #(
     assign scalar_add_ready=1'b0;assign scalar_add_valid=1'b0;
     assign scalar_add_result=32'd0;
   end
-  wire slow_add_request = math_alu_request &&
-      fp_alu_operation != FP_ALU_MUL;
-  wire slow_mul_request = math_alu_request &&
-      fp_alu_operation == FP_ALU_MUL;
 
   wire [31:0] slow_c = fp_alu_operation == FP_ALU_MUL ? 32'd0 : scalar_add_rhs;
   wire [31:0] slow_b = fp_alu_operation == FP_ALU_MUL
@@ -464,109 +430,143 @@ module npu_complex_arithmetic_fabric #(
 
   // 将 7 级串联优先条件编码为 3-bit 客户端选择码，并拆分仅 3 路使用的高 32 位操作数通道，
   // 压缩 6-LUT 多路选择面积与扇出。
+  // 7 路活跃 FMA 客户端编码（已移除空闲 FP32 ADD 客户端）：
+  // 0 ONLINE, 1 DYNAMIC, 2 MIXED, 3 MAC, 4 HSUM, 5 SUM32, 6 SLOW/MATH_ALU。
   localparam logic [2:0] FMA_CLIENT_ONLINE  = 3'd0;
   localparam logic [2:0] FMA_CLIENT_DYNAMIC = 3'd1;
   localparam logic [2:0] FMA_CLIENT_MIXED   = 3'd2;
   localparam logic [2:0] FMA_CLIENT_MAC     = 3'd3;
   localparam logic [2:0] FMA_CLIENT_HSUM    = 3'd4;
   localparam logic [2:0] FMA_CLIENT_SUM32   = 3'd5;
-  localparam logic [2:0] FMA_CLIENT_FP32    = 3'd6;
-  localparam logic [2:0] FMA_CLIENT_SLOW    = 3'd7;
+  localparam logic [2:0] FMA_CLIENT_SLOW    = 3'd6;
 
   logic [2:0] fma_vec_client_sel;
   always_comb begin
-    if (online_selected_q)                fma_vec_client_sel = FMA_CLIENT_ONLINE;
-    else if (dynamic_selected_q)          fma_vec_client_sel = FMA_CLIENT_DYNAMIC;
-    else if (mixed_selected_q)            fma_vec_client_sel = FMA_CLIENT_MIXED;
-    else if (mac_selected_q)              fma_vec_client_sel = FMA_CLIENT_MAC;
+    if (online_selected_q)                 fma_vec_client_sel = FMA_CLIENT_ONLINE;
+    else if (dynamic_selected_q)           fma_vec_client_sel = FMA_CLIENT_DYNAMIC;
+    else if (mixed_selected_q)             fma_vec_client_sel = FMA_CLIENT_MIXED;
+    else if (mac_selected_q)               fma_vec_client_sel = FMA_CLIENT_MAC;
     else if (sum_selected_q && sum_fp16_q) fma_vec_client_sel = FMA_CLIENT_HSUM;
-    else if (sum_selected_q)              fma_vec_client_sel = FMA_CLIENT_SUM32;
-    else if (fp32_selected_q)             fma_vec_client_sel = FMA_CLIENT_FP32;
-    else                                  fma_vec_client_sel = FMA_CLIENT_SLOW;
+    else if (sum_selected_q)               fma_vec_client_sel = FMA_CLIENT_SUM32;
+    else                                   fma_vec_client_sel = FMA_CLIENT_SLOW;
   end
 
-  logic fma0_vec_valid_sel;
-  logic [31:0] fma0_vec_a_lo, fma0_vec_b_lo, fma0_vec_c_lo;
-  logic [31:0] fma0_vec_a_hi, fma0_vec_b_hi, fma0_vec_c_hi;
-  logic [22:0] fma0_vec_tag_sel;
-  logic fma0_m_ready_vec;
-  always_comb begin
-    case (fma_vec_client_sel)
-      FMA_CLIENT_ONLINE:  begin fma0_vec_valid_sel = online_pair_req_valid[0]; fma0_vec_a_lo = online_pair_req_a[31:0];  fma0_vec_b_lo = online_pair_req_b[31:0];  fma0_vec_c_lo = online_pair_req_c[31:0];  fma0_vec_tag_sel = online_pair_req_tag[22:0]; fma0_m_ready_vec = online_pair_rsp_ready[0]; end
-      FMA_CLIENT_DYNAMIC: begin fma0_vec_valid_sel = dynamic_fma0_req_valid;   fma0_vec_a_lo = dynamic_fma0_req_a;       fma0_vec_b_lo = dynamic_fma0_req_b;       fma0_vec_c_lo = dynamic_fma0_req_c;       fma0_vec_tag_sel = dynamic_fma0_req_tag;      fma0_m_ready_vec = dynamic_fma0_rsp_ready; end
-      FMA_CLIENT_MIXED:   begin fma0_vec_valid_sel = mixed_fma0_req_valid;     fma0_vec_a_lo = mixed_fma0_req_a[31:0];   fma0_vec_b_lo = mixed_fma0_req_b[31:0];   fma0_vec_c_lo = mixed_fma0_req_c[31:0];   fma0_vec_tag_sel = mixed_fma0_req_tag;        fma0_m_ready_vec = mixed_fma0_rsp_ready; end
-      FMA_CLIENT_MAC:     begin fma0_vec_valid_sel = mac_fma0_req_valid;       fma0_vec_a_lo = mac_fma0_req_a;           fma0_vec_b_lo = mac_fma0_req_b;           fma0_vec_c_lo = mac_fma0_req_c;           fma0_vec_tag_sel = mac_fma0_req_tag;          fma0_m_ready_vec = mac_fma0_rsp_ready; end
-      FMA_CLIENT_HSUM:    begin fma0_vec_valid_sel = hsum_fma0_req_valid;      fma0_vec_a_lo = hsum_fma0_req_a[31:0];    fma0_vec_b_lo = hsum_fma0_req_b[31:0];    fma0_vec_c_lo = hsum_fma0_req_c[31:0];    fma0_vec_tag_sel = hsum_fma0_req_tag;         fma0_m_ready_vec = hsum_fma0_rsp_ready; end
-      FMA_CLIENT_SUM32:   begin fma0_vec_valid_sel = sum_pair_req_valid;       fma0_vec_a_lo = sum_pair_req_lhs;         fma0_vec_b_lo = 32'h3f80_0000;            fma0_vec_c_lo = sum_pair_req_rhs;         fma0_vec_tag_sel = {18'd0, sum_pair_req_tag}; fma0_m_ready_vec = sum_pair_rsp_ready; end
-      FMA_CLIENT_FP32:    begin fma0_vec_valid_sel = fp32_add0_req_valid;      fma0_vec_a_lo = fp32_add0_req_lhs;        fma0_vec_b_lo = 32'h3f80_0000;            fma0_vec_c_lo = fp32_add0_req_rhs;        fma0_vec_tag_sel = {1'b0, fp32_add0_req_tag}; fma0_m_ready_vec = fp32_add0_rsp_ready; end
-      default:            begin fma0_vec_valid_sel = slow_add_request || slow_mul_request; fma0_vec_a_lo = fp_alu_operand0; fma0_vec_b_lo = slow_b; fma0_vec_c_lo = slow_c; fma0_vec_tag_sel = 23'd0; fma0_m_ready_vec = 1'b1; end
-    endcase
+  // FMA0 低 32 位操作数与 23 位 tag 打包（119 位），叶级 4:1/2:1 仅由 fma_vec_client_sel 驱动，
+  // 顶层单级 5 输入 6-LUT 并入 math_alu_request，避免 math_alu_request 串入叶级选择导致深度增至 5。
+  localparam int FMA_LO_W = 32 + 32 + 32 + 23;
+  wire [FMA_LO_W-1:0] fma0_lo_bus [0:6];
+  assign fma0_lo_bus[0] = {online_pair_req_a[31:0], online_pair_req_b[31:0], online_pair_req_c[31:0], online_pair_req_tag[22:0]};
+  assign fma0_lo_bus[1] = {dynamic_fma0_req_a,      dynamic_fma0_req_b,      dynamic_fma0_req_c,      dynamic_fma0_req_tag};
+  assign fma0_lo_bus[2] = {mixed_fma0_req_a[31:0],  mixed_fma0_req_b[31:0],  mixed_fma0_req_c[31:0],  mixed_fma0_req_tag};
+  assign fma0_lo_bus[3] = {mac_fma0_req_a,          mac_fma0_req_b,          mac_fma0_req_c,          mac_fma0_req_tag};
+  assign fma0_lo_bus[4] = {hsum_fma0_req_a[31:0],   hsum_fma0_req_b[31:0],   hsum_fma0_req_c[31:0],   hsum_fma0_req_tag};
+  assign fma0_lo_bus[5] = {sum_pair_req_lhs,        32'h3f80_0000,           sum_pair_req_rhs,        {18'd0, sum_pair_req_tag}};
+  assign fma0_lo_bus[6] = {fp_alu_operand0,         slow_b,                  slow_c,                  23'd0};
 
-    if (online_selected_q) begin
-      fma0_vec_a_hi = online_pair_req_a[63:32]; fma0_vec_b_hi = online_pair_req_b[63:32]; fma0_vec_c_hi = online_pair_req_c[63:32];
-    end else if (mixed_selected_q) begin
-      fma0_vec_a_hi = mixed_fma0_req_a[63:32];  fma0_vec_b_hi = mixed_fma0_req_b[63:32];  fma0_vec_c_hi = mixed_fma0_req_c[63:32];
-    end else if (sum_selected_q && sum_fp16_q) begin
-      fma0_vec_a_hi = hsum_fma0_req_a[63:32];   fma0_vec_b_hi = hsum_fma0_req_b[63:32];   fma0_vec_c_hi = hsum_fma0_req_c[63:32];
-    end else begin
-      fma0_vec_a_hi = 32'd0; fma0_vec_b_hi = 32'd0; fma0_vec_c_hi = 32'd0;
-    end
-  end
+  wire [FMA_LO_W-1:0] fma0_lo_g0 = fma_vec_client_sel[1]
+      ? (fma_vec_client_sel[0] ? fma0_lo_bus[3] : fma0_lo_bus[2])
+      : (fma_vec_client_sel[0] ? fma0_lo_bus[1] : fma0_lo_bus[0]);
+  wire [FMA_LO_W-1:0] fma0_lo_g1 = fma_vec_client_sel[0] ? fma0_lo_bus[5] : fma0_lo_bus[4];
+  wire [FMA_LO_W-1:0] fma0_lo_sel = math_alu_request
+      ? fma0_lo_bus[6]
+      : (fma_vec_client_sel[2] ? fma0_lo_g1 : fma0_lo_g0);
 
-  assign fma0_s_valid = math_alu_request ? 1'b1 : (shared_alu_flight_q ? 1'b0 : fma0_vec_valid_sel);
-  assign fma0_s_a = math_alu_request ? {32'd0, fp_alu_operand0} : {fma0_vec_a_hi, fma0_vec_a_lo};
-  assign fma0_s_b = math_alu_request ? {32'd0, slow_b} : {fma0_vec_b_hi, fma0_vec_b_lo};
-  assign fma0_s_c = math_alu_request ? {32'd0, slow_c} : {fma0_vec_c_hi, fma0_vec_c_lo};
-  assign fma0_s_a_i32 = (math_alu_request || online_selected_q || dynamic_selected_q) ? 1'b0 :
-      mixed_selected_q ? mixed_fma0_req_a_i32 : (mac_selected_q && mac_fma0_req_a_i32);
-  assign fma0_s_a_fraction_bits = (math_alu_request || online_selected_q || dynamic_selected_q) ? 5'd0 :
-      mixed_selected_q ? mixed_fma0_req_fraction_bits : 5'd0;
-  assign fma0_s_tag = math_alu_request ? 23'd0 : fma0_vec_tag_sel;
+  // FMA0 高 32 位仅由 ONLINE/MIXED/HSUM 使用（2-bit 编码映射为单级 6-LUT，math_alu_request 时清零）。
+  wire [1:0] fma0_hi_sel = (fma_vec_client_sel == FMA_CLIENT_ONLINE) ? 2'd1 :
+                           (fma_vec_client_sel == FMA_CLIENT_MIXED)  ? 2'd2 :
+                           (fma_vec_client_sel == FMA_CLIENT_HSUM)   ? 2'd3 : 2'd0;
+  wire [95:0] fma0_hi_sel_bus = math_alu_request ? 96'd0 : (fma0_hi_sel[1]
+      ? (fma0_hi_sel[0] ? {hsum_fma0_req_a[63:32],   hsum_fma0_req_b[63:32],   hsum_fma0_req_c[63:32]}
+                        : {mixed_fma0_req_a[63:32],  mixed_fma0_req_b[63:32],  mixed_fma0_req_c[63:32]})
+      : (fma0_hi_sel[0] ? {online_pair_req_a[63:32], online_pair_req_b[63:32], online_pair_req_c[63:32]}
+                        : 96'd0));
+
+  // 各客户端选中信号互斥（one-hot），直接按选中位并行归约非 online 的 valid/m_ready，
+  // 避免经过 3-bit 编码再译码，同时将 online_pair_rsp_ready 保持在顶层选择以稳定 LTP<=4。
+  wire fma0_other_valid =
+      (dynamic_selected_q && !dynamic_rms_q && dynamic_fma0_req_valid) ||
+      (mixed_selected_q   && mixed_fma0_req_valid) ||
+      (mac_selected_q     && mac_fma0_req_valid) ||
+      (sum_selected_q     && (sum_fp16_q ? hsum_fma0_req_valid : sum_pair_req_valid));
+  wire fma0_mr_a = (dynamic_selected_q && !dynamic_rms_q && dynamic_fma0_rsp_ready) ||
+                   (mixed_selected_q   && mixed_fma0_rsp_ready);
+  wire fma0_mr_b = (mac_selected_q     && mac_fma0_rsp_ready) ||
+                   (sum_selected_q     && (sum_fp16_q ? hsum_fma0_rsp_ready : sum_pair_rsp_ready));
+  wire fma0_other_m_ready = fma0_mr_a || fma0_mr_b;
+  // online_pair_rsp_ready[0] 已内含 online_selected_q && !shared_alu_flight_q，
+  // 且与其余客户端互斥，直接或合并可省去 online_selected_q 的冗余 2:1 选择级。
+  wire fma0_m_ready_vec = online_pair_rsp_ready[0] || fma0_mr_a || fma0_mr_b;
+  // online_pair_req_valid[0] 已内含 online_selected_q && !math_alu_request && !shared_alu_flight_q，
+  // 拆分为单 2 输入 OR 后可与下游 u_shared_fma.v_q 合并至单级 6-LUT，保持 LTP<=4。
+  wire fma0_non_online_valid = math_alu_request || (!shared_alu_flight_q && !online_selected_q && fma0_other_valid);
+  assign fma0_s_valid = online_pair_req_valid[0] || fma0_non_online_valid;
+  assign fma0_s_a     = {fma0_hi_sel_bus[95:64], fma0_lo_sel[118:87]};
+  assign fma0_s_b     = {fma0_hi_sel_bus[63:32], fma0_lo_sel[86:55]};
+  assign fma0_s_c     = {fma0_hi_sel_bus[31:0],  fma0_lo_sel[54:23]};
+  assign fma0_s_tag   = fma0_lo_sel[22:0];
+  assign fma0_s_a_i32 = (!math_alu_request && fma_vec_client_sel == FMA_CLIENT_MIXED) ? mixed_fma0_req_a_i32 :
+                        ((!math_alu_request && fma_vec_client_sel == FMA_CLIENT_MAC) && mac_fma0_req_a_i32);
+  assign fma0_s_a_fraction_bits = (!math_alu_request && fma_vec_client_sel == FMA_CLIENT_MIXED)
+      ? mixed_fma0_req_fraction_bits : 5'd0;
   assign fma0_m_ready = shared_alu_flight_q ? fp_alu_rsp_ready : fma0_m_ready_vec;
 
-  logic fma1_valid_sel;
-  logic [31:0] fma1_a_lo, fma1_b_lo, fma1_c_lo;
-  logic [31:0] fma1_a_hi, fma1_b_hi, fma1_c_hi;
-  logic [22:0] fma1_tag_sel;
-  logic fma1_m_ready_sel;
-  always_comb begin
-    case (fma_vec_client_sel)
-      FMA_CLIENT_ONLINE:  begin fma1_valid_sel = online_pair_req_valid[1]; fma1_a_lo = online_pair_req_a[95:64]; fma1_b_lo = online_pair_req_b[95:64]; fma1_c_lo = online_pair_req_c[95:64]; fma1_tag_sel = online_pair_req_tag[45:23]; fma1_m_ready_sel = online_pair_rsp_ready[1]; end
-      FMA_CLIENT_DYNAMIC: begin fma1_valid_sel = dynamic_fma1_req_valid;   fma1_a_lo = dynamic_fma1_req_a;       fma1_b_lo = dynamic_fma1_req_b;       fma1_c_lo = dynamic_fma1_req_c;       fma1_tag_sel = dynamic_fma1_req_tag;      fma1_m_ready_sel = dynamic_fma1_rsp_ready; end
-      FMA_CLIENT_MIXED:   begin fma1_valid_sel = mixed_fma1_req_valid;     fma1_a_lo = mixed_fma1_req_a[31:0];   fma1_b_lo = mixed_fma1_req_b[31:0];   fma1_c_lo = mixed_fma1_req_c[31:0];   fma1_tag_sel = mixed_fma1_req_tag;        fma1_m_ready_sel = mixed_fma1_rsp_ready; end
-      FMA_CLIENT_MAC:     begin fma1_valid_sel = mac_fma1_req_valid;       fma1_a_lo = mac_fma1_req_a;           fma1_b_lo = mac_fma1_req_b;           fma1_c_lo = mac_fma1_req_c;           fma1_tag_sel = mac_fma1_req_tag;          fma1_m_ready_sel = mac_fma1_rsp_ready; end
-      FMA_CLIENT_HSUM:    begin fma1_valid_sel = hsum_fma1_req_valid;      fma1_a_lo = hsum_fma1_req_a[31:0];    fma1_b_lo = hsum_fma1_req_b[31:0];    fma1_c_lo = hsum_fma1_req_c[31:0];    fma1_tag_sel = hsum_fma1_req_tag;         fma1_m_ready_sel = hsum_fma1_rsp_ready; end
-      FMA_CLIENT_SUM32:   begin fma1_valid_sel = sum_accum_req_valid;      fma1_a_lo = sum_accum_req_lhs;        fma1_b_lo = 32'h3f80_0000;            fma1_c_lo = sum_accum_req_rhs;        fma1_tag_sel = {20'd0, sum_accum_req_tag}; fma1_m_ready_sel = sum_accum_rsp_ready; end
-      FMA_CLIENT_FP32:    begin fma1_valid_sel = fp32_add1_req_valid;      fma1_a_lo = fp32_add1_req_lhs;        fma1_b_lo = 32'h3f80_0000;            fma1_c_lo = fp32_add1_req_rhs;        fma1_tag_sel = {1'b0, fp32_add1_req_tag}; fma1_m_ready_sel = fp32_add1_rsp_ready; end
-      default:            begin fma1_valid_sel = 1'b0;                     fma1_a_lo = fp32_add1_req_lhs;        fma1_b_lo = 32'h3f80_0000;            fma1_c_lo = fp32_add1_req_rhs;        fma1_tag_sel = {1'b0, fp32_add1_req_tag}; fma1_m_ready_sel = 1'b1; end
-    endcase
+  // FMA1 仅 6 路活跃客户端（SLOW 不使用 FMA1，valid=0 时数据无关），
+  // 采用 4:1 + (sel[2] ? 2:1 : g0) 压缩为精确 2 LUT6/bit、2 级 LUT 深度。
+  wire [FMA_LO_W-1:0] fma1_lo_bus [0:5];
+  assign fma1_lo_bus[0] = {online_pair_req_a[95:64], online_pair_req_b[95:64], online_pair_req_c[95:64], online_pair_req_tag[45:23]};
+  assign fma1_lo_bus[1] = {dynamic_fma1_req_a,       dynamic_fma1_req_b,       dynamic_fma1_req_c,       dynamic_fma1_req_tag};
+  assign fma1_lo_bus[2] = {mixed_fma1_req_a[31:0],   mixed_fma1_req_b[31:0],   mixed_fma1_req_c[31:0],   mixed_fma1_req_tag};
+  assign fma1_lo_bus[3] = {mac_fma1_req_a,           mac_fma1_req_b,           mac_fma1_req_c,           mac_fma1_req_tag};
+  assign fma1_lo_bus[4] = {hsum_fma1_req_a[31:0],    hsum_fma1_req_b[31:0],    hsum_fma1_req_c[31:0],    hsum_fma1_req_tag};
+  assign fma1_lo_bus[5] = {sum_accum_req_lhs,        32'h3f80_0000,            sum_accum_req_rhs,        {20'd0, sum_accum_req_tag}};
 
-    if (online_selected_q) begin
-      fma1_a_hi = online_pair_req_a[127:96]; fma1_b_hi = online_pair_req_b[127:96]; fma1_c_hi = online_pair_req_c[127:96];
-    end else if (mixed_selected_q) begin
-      fma1_a_hi = mixed_fma1_req_a[63:32];   fma1_b_hi = mixed_fma1_req_b[63:32];   fma1_c_hi = mixed_fma1_req_c[63:32];
-    end else if (sum_selected_q && sum_fp16_q) begin
-      fma1_a_hi = hsum_fma1_req_a[63:32];    fma1_b_hi = hsum_fma1_req_b[63:32];    fma1_c_hi = hsum_fma1_req_c[63:32];
-    end else begin
-      fma1_a_hi = 32'd0; fma1_b_hi = 32'd0; fma1_c_hi = 32'd0;
-    end
-  end
+  wire [FMA_LO_W-1:0] fma1_lo_g0 = fma_vec_client_sel[1]
+      ? (fma_vec_client_sel[0] ? fma1_lo_bus[3] : fma1_lo_bus[2])
+      : (fma_vec_client_sel[0] ? fma1_lo_bus[1] : fma1_lo_bus[0]);
+  wire [FMA_LO_W-1:0] fma1_lo_sel = fma_vec_client_sel[2]
+      ? (fma_vec_client_sel[0] ? fma1_lo_bus[5] : fma1_lo_bus[4])
+      : fma1_lo_g0;
+
+  wire [1:0] fma1_hi_sel = (fma_vec_client_sel == FMA_CLIENT_ONLINE) ? 2'd1 :
+                           (fma_vec_client_sel == FMA_CLIENT_MIXED)  ? 2'd2 :
+                           (fma_vec_client_sel == FMA_CLIENT_HSUM)   ? 2'd3 : 2'd0;
+  wire [95:0] fma1_hi_sel_bus = fma1_hi_sel[1]
+      ? (fma1_hi_sel[0] ? {hsum_fma1_req_a[63:32],    hsum_fma1_req_b[63:32],    hsum_fma1_req_c[63:32]}
+                        : {mixed_fma1_req_a[63:32],   mixed_fma1_req_b[63:32],   mixed_fma1_req_c[63:32]})
+      : (fma1_hi_sel[0] ? {online_pair_req_a[127:96], online_pair_req_b[127:96], online_pair_req_c[127:96]}
+                        : 96'd0);
+
+  wire fma1_other_valid =
+      (dynamic_selected_q && !dynamic_rms_q && dynamic_fma1_req_valid) ||
+      (mixed_selected_q   && mixed_fma1_req_valid) ||
+      (mac_selected_q     && mac_fma1_req_valid) ||
+      (sum_selected_q     && (sum_fp16_q ? hsum_fma1_req_valid : sum_accum_req_valid));
+  wire fma1_mr_a = (dynamic_selected_q && !dynamic_rms_q && dynamic_fma1_rsp_ready) ||
+                   (mixed_selected_q   && mixed_fma1_rsp_ready);
+  wire fma1_mr_b = (mac_selected_q     && mac_fma1_rsp_ready) ||
+                   (sum_selected_q     && (sum_fp16_q ? hsum_fma1_rsp_ready : sum_accum_rsp_ready));
+  wire fma1_valid_sel   = online_pair_req_valid[1] || fma1_other_valid;
+  wire fma1_m_ready_sel = online_pair_rsp_ready[1] || fma1_mr_a || fma1_mr_b;
 
   assign fma1_s_valid = fma1_valid_sel;
-  assign fma1_s_a = {fma1_a_hi, fma1_a_lo};
-  assign fma1_s_b = {fma1_b_hi, fma1_b_lo};
-  assign fma1_s_c = {fma1_c_hi, fma1_c_lo};
-  assign fma1_s_a_i32 = (online_selected_q || dynamic_selected_q) ? 1'b0 :
-      mixed_selected_q ? mixed_fma1_req_a_i32 : (mac_selected_q && mac_fma1_req_a_i32);
-  assign fma1_s_a_fraction_bits = (online_selected_q || dynamic_selected_q) ? 5'd0 :
-      mixed_selected_q ? mixed_fma1_req_fraction_bits : 5'd0;
-  assign fma1_s_tag = fma1_tag_sel;
+  assign fma1_s_a     = {fma1_hi_sel_bus[95:64], fma1_lo_sel[118:87]};
+  assign fma1_s_b     = {fma1_hi_sel_bus[63:32], fma1_lo_sel[86:55]};
+  assign fma1_s_c     = {fma1_hi_sel_bus[31:0],  fma1_lo_sel[54:23]};
+  assign fma1_s_tag   = fma1_lo_sel[22:0];
+  assign fma1_s_a_i32 = (fma_vec_client_sel == FMA_CLIENT_MIXED) ? mixed_fma1_req_a_i32 :
+                        ((fma_vec_client_sel == FMA_CLIENT_MAC) && mac_fma1_req_a_i32);
+  assign fma1_s_a_fraction_bits = (fma_vec_client_sel == FMA_CLIENT_MIXED)
+      ? mixed_fma1_req_fraction_bits : 5'd0;
   assign fma1_m_ready = fma1_m_ready_sel;
 
   // Composite stream math and vector FMAs can be live together.  Lane zero
   // gives the scalar math request priority; backpressure the vector client
   // for that cycle so it cannot retire an operand that the FMA did not take.
-  assign online_pair_req_ready[0] = online_selected_q && !math_alu_request &&
+  // online_selected_q=1 时 math_alu_selected 恒为 1，剥离无关的 slow/dynamic 选择项以压缩 LUT 级数。
+  wire online_alu_block = fp_alu_req_valid &&
+      (fp_alu_operation == FP_ALU_MUL || !ENABLE_SCALAR_ADD) &&
+      !scalar_add_flight_q && fma0_vector_empty_q;
+  assign online_pair_req_ready[0] = online_selected_q && !online_alu_block &&
       !shared_alu_flight_q && fma0_s_ready;
   assign online_pair_req_ready[1] = online_selected_q && fma1_s_ready;
   assign online_pair_rsp_valid[0] = online_selected_q &&
@@ -600,14 +600,6 @@ module npu_complex_arithmetic_fabric #(
     assign online_fma_rsp_tag[47:ONLINE_LANES*6]='0;
   end
 
-  assign fp32_add0_req_ready = fp32_selected_q && fma0_s_ready;
-  assign fp32_add1_req_ready = fp32_selected_q && fma1_s_ready;
-  assign fp32_add0_rsp_valid = fp32_selected_q && fma0_m_valid;
-  assign fp32_add1_rsp_valid = fp32_selected_q && fma1_m_valid;
-  assign fp32_add0_rsp_result = fma0_m_result[31:0];
-  assign fp32_add1_rsp_result = fma1_m_result[31:0];
-  assign fp32_add0_rsp_tag = fma0_m_tag[21:0];
-  assign fp32_add1_rsp_tag = fma1_m_tag[21:0];
 
   assign sum_pair_req_ready = sum_selected_q && !sum_fp16_q && fma0_s_ready;
   assign sum_accum_req_ready = sum_selected_q && !sum_fp16_q && fma1_s_ready;
@@ -666,18 +658,22 @@ module npu_complex_arithmetic_fabric #(
       shared_alu_flight_q && fma0_m_valid;
   assign fp_alu_rsp_result = scalar_add_flight_q ? scalar_add_result : fma0_m_result[31:0];
 
-  wire fma0_vec_push = fma0_vec_valid_sel && fma0_s_ready && !math_alu_request && !shared_alu_flight_q;
-  wire fma0_vec_pop  = fma0_m_valid && fma0_m_ready_vec && !shared_alu_flight_q;
-  wire fma0_vec_is_one = (fma0_vector_outstanding_q == 6'd1);
+  // online 模式下 online_pair_req_valid[0] 已门控 online_pair_req_ready[0]（含 !math_alu_request && !shared_alu_flight_q && fma0_s_ready），
+  // 无需重复串入该条件；其余客户端仍按常规门控。
+  wire fma0_vec_push = online_selected_q
+      ? online_pair_req_valid[0]
+      : (fma0_other_valid && fma0_s_ready && !math_alu_request && !shared_alu_flight_q);
+  wire fma0_vec_pop = !shared_alu_flight_q && fma0_m_valid && fma0_m_ready_vec;
+  wire fma0_vec_is_one = (fma0_vector_outstanding_q == 4'd1);
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       shared_alu_flight_q <= 1'b0;
-      fma0_vector_outstanding_q <= 6'd0;
+      fma0_vector_outstanding_q <= 4'd0;
       fma0_vector_empty_q <= 1'b1;
     end else if (!task_active_q) begin
       shared_alu_flight_q <= 1'b0;
-      fma0_vector_outstanding_q <= 6'd0;
+      fma0_vector_outstanding_q <= 4'd0;
       fma0_vector_empty_q <= 1'b1;
     end else begin
       if (math_alu_request && fma0_s_ready)
@@ -686,11 +682,11 @@ module npu_complex_arithmetic_fabric #(
         shared_alu_flight_q <= 1'b0;
       case ({fma0_vec_push, fma0_vec_pop})
         2'b10: begin
-          fma0_vector_outstanding_q <= fma0_vector_outstanding_q + 6'd1;
+          fma0_vector_outstanding_q <= fma0_vector_outstanding_q + 4'd1;
           fma0_vector_empty_q <= 1'b0;
         end
         2'b01: begin
-          fma0_vector_outstanding_q <= fma0_vector_outstanding_q - 6'd1;
+          fma0_vector_outstanding_q <= fma0_vector_outstanding_q - 4'd1;
           fma0_vector_empty_q <= fma0_vec_is_one;
         end
         default: begin end
@@ -738,14 +734,6 @@ module npu_complex_arithmetic_fabric #(
   assign rsp_o.dynamic_math_req_ready = dynamic_math_req_ready;
   assign rsp_o.dynamic_math_result = dynamic_math_result;
   assign rsp_o.dynamic_math_rsp_valid = dynamic_math_rsp_valid;
-  assign rsp_o.fp32_add0_req_ready = fp32_add0_req_ready;
-  assign rsp_o.fp32_add0_rsp_result = fp32_add0_rsp_result;
-  assign rsp_o.fp32_add0_rsp_tag = fp32_add0_rsp_tag;
-  assign rsp_o.fp32_add0_rsp_valid = fp32_add0_rsp_valid;
-  assign rsp_o.fp32_add1_req_ready = fp32_add1_req_ready;
-  assign rsp_o.fp32_add1_rsp_result = fp32_add1_rsp_result;
-  assign rsp_o.fp32_add1_rsp_tag = fp32_add1_rsp_tag;
-  assign rsp_o.fp32_add1_rsp_valid = fp32_add1_rsp_valid;
   assign rsp_o.fp_alu_req_ready = fp_alu_req_ready;
   assign rsp_o.fp_alu_rsp_result = fp_alu_rsp_result;
   assign rsp_o.fp_alu_rsp_valid = fp_alu_rsp_valid;

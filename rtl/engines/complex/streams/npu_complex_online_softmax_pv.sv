@@ -603,7 +603,7 @@ module npu_complex_online_softmax_pv #(
       score_cache_base_q <= 8'd0;
       cache_response_value_q <= 32'd0;
       num_cache_valid_q <= 1'b0; num_cache_word_q <= 64'd0;
-      num_cache_beat_q <= 17'd0;
+      num_cache_beat_q <= 18'd0;
       response_byte_offset_q <= 3'd0;
       status_q <= NPU_STATUS_SUCCESS; fault_addr_q <= 0; progress_q <= 0;
       lane_num_valid_q <= 64'd0;
@@ -740,7 +740,7 @@ module npu_complex_online_softmax_pv #(
           value_prefetch_q <= 1'b0;
           status_q <= l1_rsp_status_i == 3'd2 ? NPU_STATUS_BUS_DECERR :
                       l1_rsp_status_i == 3'd3 ? NPU_STATUS_BUS_SLVERR : NPU_STATUS_ADDR_FAULT;
-          fault_addr_q <= {28'd0, l1_req_addr_o}; state_q <= ST_DONE;
+          fault_addr_q <= {27'd0, l1_req_addr_o}; state_q <= ST_DONE;
         end else if (response_fire && state_q == ST_WRITE_RSP) begin
           progress_q <= progress_q + 1'b1;
           case (write_kind_q)

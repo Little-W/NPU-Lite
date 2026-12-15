@@ -177,7 +177,6 @@ COMPLEX_SRCS := \
 	complex/descriptor/npu_complex_desc_decode.sv \
 	../common/npu_byte_lookup_table.sv \
 	complex/arithmetic/npu_complex_fp32_to_int_pipeline.sv \
-	complex/memory/npu_complex_stream_l1_router.sv \
 	complex/memory/npu_complex_l1_request_mux.sv \
 	complex/memory/npu_complex_mem_request_encode.sv \
 	complex/descriptor/npu_complex_descriptor_validation.sv \

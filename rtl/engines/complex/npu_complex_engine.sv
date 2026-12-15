@@ -144,19 +144,6 @@ module npu_complex_engine #(
   logic [7:0]           qact_lut_index4, qact_lut_index5;
   logic [7:0]           qact_lut_index6, qact_lut_index7;
 
-  logic                 fp32_task_ready;
-  logic                 fp32_done_valid;
-  logic [7:0]           fp32_done_status;
-  logic [47:0]          fp32_done_fault_addr;
-  logic [63:0]          fp32_done_progress;
-  logic                 fp32_l1_req_valid;
-
-  logic                 fp32_l1_req_write;
-  logic [20:0]          fp32_l1_req_addr;
-  logic [63:0]          fp32_l1_req_wdata;
-  logic [7:0]           fp32_l1_req_wstrb;
-
-  logic                 fp32_l1_rsp_ready;
 
 
   logic                 sum_task_ready;
@@ -297,13 +284,6 @@ module npu_complex_engine #(
   logic [31:0]          rms_math_operand0, rms_math_operand1;
   logic rms_math_rsp_ready;
 
-  logic fp32_add0_req_valid;
-  logic fp32_add1_req_valid;
-  logic [31:0]          fp32_add0_req_lhs, fp32_add0_req_rhs;
-  logic [31:0]          fp32_add1_req_lhs, fp32_add1_req_rhs;
-  logic [21:0]          fp32_add0_req_tag, fp32_add1_req_tag;
-  logic fp32_add0_rsp_ready;
-  logic fp32_add1_rsp_ready;
 
   logic mac_fma0_req_valid;
   logic mac_fma1_req_valid;
@@ -341,9 +321,7 @@ module npu_complex_engine #(
   assign task_router_req.controller_l1_req_write = legacy_path_rsp.controller_l1_req_write; assign task_router_req.controller_l1_req_wstrb = legacy_path_rsp.controller_l1_req_wstrb; assign task_router_req.controller_l1_rsp_ready = legacy_path_rsp.controller_l1_rsp_ready;
   assign task_router_req.controller_task_ready = legacy_path_rsp.controller_task_ready; assign task_router_req.desc_i = desc_i; assign task_router_req.done_ready_i = done_ready_i;
   assign task_router_req.dynamic_done_fault_addr = dynamic_done_fault_addr; assign task_router_req.dynamic_done_progress = dynamic_done_progress; assign task_router_req.dynamic_done_status = dynamic_done_status;
-  assign task_router_req.dynamic_done_valid = dynamic_done_valid; assign task_router_req.dynamic_task_ready = dynamic_task_ready; assign task_router_req.fp32_done_fault_addr = fp32_done_fault_addr;
-  assign task_router_req.fp32_done_progress = fp32_done_progress; assign task_router_req.fp32_done_status = fp32_done_status; assign task_router_req.fp32_done_valid = fp32_done_valid;
-  assign task_router_req.fp32_task_ready = fp32_task_ready; assign task_router_req.hsum_done_fault_addr = hsum_done_fault_addr; assign task_router_req.hsum_done_progress = hsum_done_progress;
+  assign task_router_req.dynamic_done_valid = dynamic_done_valid; assign task_router_req.dynamic_task_ready = dynamic_task_ready; assign task_router_req.hsum_done_fault_addr = hsum_done_fault_addr; assign task_router_req.hsum_done_progress = hsum_done_progress;
   assign task_router_req.hsum_done_status = hsum_done_status; assign task_router_req.hsum_done_valid = hsum_done_valid; assign task_router_req.hsum_task_ready = hsum_task_ready;
   assign task_router_req.mac_done_fault_addr = mac_done_fault_addr; assign task_router_req.mac_done_progress = mac_done_progress; assign task_router_req.mac_done_status = mac_done_status;
   assign task_router_req.mac_done_valid = mac_done_valid; assign task_router_req.mac_task_ready = mac_task_ready; assign task_router_req.mixed_done_fault_addr = mixed_done_fault_addr;
@@ -362,7 +340,6 @@ module npu_complex_engine #(
   assign task_router_req.sum_task_ready = sum_task_ready; assign task_router_req.task_valid_i = task_valid_i && reset_ready;
    assign done_fault_addr_o = task_router_rsp.done_fault_addr_o; assign done_progress_o = task_router_rsp.done_progress_o;
   assign done_status_o = task_router_rsp.done_status_o; assign done_valid_o = task_router_rsp.done_valid_o;
-
    assign task_ready_o = task_router_rsp.task_ready_o && reset_ready;
   npu_complex_task_router #(
     .ENABLE_FP32_REQUANT_STREAM(ENABLE_FP32_REQUANT_STREAM),
@@ -378,22 +355,19 @@ module npu_complex_engine #(
   assign l1_fabric_req.argmax_stream_l1_req_write = argmax_stream_l1_req_write; assign l1_fabric_req.argmax_stream_l1_req_wstrb = argmax_stream_l1_req_wstrb; assign l1_fabric_req.argmax_stream_l1_rsp_ready = argmax_stream_l1_rsp_ready;
   assign l1_fabric_req.dynamic_l1_req_addr = dynamic_l1_req_addr; assign l1_fabric_req.dynamic_l1_req_valid = dynamic_l1_req_valid; assign l1_fabric_req.dynamic_l1_req_wdata = dynamic_l1_req_wdata;
   assign l1_fabric_req.dynamic_l1_req_write = dynamic_l1_req_write; assign l1_fabric_req.dynamic_l1_req_wstrb = dynamic_l1_req_wstrb; assign l1_fabric_req.dynamic_l1_rsp_ready = dynamic_l1_rsp_ready;
-  assign l1_fabric_req.dynamic_rms_q = task_router_rsp.dynamic_rms_q; assign l1_fabric_req.dynamic_selected_q = task_router_rsp.dynamic_selected_q; assign l1_fabric_req.fp32_l1_req_addr = fp32_l1_req_addr;
-  assign l1_fabric_req.fp32_l1_req_valid = fp32_l1_req_valid; assign l1_fabric_req.fp32_l1_req_wdata = fp32_l1_req_wdata; assign l1_fabric_req.fp32_l1_req_write = fp32_l1_req_write;
-  assign l1_fabric_req.fp32_l1_req_wstrb = fp32_l1_req_wstrb; assign l1_fabric_req.fp32_l1_rsp_ready = fp32_l1_rsp_ready; assign l1_fabric_req.fp32_selected_q = task_router_rsp.fp32_selected_q;
   assign l1_fabric_req.hsum_l1_req_addr = hsum_l1_req_addr; assign l1_fabric_req.hsum_l1_req_valid = hsum_l1_req_valid; assign l1_fabric_req.hsum_l1_req_wdata = hsum_l1_req_wdata;
   assign l1_fabric_req.hsum_l1_req_write = hsum_l1_req_write; assign l1_fabric_req.hsum_l1_req_wstrb = hsum_l1_req_wstrb; assign l1_fabric_req.hsum_l1_rsp_ready = hsum_l1_rsp_ready;
   assign l1_fabric_req.l1_req_ready_i = l1_req_ready_i; assign l1_fabric_req.l1_rsp_rdata_i = l1_rsp_rdata_i; assign l1_fabric_req.l1_rsp_status_i = l1_rsp_status_i;
   assign l1_fabric_req.l1_rsp_valid_i = l1_rsp_valid_i; assign l1_fabric_req.l1_write_req_ready_i = l1_write_req_ready_i; assign l1_fabric_req.l1_write_rsp_status_i = l1_write_rsp_status_i;
   assign l1_fabric_req.l1_write_rsp_valid_i = l1_write_rsp_valid_i; assign l1_fabric_req.mac_l1_req_addr = mac_l1_req_addr; assign l1_fabric_req.mac_l1_req_valid = mac_l1_req_valid;
   assign l1_fabric_req.mac_l1_req_wdata = mac_l1_req_wdata; assign l1_fabric_req.mac_l1_req_write = mac_l1_req_write; assign l1_fabric_req.mac_l1_req_wstrb = mac_l1_req_wstrb;
-  assign l1_fabric_req.mac_l1_rsp_ready = mac_l1_rsp_ready; assign l1_fabric_req.mac_selected_q = task_router_rsp.mac_selected_q; assign l1_fabric_req.mixed_l1_req_addr = mixed_l1_req_addr;
+  assign l1_fabric_req.mac_l1_rsp_ready = mac_l1_rsp_ready; assign l1_fabric_req.mixed_l1_req_addr = mixed_l1_req_addr;
   assign l1_fabric_req.mixed_l1_req_valid = mixed_l1_req_valid; assign l1_fabric_req.mixed_l1_req_wdata = mixed_l1_req_wdata; assign l1_fabric_req.mixed_l1_req_write = mixed_l1_req_write;
   assign l1_fabric_req.mixed_l1_req_wstrb = mixed_l1_req_wstrb; assign l1_fabric_req.mixed_l1_rsp_ready = mixed_l1_rsp_ready; assign l1_fabric_req.mixed_l1_write_req_addr = mixed_l1_write_req_addr;
   assign l1_fabric_req.mixed_l1_write_req_valid = mixed_l1_write_req_valid; assign l1_fabric_req.mixed_l1_write_req_wdata = mixed_l1_write_req_wdata; assign l1_fabric_req.mixed_l1_write_req_wstrb = mixed_l1_write_req_wstrb;
   assign l1_fabric_req.mixed_l1_write_rsp_ready = mixed_l1_write_rsp_ready; assign l1_fabric_req.mixed_selected_q = task_router_rsp.mixed_selected_q; assign l1_fabric_req.online_l1_req_addr = online_l1_req_addr;
   assign l1_fabric_req.online_l1_req_valid = online_l1_req_valid; assign l1_fabric_req.online_l1_req_wdata = online_l1_req_wdata; assign l1_fabric_req.online_l1_req_write = online_l1_req_write;
-  assign l1_fabric_req.online_l1_req_wstrb = online_l1_req_wstrb; assign l1_fabric_req.online_l1_rsp_ready = online_l1_rsp_ready; assign l1_fabric_req.online_selected_q = task_router_rsp.online_selected_q;
+  assign l1_fabric_req.online_l1_req_wstrb = online_l1_req_wstrb; assign l1_fabric_req.online_l1_rsp_ready = online_l1_rsp_ready;
   assign l1_fabric_req.qact_stream_l1_req_addr = qact_stream_l1_req_addr; assign l1_fabric_req.qact_stream_l1_req_valid = qact_stream_l1_req_valid; assign l1_fabric_req.qact_stream_l1_req_wdata = qact_stream_l1_req_wdata;
   assign l1_fabric_req.qact_stream_l1_req_write = qact_stream_l1_req_write; assign l1_fabric_req.qact_stream_l1_req_wstrb = qact_stream_l1_req_wstrb; assign l1_fabric_req.qact_stream_l1_rsp_ready = qact_stream_l1_rsp_ready;
   assign l1_fabric_req.quant_stream_l1_req_addr = quant_stream_l1_req_addr; assign l1_fabric_req.quant_stream_l1_req_valid = quant_stream_l1_req_valid; assign l1_fabric_req.quant_stream_l1_req_wdata = quant_stream_l1_req_wdata;
@@ -403,18 +377,15 @@ module npu_complex_engine #(
   assign l1_fabric_req.rope_stream_l1_req_addr = rope_stream_l1_req_addr; assign l1_fabric_req.rope_stream_l1_req_valid = rope_stream_l1_req_valid; assign l1_fabric_req.rope_stream_l1_req_wdata = rope_stream_l1_req_wdata;
   assign l1_fabric_req.rope_stream_l1_req_write = rope_stream_l1_req_write; assign l1_fabric_req.rope_stream_l1_req_wstrb = rope_stream_l1_req_wstrb; assign l1_fabric_req.rope_stream_l1_rsp_ready = rope_stream_l1_rsp_ready;
   assign l1_fabric_req.slow_l1_req_addr = task_router_rsp.slow_l1_req_addr; assign l1_fabric_req.slow_l1_req_valid = task_router_rsp.slow_l1_req_valid; assign l1_fabric_req.slow_l1_req_wdata = task_router_rsp.slow_l1_req_wdata;
-  assign l1_fabric_req.slow_l1_req_write = task_router_rsp.slow_l1_req_write; assign l1_fabric_req.slow_l1_req_wstrb = task_router_rsp.slow_l1_req_wstrb; assign l1_fabric_req.slow_l1_rsp_ready = task_router_rsp.slow_l1_rsp_ready;
-  assign l1_fabric_req.stream_argmax_q = task_router_rsp.stream_argmax_q; assign l1_fabric_req.stream_qact_q = task_router_rsp.stream_qact_q; assign l1_fabric_req.stream_quant_q = task_router_rsp.stream_quant_q;
-  assign l1_fabric_req.stream_selected_q = task_router_rsp.stream_selected_q; assign l1_fabric_req.sum_fp16_q = task_router_rsp.sum_fp16_q; assign l1_fabric_req.sum_l1_req_addr = sum_l1_req_addr;
+  assign l1_fabric_req.slow_l1_req_write = task_router_rsp.slow_l1_req_write; assign l1_fabric_req.slow_l1_req_wstrb = task_router_rsp.slow_l1_req_wstrb; assign l1_fabric_req.slow_l1_rsp_ready = task_router_rsp.slow_l1_rsp_ready; assign l1_fabric_req.sum_l1_req_addr = sum_l1_req_addr;
   assign l1_fabric_req.sum_l1_req_valid = sum_l1_req_valid; assign l1_fabric_req.sum_l1_req_wdata = sum_l1_req_wdata; assign l1_fabric_req.sum_l1_req_write = sum_l1_req_write;
-  assign l1_fabric_req.sum_l1_req_wstrb = sum_l1_req_wstrb; assign l1_fabric_req.sum_l1_rsp_ready = sum_l1_rsp_ready; assign l1_fabric_req.sum_selected_q = task_router_rsp.sum_selected_q;
+  assign l1_fabric_req.sum_l1_req_wstrb = sum_l1_req_wstrb; assign l1_fabric_req.sum_l1_rsp_ready = sum_l1_rsp_ready;
+  assign l1_fabric_req.active_client_id_q = task_router_rsp.active_client_id_q;
   assign l1_fabric_req.task_active_q = task_router_rsp.task_active_q;
-
    assign l1_req_addr_o = l1_fabric_rsp.l1_req_addr_o; assign l1_req_valid_o = l1_fabric_rsp.l1_req_valid_o;
   assign l1_req_wdata_o = l1_fabric_rsp.l1_req_wdata_o; assign l1_req_write_o = l1_fabric_rsp.l1_req_write_o; assign l1_req_wstrb_o = l1_fabric_rsp.l1_req_wstrb_o;
   assign l1_rsp_ready_o = l1_fabric_rsp.l1_rsp_ready_o; assign l1_write_req_addr_o = l1_fabric_rsp.l1_write_req_addr_o; assign l1_write_req_valid_o = l1_fabric_rsp.l1_write_req_valid_o;
   assign l1_write_req_wdata_o = l1_fabric_rsp.l1_write_req_wdata_o; assign l1_write_req_wstrb_o = l1_fabric_rsp.l1_write_req_wstrb_o; assign l1_write_rsp_ready_o = l1_fabric_rsp.l1_write_rsp_ready_o;
-
   assign write_intent_addr_o = l1_fabric_rsp.write_intent_addr_o; assign write_intent_o = l1_fabric_rsp.write_intent_o;
   npu_complex_l1_fabric u_l1_fabric (.clk_i, .reset_n(local_reset_n[1]), .req_i(l1_fabric_req), .rsp_o(l1_fabric_rsp));
   complex_arithmetic_fabric_req_t arithmetic_fabric_req;
@@ -426,10 +397,7 @@ module npu_complex_engine #(
   assign arithmetic_fabric_req.dynamic_fma1_req_tag = dynamic_fma1_req_tag; assign arithmetic_fabric_req.dynamic_fma1_req_valid = dynamic_fma1_req_valid; assign arithmetic_fabric_req.dynamic_fma1_rsp_ready = dynamic_fma1_rsp_ready;
   assign arithmetic_fabric_req.dynamic_math_operand0 = dynamic_math_operand0; assign arithmetic_fabric_req.dynamic_math_operand1 = dynamic_math_operand1; assign arithmetic_fabric_req.dynamic_math_operation = dynamic_math_operation;
   assign arithmetic_fabric_req.dynamic_math_req_valid = dynamic_math_req_valid; assign arithmetic_fabric_req.dynamic_math_rsp_ready = dynamic_math_rsp_ready; assign arithmetic_fabric_req.dynamic_rms_q = task_router_rsp.dynamic_rms_q;
-  assign arithmetic_fabric_req.dynamic_selected_q = task_router_rsp.dynamic_selected_q; assign arithmetic_fabric_req.fp32_add0_req_lhs = fp32_add0_req_lhs; assign arithmetic_fabric_req.fp32_add0_req_rhs = fp32_add0_req_rhs;
-  assign arithmetic_fabric_req.fp32_add0_req_tag = fp32_add0_req_tag; assign arithmetic_fabric_req.fp32_add0_req_valid = fp32_add0_req_valid; assign arithmetic_fabric_req.fp32_add0_rsp_ready = fp32_add0_rsp_ready;
-  assign arithmetic_fabric_req.fp32_add1_req_lhs = fp32_add1_req_lhs; assign arithmetic_fabric_req.fp32_add1_req_rhs = fp32_add1_req_rhs; assign arithmetic_fabric_req.fp32_add1_req_tag = fp32_add1_req_tag;
-  assign arithmetic_fabric_req.fp32_add1_req_valid = fp32_add1_req_valid; assign arithmetic_fabric_req.fp32_add1_rsp_ready = fp32_add1_rsp_ready; assign arithmetic_fabric_req.fp32_selected_q = task_router_rsp.fp32_selected_q;
+  assign arithmetic_fabric_req.dynamic_selected_q = task_router_rsp.dynamic_selected_q;
   assign arithmetic_fabric_req.fp_alu_operand0 = legacy_path_rsp.fp_alu_operand0; assign arithmetic_fabric_req.fp_alu_operand1 = legacy_path_rsp.fp_alu_operand1; assign arithmetic_fabric_req.fp_alu_operation = legacy_path_rsp.fp_alu_operation;
   assign arithmetic_fabric_req.fp_alu_req_valid = legacy_path_rsp.fp_alu_req_valid; assign arithmetic_fabric_req.fp_alu_rsp_ready = legacy_path_rsp.fp_alu_rsp_ready; assign arithmetic_fabric_req.hsum_fma0_req_a = hsum_fma0_req_a;
   assign arithmetic_fabric_req.hsum_fma0_req_b = hsum_fma0_req_b; assign arithmetic_fabric_req.hsum_fma0_req_c = hsum_fma0_req_c; assign arithmetic_fabric_req.hsum_fma0_req_tag = hsum_fma0_req_tag;
@@ -633,30 +601,7 @@ module npu_complex_engine #(
     .l1_rsp_status_i(l1_fabric_rsp.stream_l1_rsp_status)
   );
 
-  // 独立 ADD stream 永远未被选中，FP32 ADD 已由 mixed FMA 处理。
-  // 保留内部路由位布局；未使用客户端口固定为空闲值，不实例化重复算术通路。
-  assign fp32_task_ready = 1'b1;
-  assign fp32_done_valid = '0;
-  assign fp32_done_status = '0;
-  assign fp32_done_fault_addr = '0;
-  assign fp32_done_progress = '0;
-
-  assign fp32_l1_req_valid = '0;
-  assign fp32_l1_req_write = '0;
-  assign fp32_l1_req_addr = '0;
-  assign fp32_l1_req_wdata = '0;
-  assign fp32_l1_req_wstrb = '0;
-  assign fp32_l1_rsp_ready = '0;
-  assign fp32_add0_req_valid = '0;
-  assign fp32_add0_req_lhs = '0;
-  assign fp32_add0_req_rhs = '0;
-  assign fp32_add0_req_tag = '0;
-  assign fp32_add0_rsp_ready = '0;
-  assign fp32_add1_req_valid = '0;
-  assign fp32_add1_req_lhs = '0;
-  assign fp32_add1_req_rhs = '0;
-  assign fp32_add1_req_tag = '0;
-  assign fp32_add1_rsp_ready = '0;
+  // FP32 ADD 已统一由 mixed FMA 流处理，不再保留独立的空闲 FP32 ADD 路由客户端。
 
   npu_complex_fp32_mac_stream u_fp32_mac_stream (
     .clk_i(clk_i),
@@ -776,7 +721,6 @@ module npu_complex_engine #(
     assign mixed_done_status = NPU_STATUS_ILLEGAL_OPCODE;
     assign mixed_done_fault_addr = 48'd0;
     assign mixed_done_progress = 64'd0;
-
     assign mixed_l1_req_valid = 1'b0;
     assign mixed_l1_req_write = 1'b0;
     assign mixed_l1_req_addr = 20'd0;
